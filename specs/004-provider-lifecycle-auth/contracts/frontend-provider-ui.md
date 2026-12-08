@@ -25,17 +25,12 @@
     - `listProviderModels(providerId: string, refresh?: boolean): Promise<DiscoveredModelCatalog>`
     - Extends `streamChat({ prompt, provider?, model?, system? }, options)` cleanly.
 
-## 3. Native React + Tailwind CSS Components
+## 3. Native React + Astryx UI Components
 
-- **`ProviderManager.tsx`**:
-  - Functional component using `useState`, `useEffect` (with deterministic unmount / cancellation timer cleanup for OAuth/Device polling), and `useRef`:
-    - Displays built-in & registered plugin providers with status badges (`disconnected`, `connecting`, `connected`, `error`, `expired`), auth mode labels, active `baseURL`, `defaultModel`, and `lastError`.
-    - Connect flow tabs/selectors based on `supportedAuthModes`:
-      - **API Key**: Masked password field (`type="password"`), optional `baseURL` & default model, cleared on successful connect.
-      - **OAuth PKCE**: "Connect with Browser" button calling `startOAuthPkce` -> `ipc.openExternalUrl(authorizeUrl)` + polling `getOAuthStatus` until `"authorized"` / `"failed"` (cancellable on unmount).
-      - **Device Code**: Displays `userCode` + verification link button calling `ipc.openExternalUrl(verificationUri)`, shows pending poll indicator, and provides a "Cancel Auth" button calling `cancelDeviceAuth`.
-    - Connected provider controls: "Refresh Models" (`listProviderModels(id, true)` showing discovered model count + fallback warning if any) and "Disconnect" button calling `disconnectProvider(id)`.
-- **`ChatPanel.tsx`**:
-  - Adds accessible Provider `<select>` (connected providers) and Model `<select>` (populated from `listProviderModels(selectedProvider)`), automatically updating when `ProviderManager` connects/refreshes/disconnects a provider, and passing `{ provider, model }` to `client.streamChat(...)`.
-- **`App.tsx`**:
-  - Wrapped in `ErrorBoundary`, composes `StatusBadge`, collapsible/tabbed `ProviderManager`, and `ChatPanel` using Tailwind CSS v4 utilities and `tokens.css` variables.
+All UI controls under `apps/desktop` MUST compose strictly from `@astryxdesign/core/<ComponentName>` imports inside the root Astryx `<Theme>` (`@astryxdesign/core/reset.css`, `@astryxdesign/core/astryx.css`, and `defineTheme` definitions in `src/astryx-themes.ts`). Raw HTML UI primitives (`<button>`, `<input>`, `<textarea>`, `<select>`, custom badges/alerts/tabs/cards) and competing UI libraries are forbidden; Tailwind CSS classes are permitted solely for layout glue, spacing, and light `className` overrides on Astryx components (`astryx swizzle` allowed only when props, `defineTheme`, or `className` are insufficient).
+
+| Component | Astryx Primitives & Hooks Behavior |
+|---|---|
+| `App.tsx` | Wrapped in Astryx `<Theme>` (`src/astryx-themes.ts`) + `ErrorBoundary`, composes Astryx header/navigation controls (`Button`), `StatusBadge`, collapsible/tabbed `ProviderManager`, and `ChatPanel` using Tailwind CSS exclusively for layout glue. |
+| `ProviderManager.tsx` | Functional component (`useState`, `useEffect` with deterministic polling timer cleanup, `useRef`) rendering built-in & plugin providers with Astryx `Badge`/`Alert`/`Tabs`/`Card`, masked `Input` (API key cleared immediately on submit) + `Button`, OAuth PKCE `Button` (`ipc.openExternalUrl(authorizeUrl)` + polling), Device Code `Card`/`Button` (`userCode`, verification link, `Cancel Auth`), declarative plugin `Input`/`Select`/`Button` form, and `Refresh Models` / `Disconnect` actions. |
+| `ChatPanel.tsx` | Composes Astryx `Select` controls for connected `Provider` and `Model` (`listProviderModels(selectedProvider)`), Astryx prompt input + `Send`/`Cancel` `Button`s, and `Alert` error banner, automatically refreshing options when `ProviderManager` updates connections. |

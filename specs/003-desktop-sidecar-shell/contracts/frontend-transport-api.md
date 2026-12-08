@@ -15,8 +15,13 @@
 - If the request receives `401` or a network connection failure (indicating background sidecar crash/restart rotated port/token), refreshes `{ baseUrl, token }` once via `getSidecarConnection()` and retries before emitting a failure.
 - Parses SSE frames (`event:` + `data:`) incrementally from `response.body`, dispatching typed events (`text-delta`, `finish`, `error`) until completion or `AbortController.abort()`.
 
-## 4. React Components & Hooks
-- `ErrorBoundary`: Native React class component isolating unexpected UI rendering exceptions with reset/recovery UI.
-- `StatusBadge`: Renders `SidecarStatus` (`starting`, `running`, `restarting`, `stopped`, `error`, optional `port`, `restartCount`) using `useState` to track local status/restarting UI state and a Restart button calling `restartSidecar()`.
-- `ChatPanel`: Functional component using `useState` (for controlled prompt draft input), `useReducer` (for `ChatStreamState`), `useEffect` (aborts in-flight `AbortController` on unmount), and `useRef` (holds active `AbortController`), supporting prompt submission, incremental streaming delta rendering, Cancel button, and mid-stream error display.
-- Styling: Utility-first Tailwind CSS v4 with centralized `@theme` tokens in `src/tokens.css`.
+## 4. React + Astryx Components & Styling
+
+All presentation controls under `apps/desktop` MUST compose strictly from `@astryxdesign/core/<ComponentName>` imports wrapped at the root by Astryx `<Theme>` (with `@astryxdesign/core/reset.css` and `@astryxdesign/core/astryx.css` imported in `src/main.tsx` and custom themes defined via `defineTheme` in `src/astryx-themes.ts`). Hand-rolling raw HTML UI controls (`<button>`, `<input>`, `<textarea>`, `<select>`, custom badges/alerts/cards) or adding competing UI libraries is forbidden; Tailwind CSS utilities are restricted to layout glue, spacing, and light `className` overrides on Astryx components.
+
+| Unit | Implementation & Responsibilities |
+|---|---|
+| `App.tsx` + `main.tsx` | Imports `@astryxdesign/core/reset.css` & `astryx.css`, wraps tree in Astryx `<Theme>` (using `src/astryx-themes.ts`) + native class `ErrorBoundary`. |
+| `ErrorBoundary.tsx` | Native React class component isolating unexpected UI rendering exceptions; renders Astryx `Alert`/`Button` reset recovery UI. |
+| `StatusBadge.tsx` | Displays `SidecarStatus` (`starting`, `running`, `restarting`, `stopped`, `error`, optional `port`, `restartCount`) using `useState` and Astryx status indicator / `Button` (`Restart Sidecar` calling `restartSidecar()`). |
+| `ChatPanel.tsx` | Functional component using `useState` (controlled prompt draft), `useReducer` (`ChatStreamState`), `useEffect` (aborts active `AbortController` on unmount), and `useRef` (holds active `AbortController`), composed with Astryx `TextArea`/`Input`, `Button` (`Send`/`Cancel`), and `Alert` (mid-stream errors). |

@@ -1,21 +1,17 @@
 
 Sync Impact Report:
-- Version change: uninitialized template -> 1.0.0
+- Version change: 1.0.0 -> 1.1.0
 - Modified principles:
-  - [PRINCIPLE_1_NAME] -> I. AI SDK Execution Environment — OpenCode-Inspired Architecture
-  - [PRINCIPLE_2_NAME] -> II. AI SDK Core Invariants (@openagent/ai)
-  - [PRINCIPLE_3_NAME] -> III. Modern ES6+, TypeScript & Async Error Handling Standards
-  - [PRINCIPLE_4_NAME] -> IV. Native React & Tailwind CSS Standards
-  - [PRINCIPLE_5_NAME] -> V. Rust (Tauri v2) Desktop Shell Standards
-  - Added -> VI. Fixture-First Testing & Vertical-Slice Discipline
-- Added sections:
-  - Architectural Boundaries & Security Constraints
-  - Development Workflow & Quality Gates
-  - Governance
-- Removed sections:
-  - None (all template placeholders replaced)
+  - I. AI SDK Execution Environment — OpenCode-Inspired Architecture (unchanged)
+  - II. AI SDK Core Invariants (@openagent/ai) (unchanged)
+  - III. Modern ES6+, TypeScript & Async Error Handling Standards (unchanged)
+  - IV. Native React, Astryx Design System & Tailwind CSS Standards (mandated Astryx `@astryxdesign/core` + `@astryxdesign/theme-*` as sole UI component system for `apps/desktop`, per-component `@astryxdesign/core/<ComponentName>` imports, `<Theme>` + CSS entry setup, `astryx swizzle` exception gate, banned hand-rolled HTML controls and competing UI libraries, restricted Tailwind to layout glue and light `className` overrides)
+  - V. Rust (Tauri v2) Desktop Shell Standards (unchanged)
+  - VI. Fixture-First Testing & Vertical-Slice Discipline (unchanged)
+- Added sections: None
+- Removed sections: None
 - Follow-up TODOs:
-  - None
+  - Execute Astryx UI migration pass on existing `apps/desktop/src/` components when requested.
 
 
 # OpenAgent Constitution
@@ -54,13 +50,16 @@ All TypeScript and JavaScript code across the repository MUST adhere to modern E
 - **Structured Try/Catch & Typed Errors**: Every I/O, network, IPC, filesystem, JSON parsing, and sidecar boundary MUST wrap async operations in explicit `try`/`catch`/`finally` blocks. Caught values MUST be typed as `unknown` and narrowed (`error instanceof AIError` / `error instanceof Error`), preserve original context via `Error` `cause`, and map to structured error responses. Silent `catch {}` blocks that swallow errors are forbidden; cleanup (streams, abort listeners, temporary handles) MUST happen in `finally`.
 - **Type Safety**: TypeScript `strict: true` is mandatory across all packages. Public APIs, HTTP/SSE payloads, and Tauri IPC commands MUST use explicit discriminated unions and zero `any`.
 
-### IV. Native React & Tailwind CSS Standards
+### IV. Native React, Astryx Design System & Tailwind CSS Standards
 
-Frontend presentation code MUST remain lightweight, resilient to streaming failures, and built on native React primitives with utility-first Tailwind CSS.
+Frontend presentation code MUST remain lightweight, resilient to streaming failures, built on native React primitives, and styled exclusively through Astryx (`@astryxdesign/core`) with Tailwind CSS restricted to layout glue.
 
-- **Native React First**: Frontend UI MUST rely on native React concepts and primitives — functional components, composition over inheritance, idiomatic hooks (`useState`, `useReducer`, `useEffect` with deterministic cleanup and `AbortController`, `useRef`, `useContext`, and `useMemo`/`useCallback` only for measured bottlenecks), and React Error Boundaries for fault isolation. Unnecessary wrapper abstractions or heavy third-party state libraries MUST be avoided unless strictly justified.
+- **Exclusive UI Component Library (Astryx)**: `@astryxdesign/core` (paired with `@astryxdesign/theme-*` and `defineTheme` in `src/astryx-themes.ts`) MUST be the sole UI component system for `apps/desktop`. Hand-rolling raw HTML UI controls (`<button>`, `<input>`, `<textarea>`, `<select>`, `<dialog>`, custom modals, badges, alerts, tabs, cards, dropdowns) is **forbidden** whenever an equivalent Astryx component exists.
+- **No Competing UI Libraries**: Introducing competing UI component libraries or primitive suites (`shadcn/ui`, MUI, Chakra UI, Ant Design, raw Radix primitives, Headless UI, etc.) is strictly **forbidden**.
+- **Per-Component Imports & Root Theme Entry**: Every Astryx component MUST be imported from its dedicated subpath entry (`@astryxdesign/core/<ComponentName>`). The application root MUST wrap its UI tree with Astryx `<Theme>` and import `@astryxdesign/core/reset.css` and `@astryxdesign/core/astryx.css` once at the app entrypoint (`src/main.tsx`).
+- **Tailwind Scope & Swizzle Gate**: Tailwind CSS utility classes MUST be used strictly for layout glue, spacing, and light `className` overrides on Astryx components — never to build duplicate custom UI primitives or ad-hoc global CSS sprawl. `astryx swizzle` is permitted **only** when an explicit customization cannot be achieved via Astryx props, theme tokens (`defineTheme`), or `className`.
+- **Native React First**: Frontend UI MUST rely on native React primitives — functional components, composition over inheritance, idiomatic hooks (`useState`, `useReducer`, `useEffect` with deterministic cleanup and `AbortController`, `useRef`, `useContext`, and `useMemo`/`useCallback` only for measured bottlenecks), and React Error Boundaries for fault isolation. Unnecessary wrapper abstractions or heavy third-party state libraries MUST be avoided unless strictly justified.
 - **Streaming & Cancellation Resilience**: React components consuming SSE streams MUST handle incremental deltas, tool execution steps, reconnect/disconnect states, mid-stream errors, and user-initiated aborts cleanly without memory leaks or stale closures.
-- **Styling**: Frontend styling MUST use Tailwind CSS utility-first styling with centralized design tokens; ad-hoc global CSS sprawl MUST be avoided.
 
 ### V. Rust (Tauri v2) Desktop Shell Standards
 
@@ -103,4 +102,4 @@ This Constitution supersedes all other local coding conventions and architectura
 - **Versioning Policy**: Constitution revisions follow semantic versioning (`MAJOR.MINOR.PATCH`): `MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or materially expanded guidance, and `PATCH` for non-semantic clarifications or wording fixes.
 - **Compliance Review**: All PRs and design reviews MUST verify process isolation, `@openagent/ai` package purity, credential redaction, typed error handling, least-privilege Tauri capabilities, and green fixture-first test/Rust gates. Any justified exception MUST be recorded explicitly in the feature plan's Complexity Tracking table before implementation.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-07
+**Version**: 1.1.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-08
