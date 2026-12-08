@@ -13,17 +13,22 @@ import {
 } from "../core/message.ts"
 import { buildLLMRequest } from "../core/request.ts"
 import { StreamEvent as InternalStreamEvent } from "../core/stream-event.ts"
+import {
+  ToolDefinition as InternalToolDefinition,
+  makePromiseTool,
+} from "../core/tool.ts"
 import { RequestExecutorTag, fetchMiddlewareToHttpMiddleware } from "../core/transport.ts"
 import type {
   AIClient,
   AssistantContentPart,
   AssistantMessage,
   CallOptions,
+  CollectedResult,
   FetchMiddleware,
   Finish as FinishType,
   FinishReason,
   GenerationOptions as GenerationOptionsType,
-  GenerationResponse,
+  InferPublicSchema,
   LLMRequest,
   MediaAsset,
   Message as MessageType,
@@ -34,19 +39,24 @@ import type {
   PromiseProviderApisConfig,
   PromiseProviderFactory,
   PromiseProviderMakeConfig,
+  PromiseTool,
   ProviderAuthConfig,
+  PublicSchemaInput,
   RequestInput,
   StreamEvent as StreamEventType,
   ToolCallPart as ToolCallPartType,
+  ToolDefinition as ToolDefinitionType,
+  ToolExecuteContext,
   ToolMessage,
   ToolResultPart as ToolResultPartType,
+  TypedGenerationResponse,
   Usage as UsageType,
   UserMediaInput,
   UserMessage,
 } from "../public-types.ts"
 import { Api as InternalApi } from "../registry/api.ts"
 import { Provider as InternalProvider } from "../registry/provider.ts"
-import { AI as EffectAI, AIServiceTag, ai as effectAi } from "./ai-service.ts"
+import { AI as EffectAI, AIServiceTag, ai as effectAi, collectStreamEvents } from "./ai-service.ts"
 import { RequestExecutor } from "./executor.ts"
 
 const makeDisposedError = (): AIError =>
@@ -153,31 +163,31 @@ const makePromiseClient = (options?: {
     })
   }
 
-  const request: AIClient["request"] = <M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
-  ): LLMRequest<M> => {
+  const request: AIClient["request"] = ((
+    input: RequestInput | LLMRequest,
+  ): LLMRequest => {
     assertActive()
     try {
-      return buildLLMRequest(input as Parameters<typeof buildLLMRequest>[0]) as unknown as LLMRequest<M>
+      return buildLLMRequest(input as Parameters<typeof buildLLMRequest>[0]) as unknown as LLMRequest
     } catch (error: unknown) {
       throw toAIError(error)
     }
-  }
+  }) as AIClient["request"]
 
-  const generate: AIClient["generate"] = async <M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
+  const generate: AIClient["generate"] = (async (
+    input: RequestInput | LLMRequest,
     callOptions?: CallOptions,
-  ): Promise<GenerationResponse> => {
+  ): Promise<TypedGenerationResponse> => {
     try {
       const req = request(input)
       return (await runEffect(
         effectAi.generate(req as unknown as Parameters<typeof effectAi.generate>[0]),
         callOptions,
-      )) as unknown as GenerationResponse
+      )) as unknown as TypedGenerationResponse
     } catch (error: unknown) {
       throw toAIError(error)
     }
-  }
+  }) as AIClient["generate"]
 
   const text: AIClient["text"] = async <M extends ModelRecord<"language", Record<string, unknown>>>(
     input: RequestInput<M> | LLMRequest<M>,
@@ -191,8 +201,9 @@ const makePromiseClient = (options?: {
     }
   }
 
-  const stream = <M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
+  const runStreamBridge = (
+    effStreamFactory: (req: ReturnType<typeof request>) => Stream.Stream<InternalStreamEvent, AIError, AIServiceTag>,
+    input: RequestInput | LLMRequest,
     callOptions?: CallOptions,
   ): AsyncIterable<StreamEventType> => {
     return {
@@ -203,7 +214,7 @@ const makePromiseClient = (options?: {
 
         let fiberHandle: ReturnType<typeof runtime.runFork> | undefined
         try {
-          const baseEffStream = effectAi.stream(req as unknown as Parameters<typeof effectAi.stream>[0])
+          const baseEffStream = effStreamFactory(req)
           const effStream = callOptions?.middleware
             ? RequestExecutor.withStreamMiddleware(fetchMiddlewareToHttpMiddleware(callOptions.middleware))(
                 baseEffStream,
@@ -294,6 +305,67 @@ const makePromiseClient = (options?: {
       },
     }
   }
+
+  const stream: AIClient["stream"] = (
+    input: RequestInput | LLMRequest,
+    callOptions?: CallOptions,
+  ): AsyncIterable<StreamEventType> =>
+    runStreamBridge(
+      (req) => effectAi.stream(req as unknown as Parameters<typeof effectAi.stream>[0]),
+      input,
+      callOptions,
+    )
+
+  const loop: AIClient["loop"] = (
+    input: RequestInput | LLMRequest,
+    callOptions?: CallOptions,
+  ): AsyncIterable<StreamEventType> =>
+    runStreamBridge(
+      (req) => effectAi.loop(req as unknown as Parameters<typeof effectAi.loop>[0]),
+      input,
+      callOptions,
+    )
+
+  const collect: AIClient["collect"] = (async <T = unknown>(
+    events: AsyncIterable<StreamEventType>,
+    callOptions?: CallOptions,
+  ): Promise<CollectedResult<T>> => {
+    assertActive()
+    const { controller, cleanup } = linkAbortSignals(activeControllers, callOptions?.signal)
+    const collected: Array<InternalStreamEvent> = []
+    try {
+      for await (const ev of events) {
+        if (controller.signal.aborted) {
+          throw new AIError({
+            details: { kind: "network", code: "ABORT_ERR" },
+            message: "Collect aborted",
+            isRetryable: false,
+          })
+        }
+        collected.push(ev as unknown as InternalStreamEvent)
+      }
+      return collectStreamEvents<T>(collected) as unknown as CollectedResult<T>
+    } catch (error: unknown) {
+      throw toAIError(error)
+    } finally {
+      cleanup()
+    }
+  }) as AIClient["collect"]
+
+  const object: AIClient["object"] = (async (
+    input: RequestInput & { readonly schema: PublicSchemaInput<unknown> },
+    callOptions?: CallOptions,
+  ): Promise<unknown> => {
+    try {
+      const req = request(input)
+      return await runEffect(
+        effectAi.object(req as unknown as Parameters<typeof effectAi.object>[0]),
+        callOptions,
+      )
+    } catch (error: unknown) {
+      throw toAIError(error)
+    }
+  }) as AIClient["object"]
 
   const file: AIClient["file"] = async (path, fileOptions) => {
     assertActive()
@@ -421,6 +493,9 @@ const makePromiseClient = (options?: {
     text,
     generate,
     stream,
+    loop,
+    collect,
+    object,
     file,
     write,
     bytes,
@@ -543,6 +618,40 @@ export const Provider: {
   ) => PromiseProviderFactory<Apis>
 }
 
+export const ToolDefinition: {
+  readonly make: (input: ToolDefinitionType) => ToolDefinitionType
+} = {
+  make: (input) => InternalToolDefinition.make(input) as unknown as ToolDefinitionType,
+}
+
+export function tool<
+  Name extends string,
+  InputSchema extends PublicSchemaInput<unknown>,
+  OutputSchema extends PublicSchemaInput<unknown> | undefined = undefined,
+>(config: {
+  readonly name: Name
+  readonly description?: string
+  readonly input: InputSchema
+  readonly output?: OutputSchema
+  readonly cache?: { readonly type: "ephemeral"; readonly ttl?: string }
+  readonly execute: (
+    input: InferPublicSchema<InputSchema>,
+    context: ToolExecuteContext,
+  ) =>
+    | (OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>)
+    | Promise<OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>>
+}): PromiseTool<
+  Name,
+  InferPublicSchema<InputSchema>,
+  OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>
+> {
+  return makePromiseTool(config as unknown as Parameters<typeof makePromiseTool>[0]) as unknown as PromiseTool<
+    Name,
+    InferPublicSchema<InputSchema>,
+    OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>
+  >
+}
+
 export type StreamEvent = StreamEventType
 export const StreamEvent: {
   readonly raw: (data: unknown) => StreamEventType
@@ -561,6 +670,23 @@ export const StreamEvent: {
     readonly input: unknown
     readonly providerExecuted?: boolean
   }) => StreamEventType
+  readonly toolResult: (input: {
+    readonly id: string
+    readonly name: string
+    readonly output: unknown
+    readonly isError?: boolean
+    readonly providerExecuted?: boolean
+  }) => StreamEventType
+  readonly stepStart: (input?: { readonly step?: number }) => StreamEventType
+  readonly stepFinish: (input: {
+    readonly reason?: FinishReason
+    readonly finish?: FinishType
+    readonly detail?: string
+    readonly raw?: string
+    readonly usage?: UsageType
+    readonly message?: AssistantMessage
+    readonly native?: Record<string, unknown>
+  }) => StreamEventType
   readonly finish: (input: {
     readonly reason?: FinishReason
     readonly finish?: FinishType
@@ -568,6 +694,7 @@ export const StreamEvent: {
     readonly raw?: string
     readonly usage?: UsageType
     readonly message?: AssistantMessage
+    readonly object?: unknown
     readonly native?: Record<string, unknown>
   }) => StreamEventType
 } = InternalStreamEvent as unknown as {
@@ -587,6 +714,23 @@ export const StreamEvent: {
     readonly input: unknown
     readonly providerExecuted?: boolean
   }) => StreamEventType
+  readonly toolResult: (input: {
+    readonly id: string
+    readonly name: string
+    readonly output: unknown
+    readonly isError?: boolean
+    readonly providerExecuted?: boolean
+  }) => StreamEventType
+  readonly stepStart: (input?: { readonly step?: number }) => StreamEventType
+  readonly stepFinish: (input: {
+    readonly reason?: FinishReason
+    readonly finish?: FinishType
+    readonly detail?: string
+    readonly raw?: string
+    readonly usage?: UsageType
+    readonly message?: AssistantMessage
+    readonly native?: Record<string, unknown>
+  }) => StreamEventType
   readonly finish: (input: {
     readonly reason?: FinishReason
     readonly finish?: FinishType
@@ -594,6 +738,7 @@ export const StreamEvent: {
     readonly raw?: string
     readonly usage?: UsageType
     readonly message?: AssistantMessage
+    readonly object?: unknown
     readonly native?: Record<string, unknown>
   }) => StreamEventType
 }

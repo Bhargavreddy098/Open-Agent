@@ -169,11 +169,143 @@ export interface Finish {
   readonly native?: Record<string, unknown>
 }
 
-export interface GenerationResponse {
+export interface AIPartialResponse {
   readonly message: AssistantMessage
   readonly usage?: Usage
   readonly finish: Finish
 }
+
+export interface StandardSchemaIssue {
+  readonly message: string
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
+}
+
+export interface StandardJsonSchemaOptions {
+  readonly target: string
+  readonly libraryOptions?: Record<string, unknown>
+}
+
+export interface StandardJsonSchemaConverter {
+  readonly input: (options: StandardJsonSchemaOptions) => Record<string, unknown>
+  readonly output?: (options: StandardJsonSchemaOptions) => Record<string, unknown>
+}
+
+export interface StandardTypedSchema<Input = unknown, Output = Input> {
+  readonly "~standard": {
+    readonly version: 1
+    readonly vendor: string
+    readonly validate: (
+      value: unknown,
+    ) =>
+      | { readonly value: Output; readonly issues?: undefined }
+      | { readonly issues: ReadonlyArray<StandardSchemaIssue> }
+      | Promise<
+          | { readonly value: Output; readonly issues?: undefined }
+          | { readonly issues: ReadonlyArray<StandardSchemaIssue> }
+        >
+    readonly jsonSchema?: StandardJsonSchemaConverter
+    readonly types?: { readonly input: Input; readonly output: Output }
+  }
+}
+
+export interface StructuralEffectSchema<A = unknown> {
+  readonly Type: A
+  readonly ast: object
+}
+
+export type PublicSchemaInput<T = unknown> =
+  | StructuralEffectSchema<T>
+  | StandardTypedSchema<unknown, T>
+  | Record<string, unknown>
+
+export type InferPublicSchema<S> =
+  S extends { readonly Type: infer A; readonly ast: object }
+    ? A
+    : S extends { readonly "~standard": { readonly types?: { readonly output: infer O } } }
+      ? O
+      : unknown
+
+export interface ToolDefinition {
+  readonly name: string
+  readonly description?: string
+  readonly parameters: Record<string, unknown>
+  readonly outputSchema?: Record<string, unknown>
+  readonly cache?: CacheHint
+}
+
+export interface ToolExecuteContext {
+  readonly signal: AbortSignal
+}
+
+export interface PromiseTool<
+  Name extends string = string,
+  Input = unknown,
+  Output = unknown,
+> extends ToolDefinition {
+  readonly name: Name
+  readonly input: PublicSchemaInput<Input>
+  readonly output?: PublicSchemaInput<Output>
+  readonly execute: (input: Input, context: ToolExecuteContext) => Output | Promise<Output>
+}
+
+export type PublicToolsInput =
+  | ReadonlyArray<ToolDefinition>
+  | Readonly<Record<string, ToolDefinition>>
+
+export type ExtractToolNames<T> =
+  T extends ReadonlyArray<infer Item>
+    ? Item extends { readonly name: infer N extends string }
+      ? string extends N
+        ? string
+        : N
+      : string
+    : T extends Readonly<Record<string, infer Item>>
+      ? Item extends { readonly name: infer N extends string }
+        ? string extends N
+          ? string
+          : N
+        : string
+      : string
+
+export type ToolChoice<Tools = PublicToolsInput> =
+  | "auto"
+  | "none"
+  | "required"
+  | { readonly type: "tool"; readonly name: ExtractToolNames<Tools> }
+
+export interface LoopStep {
+  readonly message: AssistantMessage
+  readonly usage?: Usage
+  readonly finish: Finish
+}
+
+export interface CollectedResult<T = unknown> {
+  readonly message: AssistantMessage
+  readonly steps: ReadonlyArray<LoopStep>
+  readonly messages: ReadonlyArray<Message>
+  readonly usage?: Usage
+  readonly finish: Finish
+  readonly object?: T
+}
+
+export type LoopUntilFn = (context: {
+  readonly steps: ReadonlyArray<LoopStep>
+}) => boolean | Promise<boolean>
+
+export type TypedGenerationResponse<T = unknown, HasSchema extends boolean = false> =
+  HasSchema extends true
+    ? {
+        readonly message: AssistantMessage
+        readonly usage?: Usage
+        readonly finish: Finish
+        readonly object: T
+      }
+    : {
+        readonly message: AssistantMessage
+        readonly usage?: Usage
+        readonly finish: Finish
+        readonly object?: T
+      }
 
 export type StreamEvent =
   | { readonly type: "raw"; readonly data: unknown }
@@ -187,7 +319,10 @@ export type StreamEvent =
   | { readonly type: "tool-call-start"; readonly id: string; readonly name: string }
   | { readonly type: "tool-call-delta"; readonly id: string; readonly delta: string }
   | { readonly type: "tool-call"; readonly id: string; readonly name: string; readonly input: unknown; readonly providerExecuted?: boolean }
-  | { readonly type: "finish"; readonly finish: Finish; readonly usage?: Usage; readonly message?: AssistantMessage }
+  | { readonly type: "tool-result"; readonly id: string; readonly name: string; readonly output: unknown; readonly isError?: boolean; readonly providerExecuted?: boolean }
+  | { readonly type: "step-start"; readonly step?: number }
+  | { readonly type: "step-finish"; readonly finish: Finish; readonly usage?: Usage; readonly message?: AssistantMessage }
+  | { readonly type: "finish"; readonly finish: Finish; readonly usage?: Usage; readonly message?: AssistantMessage; readonly object?: unknown }
 
 export type ModelKind =
   | "language"
@@ -236,14 +371,22 @@ export interface ModelRecord<
   readonly body?: Record<string, unknown>
   readonly http?: Omit<HttpOptions, "fetch">
   readonly native?: NativeOpts
+  readonly limits?: Record<string, unknown>
+  readonly cost?: Record<string, unknown>
+  readonly modalities?: Record<string, unknown>
 }
 
 export interface LLMRequest<
   M extends ModelRecord<"language", Record<string, unknown>> = ModelRecord<"language", Record<string, unknown>>,
+  S = unknown,
 > extends GenerationOptions {
   readonly model: M
   readonly system?: ReadonlyArray<TextPart>
   readonly messages: ReadonlyArray<Message>
+  readonly tools?: ReadonlyArray<ToolDefinition>
+  readonly toolChoice?: ToolChoice
+  readonly schema?: PublicSchemaInput<S>
+  readonly until?: LoopUntilFn
   readonly cache: CacheSetting
   readonly affinity?: string
   readonly native?: M extends ModelRecord<"language", infer N> ? N : Record<string, unknown>
@@ -254,11 +397,17 @@ export interface LLMRequest<
 
 export interface RequestInput<
   M extends ModelRecord<"language", Record<string, unknown>> = ModelRecord<"language", Record<string, unknown>>,
+  Tools extends PublicToolsInput = PublicToolsInput,
+  S = unknown,
 > extends GenerationOptions {
   readonly model: M
   readonly system?: string | ReadonlyArray<string | TextPart>
   readonly prompt?: string | ReadonlyArray<UserMediaInput>
   readonly messages?: ReadonlyArray<Message>
+  readonly tools?: Tools
+  readonly toolChoice?: ToolChoice<Tools>
+  readonly schema?: PublicSchemaInput<S>
+  readonly until?: LoopUntilFn
   readonly cache?: CacheSetting
   readonly affinity?: string
   readonly native?: M extends ModelRecord<"language", infer N> ? N : Record<string, unknown>
@@ -268,24 +417,69 @@ export interface RequestInput<
 }
 
 export interface AIClient {
-  request<M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
-  ): LLMRequest<M>
+  request<
+    M extends ModelRecord<"language", Record<string, unknown>>,
+    Tools extends PublicToolsInput = PublicToolsInput,
+    S extends PublicSchemaInput<unknown> | undefined = undefined,
+  >(
+    input: RequestInput<M, Tools, InferPublicSchema<S>> | LLMRequest<M, InferPublicSchema<S>>,
+  ): LLMRequest<M, InferPublicSchema<S>>
 
-  text<M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
+  text<
+    M extends ModelRecord<"language", Record<string, unknown>>,
+    Tools extends PublicToolsInput = PublicToolsInput,
+  >(
+    input: RequestInput<M, Tools> | LLMRequest<M>,
     options?: CallOptions,
   ): Promise<string>
 
-  generate<M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
+  generate<
+    M extends ModelRecord<"language", Record<string, unknown>>,
+    Tools extends PublicToolsInput = PublicToolsInput,
+    S extends PublicSchemaInput<unknown> | undefined = undefined,
+  >(
+    input:
+      | (RequestInput<M, Tools, InferPublicSchema<S>> & { readonly schema?: S })
+      | LLMRequest<M, InferPublicSchema<S>>,
     options?: CallOptions,
-  ): Promise<GenerationResponse>
+  ): Promise<
+    TypedGenerationResponse<
+      S extends undefined ? unknown : InferPublicSchema<S>,
+      S extends undefined ? false : true
+    >
+  >
 
-  stream<M extends ModelRecord<"language", Record<string, unknown>>>(
-    input: RequestInput<M> | LLMRequest<M>,
+  stream<
+    M extends ModelRecord<"language", Record<string, unknown>>,
+    Tools extends PublicToolsInput = PublicToolsInput,
+    S extends PublicSchemaInput<unknown> | undefined = undefined,
+  >(
+    input: RequestInput<M, Tools, InferPublicSchema<S>> | LLMRequest<M, InferPublicSchema<S>>,
     options?: CallOptions,
   ): AsyncIterable<StreamEvent>
+
+  loop<
+    M extends ModelRecord<"language", Record<string, unknown>>,
+    Tools extends PublicToolsInput = PublicToolsInput,
+    S extends PublicSchemaInput<unknown> | undefined = undefined,
+  >(
+    input: RequestInput<M, Tools, InferPublicSchema<S>> | LLMRequest<M, InferPublicSchema<S>>,
+    options?: CallOptions,
+  ): AsyncIterable<StreamEvent>
+
+  collect<T = unknown>(
+    events: AsyncIterable<StreamEvent>,
+    options?: CallOptions,
+  ): Promise<CollectedResult<T>>
+
+  object<
+    M extends ModelRecord<"language", Record<string, unknown>>,
+    S extends PublicSchemaInput<unknown>,
+    Tools extends PublicToolsInput = PublicToolsInput,
+  >(
+    input: RequestInput<M, Tools, InferPublicSchema<S>> & { readonly schema: S },
+    options?: CallOptions,
+  ): Promise<InferPublicSchema<S>>
 
   file(path: string, options?: { readonly mediaType?: string }): Promise<MediaAsset>
   write(asset: MediaAsset, path: string): Promise<void>

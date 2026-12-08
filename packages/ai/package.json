@@ -19,6 +19,14 @@
     "./testing": {
       "types": "./src/testing.ts",
       "default": "./src/testing.ts"
+    },
+    "./apis": {
+      "types": "./src/apis.ts",
+      "default": "./src/apis.ts"
+    },
+    "./providers": {
+      "types": "./src/providers.ts",
+      "default": "./src/providers.ts"
     }
   },
   "dependencies": {

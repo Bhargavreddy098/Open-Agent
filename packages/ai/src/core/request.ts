@@ -18,8 +18,17 @@ import {
 } from "./options.ts"
 import { SecretSchema } from "./schemas.ts"
 import type { LLMRequest as PublicLLMRequest, RequestInput as PublicRequestInput } from "../public-types.ts"
-
+import { getApiCompileHandler } from "../registry/api.ts"
 import { Secret } from "./secret.ts"
+import {
+  createStructuredOutputTool,
+  normalizeToolsInput,
+  validateToolChoice,
+  type ToolChoice,
+  type ToolDefinition,
+  type ToolsInput,
+} from "./tool.ts"
+import type { SchemaInput } from "./schema-adapter.ts"
 
 export type ModelKind =
   | "language"
@@ -78,6 +87,9 @@ export interface ModelRecord<
   readonly body?: Record<string, unknown>
   readonly http?: Omit<HttpOptions, "fetch">
   readonly native?: NativeOpts
+  readonly limits?: Record<string, unknown>
+  readonly cost?: Record<string, unknown>
+  readonly modalities?: Record<string, unknown>
 }
 
 export const ModelRecordSchema: Schema.Schema<ModelRecord> = Schema.declare(
@@ -97,6 +109,10 @@ export const LLMRequestSchema = Schema.Struct({
   model: ModelRecordSchema,
   system: opt(Schema.Array(TextPartSchema)),
   messages: Schema.Array(MessageSchema),
+  tools: opt(Schema.Array(Schema.Unknown)),
+  toolChoice: opt(Schema.Unknown),
+  schema: opt(Schema.Unknown),
+  until: opt(Schema.Unknown),
   cache: CacheSettingSchema,
   affinity: opt(Schema.String),
   native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
@@ -115,10 +131,15 @@ export const LLMRequestSchema = Schema.Struct({
 
 export interface LLMRequest<
   M extends ModelRecord<"language", Record<string, unknown>> = ModelRecord<"language", Record<string, unknown>>,
+  S = unknown,
 > extends GenerationOptions {
   readonly model: M
   readonly system?: ReadonlyArray<TextPart>
   readonly messages: ReadonlyArray<Message>
+  readonly tools?: ReadonlyArray<ToolDefinition>
+  readonly toolChoice?: ToolChoice
+  readonly schema?: SchemaInput<S>
+  readonly until?: unknown
   readonly cache: CacheSetting
   readonly affinity?: string
   readonly native?: M extends ModelRecord<"language", infer N> ? N : Record<string, unknown>
@@ -129,11 +150,16 @@ export interface LLMRequest<
 
 export interface RequestInput<
   M extends ModelRecord<"language", Record<string, unknown>> = ModelRecord<"language", Record<string, unknown>>,
+  S = unknown,
 > extends GenerationOptions {
   readonly model: M
   readonly system?: string | ReadonlyArray<string | TextPart>
   readonly prompt?: string | ReadonlyArray<UserMediaInput>
   readonly messages?: ReadonlyArray<Message>
+  readonly tools?: ToolsInput
+  readonly toolChoice?: ToolChoice
+  readonly schema?: SchemaInput<S>
+  readonly until?: unknown
   readonly cache?: CacheSetting
   readonly affinity?: string
   readonly native?: M extends ModelRecord<"language", infer N> ? N : Record<string, unknown>
@@ -207,12 +233,23 @@ export const buildLLMRequest = <M extends ModelRecord<"language", Record<string,
   const messages: ReadonlyArray<Message> =
     raw.messages !== undefined ? raw.messages : [Message.user(raw.prompt as string | ReadonlyArray<UserMediaInput>)]
   const system = normalizeSystem(raw.system)
+  const tools = normalizeToolsInput(raw.tools as ToolsInput | undefined)
+  validateToolChoice(raw.toolChoice, tools)
   const cache: CacheSetting = raw.cache ?? "auto"
+
+  // Validate schema eagerly when provided (throws if Standard Schema lacks Standard JSON Schema)
+  if (raw.schema !== undefined) {
+    createStructuredOutputTool(raw.schema, tools)
+  }
 
   return {
     model: raw.model,
     ...(system !== undefined ? { system } : {}),
     messages,
+    ...(tools !== undefined ? { tools } : {}),
+    ...(raw.toolChoice !== undefined ? { toolChoice: raw.toolChoice } : {}),
+    ...(raw.schema !== undefined ? { schema: raw.schema } : {}),
+    ...(raw.until !== undefined ? { until: raw.until } : {}),
     cache,
     ...(raw.affinity !== undefined ? { affinity: raw.affinity } : {}),
     ...(raw.native !== undefined ? { native: raw.native } : {}),
@@ -246,7 +283,11 @@ export interface CompiledRequest {
 
 export const resolveSecretForRequest = (
   request: LLMRequest<ModelRecord<"language", Record<string, unknown>>>,
-): { readonly secret: Secret | false | undefined; readonly authConfig: ProviderAuthConfig | false | undefined } => {
+): {
+  readonly secret: Secret | false | undefined
+  readonly authConfig: ProviderAuthConfig | false | undefined
+  readonly isAuthToken?: boolean
+} => {
   const model = request.model
   const authConfig = model.auth ?? model.api.auth
 
@@ -258,7 +299,7 @@ export const resolveSecretForRequest = (
     return { secret, authConfig }
   }
   if (authConfig?.authToken && model.authToken !== undefined && model.authToken !== false) {
-    return { secret: model.authToken, authConfig }
+    return { secret: model.authToken, authConfig, isAuthToken: true }
   }
   if (model.apiKey !== undefined) {
     return { secret: model.apiKey, authConfig }
@@ -278,21 +319,21 @@ const buildAuthHeader = (
   secret: Secret | false | undefined,
   authConfig: ProviderAuthConfig | false | undefined,
   redact: boolean,
+  isAuthToken?: boolean,
 ): Record<string, string> => {
   if (secret === false || secret === undefined || authConfig === false) {
     return {}
   }
-  const headerName = authConfig?.header ?? "authorization"
-  const prefix = authConfig?.prefix ?? "Bearer "
+  const headerName = isAuthToken ? "authorization" : (authConfig?.header ?? "authorization")
+  const prefix = isAuthToken ? "Bearer " : (authConfig?.prefix ?? "Bearer ")
   const token = redact ? String(secret) : Secret.value(secret)
   return { [headerName]: `${prefix}${token}` }
 }
 
-export const compileRequestInternal = (
-  input: RequestInput | LLMRequest | PublicRequestInput | PublicLLMRequest,
+export const compileRequestBase = (
+  request: LLMRequest<ModelRecord<"language", Record<string, unknown>>>,
   options?: { readonly redactSecrets?: boolean },
 ): CompiledRequest => {
-  const request = buildLLMRequest(input)
   const model = request.model
   const baseURL = model.requireBaseURL ? model.baseURL : (model.baseURL ?? model.api.baseURL)
   if (baseURL === undefined || baseURL.length === 0) {
@@ -326,8 +367,8 @@ export const compileRequestInternal = (
     ...(model.http !== undefined ? { modelHttp: model.http } : {}),
   })
 
-  const { secret, authConfig } = resolveSecretForRequest(request)
-  const authHeaders = buildAuthHeader(secret, authConfig, options?.redactSecrets ?? true)
+  const { secret, authConfig, isAuthToken } = resolveSecretForRequest(request)
+  const authHeaders = buildAuthHeader(secret, authConfig, options?.redactSecrets ?? true, isAuthToken)
 
   const headers: Record<string, string> = {
     ...authHeaders,
@@ -344,6 +385,8 @@ export const compileRequestInternal = (
     model: model.id,
     messages: request.messages,
     ...(request.system !== undefined ? { system: request.system } : {}),
+    ...(request.tools !== undefined ? { tools: request.tools } : {}),
+    ...(request.toolChoice !== undefined ? { toolChoice: request.toolChoice } : {}),
     cache: request.cache,
     ...layered.bodyPayload,
     ...(model.body ?? {}),
@@ -363,4 +406,16 @@ export const compileRequestInternal = (
       cache: request.cache,
     },
   }
+}
+
+export const compileRequestInternal = (
+  input: RequestInput | LLMRequest | PublicRequestInput | PublicLLMRequest,
+  options?: { readonly redactSecrets?: boolean },
+): CompiledRequest => {
+  const request = buildLLMRequest(input)
+  const customCompiler = getApiCompileHandler(request.model.api)
+  if (customCompiler) {
+    return customCompiler(request, request.model, options)
+  }
+  return compileRequestBase(request, options)
 }

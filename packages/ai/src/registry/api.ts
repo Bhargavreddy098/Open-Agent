@@ -3,6 +3,7 @@ import { AIError, UnsupportedOperation } from "../core/errors.ts"
 import type { HttpOptions } from "../core/options.ts"
 import type {
   ApiDescriptor,
+  CompiledRequest,
   LLMRequest,
   ModelKind,
   ModelRecord,
@@ -54,6 +55,15 @@ export interface ApiWithOptions<NativeOpts extends Record<string, unknown> = Rec
   readonly http?: Omit<HttpOptions, "fetch">
 }
 
+export type ApiCompileFn<
+  K extends ModelKind = ModelKind,
+  NativeOpts extends Record<string, unknown> = Record<string, unknown>,
+> = (
+  request: LLMRequest<ModelRecord<"language", NativeOpts>>,
+  model: ModelRecord<K, NativeOpts>,
+  options?: { readonly redactSecrets?: boolean },
+) => CompiledRequest
+
 export interface ApiMakeBaseConfig<
   K extends ModelKind = ModelKind,
   NativeOpts extends Record<string, unknown> = Record<string, unknown>,
@@ -68,6 +78,7 @@ export interface ApiMakeBaseConfig<
   readonly compatibility?: Record<string, unknown>
   readonly capabilities?: Record<string, boolean>
   readonly http?: Omit<HttpOptions, "fetch">
+  readonly compile?: ApiCompileFn<K, NativeOpts>
 }
 
 export interface ApiMakeConfig<
@@ -101,9 +112,13 @@ export interface ApiDefinition<
 }
 
 const apiStreamRegistry = new WeakMap<ApiDescriptor, AnyApiStreamFn>()
+const apiCompileRegistry = new WeakMap<ApiDescriptor, ApiCompileFn>()
 
 export const getApiStreamHandler = (api: ApiDescriptor): AnyApiStreamFn | undefined =>
   apiStreamRegistry.get(api)
+
+export const getApiCompileHandler = (api: ApiDescriptor): ApiCompileFn | undefined =>
+  apiCompileRegistry.get(api)
 
 const buildApiDescriptor = <
   K extends ModelKind,
@@ -111,6 +126,7 @@ const buildApiDescriptor = <
 >(
   base: Omit<ApiDescriptor, "kind"> & { readonly kind: K; readonly options?: NativeOpts },
   handler: AnyApiStreamFn<K, NativeOpts>,
+  compileHandler?: ApiCompileFn<K, NativeOpts>,
 ): ApiDefinition<K, NativeOpts> => {
   const api: ApiDefinition<K, NativeOpts> = {
     name: base.name,
@@ -175,6 +191,7 @@ const buildApiDescriptor = <
           ...(mergedHttp !== undefined ? { http: mergedHttp } : {}),
         },
         handler,
+        compileHandler,
       )
     },
   }
@@ -187,6 +204,9 @@ const buildApiDescriptor = <
   })
 
   apiStreamRegistry.set(api, handler as AnyApiStreamFn)
+  if (compileHandler !== undefined) {
+    apiCompileRegistry.set(api, compileHandler as ApiCompileFn)
+  }
   return api
 }
 
@@ -224,6 +244,7 @@ function makeApi<
       ...(config.http !== undefined ? { http: config.http } : {}),
     },
     config.stream,
+    config.compile,
   )
 }
 

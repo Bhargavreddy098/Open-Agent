@@ -9,6 +9,7 @@ export {
   type AIErrorDetails,
   type AIErrorInit,
   type AIErrorKind,
+  type AIPartialResponse,
 } from "./core/errors.ts"
 export { Media, MediaAsset, MediaAssetSchema, MediaSourceSchema, type MediaSource } from "./core/media.ts"
 export {
@@ -98,4 +99,22 @@ export {
   type ProviderSettings,
   type SettingsOf,
 } from "./registry/provider.ts"
-export { AI, ai, type AIService } from "./runtime/ai-service.ts"
+export {
+  AI,
+  ai,
+  type AIService,
+  type CollectedResult,
+  type EffectLoopUntilFn,
+  type EffectRequestInput,
+  type LoopStep,
+} from "./runtime/ai-service.ts"
+export {
+  ToolDefinition,
+  makeEffectTool as tool,
+  type EffectTool,
+  type ToolChoice,
+  type ToolDefinition as ToolDefinitionType,
+  type ToolExecuteContext,
+  type ToolsInput,
+} from "./core/tool.ts"
+export type { InferSchemaType, SchemaInput, StandardTypedSchema } from "./core/schema-adapter.ts"

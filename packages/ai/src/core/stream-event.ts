@@ -42,6 +42,7 @@ export const GenerationResponseSchema = Schema.Struct({
   message: AssistantMessageSchema,
   usage: opt(UsageSchema),
   finish: FinishSchema,
+  object: opt(Schema.Unknown),
 })
 
 export type GenerationResponse = Schema.Schema.Type<typeof GenerationResponseSchema>
@@ -108,11 +109,33 @@ export const ToolCallEventSchema = Schema.Struct({
   providerExecuted: opt(Schema.Boolean),
 })
 
+export const ToolResultEventSchema = Schema.Struct({
+  type: Schema.Literal("tool-result"),
+  id: Schema.String,
+  name: Schema.String,
+  output: Schema.Unknown,
+  isError: opt(Schema.Boolean),
+  providerExecuted: opt(Schema.Boolean),
+})
+
+export const StepStartEventSchema = Schema.Struct({
+  type: Schema.Literal("step-start"),
+  step: opt(Schema.Number),
+})
+
+export const StepFinishEventSchema = Schema.Struct({
+  type: Schema.Literal("step-finish"),
+  finish: FinishSchema,
+  usage: opt(UsageSchema),
+  message: opt(AssistantMessageSchema),
+})
+
 export const FinishEventSchema = Schema.Struct({
   type: Schema.Literal("finish"),
   finish: FinishSchema,
   usage: opt(UsageSchema),
   message: opt(AssistantMessageSchema),
+  object: opt(Schema.Unknown),
 })
 
 export const StreamEventSchema = Schema.Union(
@@ -127,6 +150,9 @@ export const StreamEventSchema = Schema.Union(
   ToolCallStartEventSchema,
   ToolCallDeltaEventSchema,
   ToolCallEventSchema,
+  ToolResultEventSchema,
+  StepStartEventSchema,
+  StepFinishEventSchema,
   FinishEventSchema,
 )
 
@@ -185,7 +211,25 @@ export const StreamEvent = {
     input: input.input,
     ...(input.providerExecuted !== undefined ? { providerExecuted: input.providerExecuted } : {}),
   }),
-  finish: (input: {
+  toolResult: (input: {
+    readonly id: string
+    readonly name: string
+    readonly output: unknown
+    readonly isError?: boolean
+    readonly providerExecuted?: boolean
+  }): StreamEvent => ({
+    type: "tool-result",
+    id: input.id,
+    name: input.name,
+    output: input.output,
+    ...(input.isError !== undefined ? { isError: input.isError } : {}),
+    ...(input.providerExecuted !== undefined ? { providerExecuted: input.providerExecuted } : {}),
+  }),
+  stepStart: (input?: { readonly step?: number }): StreamEvent => ({
+    type: "step-start",
+    ...(input?.step !== undefined ? { step: input.step } : {}),
+  }),
+  stepFinish: (input: {
     readonly reason?: FinishReason
     readonly finish?: Finish
     readonly detail?: string
@@ -201,10 +245,34 @@ export const StreamEvent = {
       ...(input.native !== undefined ? { native: input.native } : {}),
     }
     return {
+      type: "step-finish",
+      finish,
+      ...(input.usage !== undefined ? { usage: input.usage } : {}),
+      ...(input.message !== undefined ? { message: input.message } : {}),
+    }
+  },
+  finish: (input: {
+    readonly reason?: FinishReason
+    readonly finish?: Finish
+    readonly detail?: string
+    readonly raw?: string
+    readonly usage?: Usage
+    readonly message?: AssistantMessage
+    readonly object?: unknown
+    readonly native?: Record<string, unknown>
+  }): StreamEvent => {
+    const finish: Finish = input.finish ?? {
+      reason: input.reason ?? "stop",
+      ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      ...(input.raw !== undefined ? { raw: input.raw } : {}),
+      ...(input.native !== undefined ? { native: input.native } : {}),
+    }
+    return {
       type: "finish",
       finish,
       ...(input.usage !== undefined ? { usage: input.usage } : {}),
       ...(input.message !== undefined ? { message: input.message } : {}),
+      ...(input.object !== undefined ? { object: input.object } : {}),
     }
   },
 } as const

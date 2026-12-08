@@ -270,6 +270,9 @@ export const Provider = {
           ...(mergedBody !== undefined ? { body: mergedBody } : {}),
           ...(mergedHttp !== undefined ? { http: mergedHttp } : {}),
           ...(mergedNative !== undefined ? { native: mergedNative } : {}),
+          ...(modelSettings?.limits !== undefined ? { limits: modelSettings.limits } : {}),
+          ...(modelSettings?.cost !== undefined ? { cost: modelSettings.cost } : {}),
+          ...(modelSettings?.modalities !== undefined ? { modalities: modelSettings.modalities } : {}),
         }
 
         return model

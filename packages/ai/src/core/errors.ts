@@ -1,4 +1,12 @@
 import { Cause, Runtime } from "effect"
+import type { AssistantMessage } from "./message.ts"
+import type { Finish, Usage } from "./stream-event.ts"
+
+export interface AIPartialResponse {
+  readonly message: AssistantMessage
+  readonly usage?: Usage
+  readonly finish: Finish
+}
 
 export class UnsupportedOperation extends Error {
   readonly _tag = "UnsupportedOperation" as const
@@ -147,6 +155,7 @@ export interface AIErrorInit {
   readonly isRetryable?: boolean
   readonly reason?: unknown
   readonly cause?: unknown
+  readonly partial?: AIPartialResponse
 }
 
 export class AIError extends Error {
@@ -157,6 +166,7 @@ export class AIError extends Error {
   readonly code?: string
   readonly retryAfterMs?: number
   readonly reason: unknown
+  readonly partial?: AIPartialResponse
 
   constructor(init: AIErrorInit) {
     const inferred = init.details !== undefined ? undefined : detailsFromReason(init.reason)
@@ -171,6 +181,9 @@ export class AIError extends Error {
     this.details = details
     this.isRetryable = init.isRetryable ?? inferred?.isRetryable ?? defaultIsRetryable(details.kind)
     this.reason = init.reason ?? init.cause ?? details
+    if (init.partial !== undefined) {
+      this.partial = init.partial
+    }
 
     if ("status" in details && details.status !== undefined) {
       this.status = details.status
@@ -192,6 +205,7 @@ export class AIError extends Error {
       ...(this.status !== undefined ? { status: this.status } : {}),
       ...(this.code !== undefined ? { code: this.code } : {}),
       ...(this.retryAfterMs !== undefined ? { retryAfterMs: this.retryAfterMs } : {}),
+      ...(this.partial !== undefined ? { partial: this.partial } : {}),
     }
   }
 }

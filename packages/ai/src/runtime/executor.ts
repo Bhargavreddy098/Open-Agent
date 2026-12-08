@@ -20,7 +20,7 @@ const resolveTimeoutMs = (
   if (typeof timeout === "number") {
     return timeout
   }
-  return timeout.total ?? timeout.headers ?? timeout.chunk
+  return timeout.headers ?? timeout.total
 }
 
 const toWebRequest = (req: HttpClientRequest.HttpClientRequest, signal: AbortSignal): Request => {
