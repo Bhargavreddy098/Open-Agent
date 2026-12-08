@@ -1,11 +1,18 @@
+import { AuthWorkflowManager } from "./auth-workflows.ts"
 import { timingSafeEqual } from "node:crypto"
 import { AI, type AIClient, type ModelRecord } from "@openagent/ai"
+import { ModelDiscoveryService } from "./model-discovery.ts"
 import {
   SidecarRequestError,
   resolveSidecarModel,
   type ModelResolverOptions,
 } from "./model-resolver.ts"
+import { PluginRegistry, type ProviderPluginDescriptor } from "./plugin-registry.ts"
+import { ProviderManager } from "./provider-manager.ts"
+import { handleProviderRoutes } from "./provider-routes.ts"
+import { resolveSecretVault, type SidecarSecretVault } from "./secret-vault.ts"
 import { createSseResponseStream } from "./sse.ts"
+import { SidecarDataStore, resolveSidecarDataDir } from "./storage.ts"
 import { parseChatStreamPayload, toSdkInputFields } from "./validation.ts"
 
 export interface SidecarErrorResponse {
@@ -27,6 +34,13 @@ export interface SidecarAppOptions {
   readonly client?: AIClient
   readonly defaultModel?: ModelRecord<"language", Record<string, unknown>>
   readonly resolverOptions?: ModelResolverOptions
+  readonly providerManager?: ProviderManager
+  readonly pluginRegistry?: PluginRegistry
+  readonly authWorkflows?: AuthWorkflowManager
+  readonly modelDiscovery?: ModelDiscoveryService
+  readonly dataDir?: string
+  readonly vault?: SidecarSecretVault
+  readonly fetchImpl?: typeof globalThis.fetch
   readonly getPort?: () => number
 }
 
@@ -37,6 +51,10 @@ export interface SidecarServerOptions {
   readonly client?: AIClient
   readonly defaultModel?: ModelRecord<"language", Record<string, unknown>>
   readonly resolverOptions?: ModelResolverOptions
+  readonly dataDir?: string
+  readonly vault?: SidecarSecretVault
+  readonly plugins?: ReadonlyArray<ProviderPluginDescriptor>
+  readonly fetchImpl?: typeof globalThis.fetch
 }
 
 export interface SidecarServerHandle {
@@ -84,7 +102,7 @@ const buildCorsHeaders = (origin: string | null): Record<string, string> =>
   origin !== null
     ? {
         "Access-Control-Allow-Origin": origin,
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
         "Access-Control-Allow-Headers": "Authorization, Content-Type",
         Vary: "Origin",
       }
@@ -121,7 +139,39 @@ export const createSidecarApp = (
 
   const startedAt = Date.now()
   const client = options.client ?? AI.make()
+  const dataStore =
+    options.providerManager?.dataStore ??
+    new SidecarDataStore(resolveSidecarDataDir({ ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}) }))
+  const pluginRegistry = options.pluginRegistry ?? new PluginRegistry({ dataStore })
+  const vault =
+    options.providerManager?.vault ??
+    resolveSecretVault({
+      ...(options.vault !== undefined ? { vault: options.vault } : {}),
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    })
+  const providerManager =
+    options.providerManager ??
+    new ProviderManager({
+      dataStore,
+      vault,
+      pluginRegistry,
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    })
+  const authWorkflows =
+    options.authWorkflows ??
+    new AuthWorkflowManager({
+      providerManager,
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    })
+  const modelDiscovery =
+    options.modelDiscovery ??
+    new ModelDiscoveryService({
+      providerManager,
+      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    })
+
   const resolverOptions: ModelResolverOptions = {
+    providerManager,
     ...(options.resolverOptions ?? {}),
     ...(options.defaultModel !== undefined ? { defaultModel: options.defaultModel } : {}),
   }
@@ -178,7 +228,7 @@ export const createSidecarApp = (
 
       try {
         const payload = parseChatStreamPayload(rawText)
-        const model = resolveSidecarModel(
+        const model = await resolveSidecarModel(
           {
             ...(payload.provider !== undefined ? { provider: payload.provider } : {}),
             ...(payload.model !== undefined ? { model: payload.model } : {}),
@@ -211,6 +261,15 @@ export const createSidecarApp = (
       }
     }
 
+    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
+      providerManager,
+      authWorkflows,
+      modelDiscovery,
+    })
+    if (providerResponse !== null) {
+      return providerResponse
+    }
+
     return jsonErrorResponse(404, "NOT_FOUND", `Route ${request.method} ${url.pathname} not found`, corsHeaders)
   }
 }
@@ -224,10 +283,43 @@ export const startSidecarServer = async (
   let boundPort = 0
   const ownsClient = options.client === undefined
   const client = options.client ?? AI.make()
+  const dataStore = new SidecarDataStore(
+    resolveSidecarDataDir({
+      ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+    }),
+  )
+  const pluginRegistry = new PluginRegistry({ dataStore })
+  await pluginRegistry.loadPersistedPlugins()
+  for (const plugin of options.plugins ?? []) {
+    await pluginRegistry.register(plugin, { persist: false })
+  }
+
+  const vault = resolveSecretVault({
+    ...(options.vault !== undefined ? { vault: options.vault } : {}),
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+  })
+  const providerManager = new ProviderManager({
+    dataStore,
+    vault,
+    pluginRegistry,
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+  })
+  const authWorkflows = new AuthWorkflowManager({
+    providerManager,
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+  })
+  const modelDiscovery = new ModelDiscoveryService({
+    providerManager,
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+  })
 
   const handler = createSidecarApp({
     token: options.token,
     client,
+    pluginRegistry,
+    providerManager,
+    authWorkflows,
+    modelDiscovery,
     ...(options.defaultModel !== undefined ? { defaultModel: options.defaultModel } : {}),
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
     getPort: () => boundPort,
@@ -245,11 +337,16 @@ export const startSidecarServer = async (
     host: "127.0.0.1",
     port: boundPort,
     close: async (): Promise<void> => {
+      authWorkflows.disposeAll()
       try {
         await server.stop(true)
       } finally {
-        if (ownsClient) {
-          await client.dispose()
+        try {
+          await pluginRegistry.disposeAll()
+        } finally {
+          if (ownsClient) {
+            await client.dispose()
+          }
         }
       }
     },

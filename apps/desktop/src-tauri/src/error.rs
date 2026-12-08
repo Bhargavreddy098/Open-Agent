@@ -12,6 +12,10 @@ pub enum TypedErrorCode {
     ProcessSpawnFailed,
     InvalidHandshake,
     ShutdownFailed,
+    KeychainError,
+    VaultStartupFailed,
+    InvalidExternalUrl,
+    BrowserOpenFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

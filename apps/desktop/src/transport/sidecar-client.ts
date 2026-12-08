@@ -1,4 +1,12 @@
 import type {
+  AuthMode,
+  DeviceFlowStartResult,
+  DeviceFlowStatusResult,
+  DiscoveredModelCatalog,
+  OAuthFlowStartResult,
+  OAuthFlowStatusResult,
+  PluginSummary,
+  ProviderSummary,
   SidecarConnection,
   SidecarErrorResponse,
   SidecarSseError,
@@ -18,8 +26,55 @@ export interface StreamChatOptions {
   readonly onEvent: (event: StreamEvent) => void
 }
 
+export interface ApiKeyConnectInput {
+  readonly authMode: "apiKey"
+  readonly apiKey: string
+  readonly baseURL?: string
+  readonly defaultModel?: string
+  readonly skipValidation?: boolean
+}
+
+export interface OAuthStartInput {
+  readonly clientId?: string
+  readonly authorizeUrl?: string
+  readonly tokenUrl?: string
+  readonly scopes?: ReadonlyArray<string>
+  readonly baseURL?: string
+  readonly defaultModel?: string
+}
+
+export interface DeviceStartInput {
+  readonly clientId?: string
+  readonly deviceAuthorizationUrl?: string
+  readonly tokenUrl?: string
+  readonly scopes?: ReadonlyArray<string>
+  readonly baseURL?: string
+  readonly defaultModel?: string
+}
+
+export interface RegisterPluginInput {
+  readonly id: string
+  readonly name: string
+  readonly kind: "openai-compatible" | "anthropic-compatible"
+  readonly baseURL: string
+  readonly supportedAuthModes?: ReadonlyArray<AuthMode>
+  readonly supportsDiscovery?: boolean
+}
+
 export interface SidecarClient {
   streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void>
+  listProviders(): Promise<ReadonlyArray<ProviderSummary>>
+  connectApiKey(providerId: string, payload: ApiKeyConnectInput): Promise<ProviderSummary>
+  disconnectProvider(providerId: string): Promise<ProviderSummary>
+  startOAuthPkce(providerId: string, options?: OAuthStartInput): Promise<OAuthFlowStartResult>
+  getOAuthStatus(providerId: string, flowId: string): Promise<OAuthFlowStatusResult>
+  startDeviceAuth(providerId: string, options?: DeviceStartInput): Promise<DeviceFlowStartResult>
+  getDeviceStatus(providerId: string, flowId: string): Promise<DeviceFlowStatusResult>
+  cancelDeviceAuth(providerId: string, flowId?: string): Promise<void>
+  listPlugins(): Promise<ReadonlyArray<PluginSummary>>
+  registerPlugin(input: RegisterPluginInput): Promise<PluginSummary>
+  unloadPlugin(pluginId: string): Promise<void>
+  listProviderModels(providerId: string, refresh?: boolean): Promise<DiscoveredModelCatalog>
   clearCachedConnection(): void
 }
 
@@ -35,8 +90,8 @@ export class SidecarHttpError extends Error {
   }
 }
 
-const isAbortError = (error: unknown, signal: AbortSignal): boolean => {
-  if (signal.aborted) {
+const isAbortError = (error: unknown, signal?: AbortSignal): boolean => {
+  if (signal?.aborted) {
     return true
   }
   return error instanceof Error && error.name === "AbortError"
@@ -113,51 +168,193 @@ export const createSidecarClient = (deps: {
     return fresh
   }
 
-  const postStream = async (
-    conn: SidecarConnection,
-    request: ChatStreamRequest,
-    signal: AbortSignal,
-  ): Promise<Response> =>
-    fetchFn(`${conn.baseUrl}/v1/chat/stream`, {
-      method: "POST",
-      headers: {
+  const executeWithRefresh = async (
+    path: string,
+    init: {
+      readonly method: "GET" | "POST" | "DELETE"
+      readonly body?: string
+      readonly signal?: AbortSignal
+    },
+  ): Promise<Response | null> => {
+    const sendOnce = async (conn: SidecarConnection): Promise<Response> => {
+      const headers: Record<string, string> = {
         Authorization: `Bearer ${conn.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(request),
-      signal,
+      }
+      if (init.body !== undefined) {
+        headers["Content-Type"] = "application/json"
+      }
+      return fetchFn(`${conn.baseUrl}${path}`, {
+        method: init.method,
+        headers,
+        ...(init.body !== undefined ? { body: init.body } : {}),
+        ...(init.signal !== undefined ? { signal: init.signal } : {}),
+      })
+    }
+
+    let response: Response
+    let conn = await getConnection(false)
+
+    try {
+      response = await sendOnce(conn)
+      if (response.status === 401 && !init.signal?.aborted) {
+        cachedConnection = null
+        conn = await getConnection(true)
+        response = await sendOnce(conn)
+      }
+    } catch (error: unknown) {
+      if (isAbortError(error, init.signal)) {
+        return null
+      }
+      cachedConnection = null
+      conn = await getConnection(true)
+      response = await sendOnce(conn)
+    }
+
+    if (!response.ok) {
+      throw await parseHttpError(response)
+    }
+    return response
+  }
+
+  const requestJson = async <T>(
+    path: string,
+    method: "GET" | "POST" | "DELETE",
+    body?: unknown,
+  ): Promise<T> => {
+    const response = await executeWithRefresh(path, {
+      method,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     })
+    if (response === null) {
+      throw new Error("Request aborted")
+    }
+    return (await response.json()) as T
+  }
 
   return {
     clearCachedConnection(): void {
       cachedConnection = null
     },
 
+    async listProviders(): Promise<ReadonlyArray<ProviderSummary>> {
+      const data = await requestJson<{ readonly providers: ReadonlyArray<ProviderSummary> }>(
+        "/v1/providers",
+        "GET",
+      )
+      return data.providers
+    },
+
+    async connectApiKey(providerId: string, payload: ApiKeyConnectInput): Promise<ProviderSummary> {
+      const data = await requestJson<{ readonly provider: ProviderSummary }>(
+        `/v1/providers/${encodeURIComponent(providerId)}/connect`,
+        "POST",
+        payload,
+      )
+      return data.provider
+    },
+
+    async disconnectProvider(providerId: string): Promise<ProviderSummary> {
+      const data = await requestJson<{ readonly provider: ProviderSummary }>(
+        `/v1/providers/${encodeURIComponent(providerId)}/disconnect`,
+        "POST",
+      )
+      return data.provider
+    },
+
+    async startOAuthPkce(
+      providerId: string,
+      options?: OAuthStartInput,
+    ): Promise<OAuthFlowStartResult> {
+      return requestJson<OAuthFlowStartResult>(
+        `/v1/providers/${encodeURIComponent(providerId)}/oauth/start`,
+        "POST",
+        options ?? {},
+      )
+    },
+
+    async getOAuthStatus(providerId: string, flowId: string): Promise<OAuthFlowStatusResult> {
+      return requestJson<OAuthFlowStatusResult>(
+        `/v1/providers/${encodeURIComponent(providerId)}/oauth/status?flowId=${encodeURIComponent(flowId)}`,
+        "GET",
+      )
+    },
+
+    async startDeviceAuth(
+      providerId: string,
+      options?: DeviceStartInput,
+    ): Promise<DeviceFlowStartResult> {
+      return requestJson<DeviceFlowStartResult>(
+        `/v1/providers/${encodeURIComponent(providerId)}/device/start`,
+        "POST",
+        options ?? {},
+      )
+    },
+
+    async getDeviceStatus(providerId: string, flowId: string): Promise<DeviceFlowStatusResult> {
+      return requestJson<DeviceFlowStatusResult>(
+        `/v1/providers/${encodeURIComponent(providerId)}/device/status?flowId=${encodeURIComponent(flowId)}`,
+        "GET",
+      )
+    },
+
+    async cancelDeviceAuth(providerId: string, flowId?: string): Promise<void> {
+      await requestJson<{ readonly cancelled: boolean }>(
+        `/v1/providers/${encodeURIComponent(providerId)}/device/cancel`,
+        "POST",
+        flowId !== undefined ? { flowId } : {},
+      )
+    },
+
+    async listPlugins(): Promise<ReadonlyArray<PluginSummary>> {
+      const data = await requestJson<{ readonly plugins: ReadonlyArray<PluginSummary> }>(
+        "/v1/plugins",
+        "GET",
+      )
+      return data.plugins
+    },
+
+    async registerPlugin(input: RegisterPluginInput): Promise<PluginSummary> {
+      const data = await requestJson<{ readonly plugin: PluginSummary }>(
+        "/v1/plugins",
+        "POST",
+        input,
+      )
+      return data.plugin
+    },
+
+    async unloadPlugin(pluginId: string): Promise<void> {
+      await requestJson<{ readonly unloaded: boolean }>(
+        `/v1/plugins/${encodeURIComponent(pluginId)}`,
+        "DELETE",
+      )
+    },
+
+    async listProviderModels(
+      providerId: string,
+      refresh = false,
+    ): Promise<DiscoveredModelCatalog> {
+      if (refresh) {
+        return requestJson<DiscoveredModelCatalog>(
+          `/v1/providers/${encodeURIComponent(providerId)}/models/refresh`,
+          "POST",
+        )
+      }
+      return requestJson<DiscoveredModelCatalog>(
+        `/v1/providers/${encodeURIComponent(providerId)}/models`,
+        "GET",
+      )
+    },
+
     async streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void> {
-      let response: Response
-      let conn = await getConnection(false)
+      const response = await executeWithRefresh("/v1/chat/stream", {
+        method: "POST",
+        body: JSON.stringify(request),
+        signal: options.signal,
+      })
 
-      try {
-        response = await postStream(conn, request, options.signal)
-        if (response.status === 401 && !options.signal.aborted) {
-          cachedConnection = null
-          conn = await getConnection(true)
-          response = await postStream(conn, request, options.signal)
-        }
-      } catch (error: unknown) {
-        if (isAbortError(error, options.signal)) {
-          return
-        }
-        // Retry once against refreshed IPC connection in case sidecar restarted onto a new port.
-        cachedConnection = null
-        conn = await getConnection(true)
-        response = await postStream(conn, request, options.signal)
+      if (response === null) {
+        return
       }
-
-      if (!response.ok) {
-        throw await parseHttpError(response)
-      }
-
       if (!response.body) {
         throw new Error("Sidecar stream response had an empty body")
       }

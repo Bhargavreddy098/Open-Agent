@@ -1,9 +1,9 @@
 import { Message, type RequestInput } from "@openagent/ai"
 import {
   SidecarRequestError,
-  isSupportedProvider,
-  type SupportedProviderId,
 } from "./model-resolver.ts"
+
+const VALID_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export interface ChatInputTextPart {
   readonly type: "text"
@@ -19,7 +19,7 @@ export interface ChatStreamPayload {
   readonly prompt?: string
   readonly messages?: ReadonlyArray<ChatInputMessage>
   readonly system?: string
-  readonly provider?: SupportedProviderId
+  readonly provider?: string
   readonly model?: string
   readonly baseURL?: string
 }
@@ -199,13 +199,13 @@ export const parseChatStreamPayload = (rawText: string): ChatStreamPayload => {
     system = decoded.system
   }
 
-  let provider: SupportedProviderId | undefined
+  let provider: string | undefined
   if (decoded.provider !== undefined) {
-    if (typeof decoded.provider !== "string" || !isSupportedProvider(decoded.provider)) {
+    if (typeof decoded.provider !== "string" || !VALID_PROVIDER_ID_PATTERN.test(decoded.provider)) {
       throw new SidecarRequestError(
         400,
         "INVALID_REQUEST",
-        "provider must be one of openai, anthropic, google, openai-compatible, anthropic-compatible",
+        "provider must be a valid lowercase provider identifier",
       )
     }
     provider = decoded.provider

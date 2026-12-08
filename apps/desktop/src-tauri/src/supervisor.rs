@@ -17,6 +17,7 @@ use crate::state::{
     SidecarStatus,
 };
 use crate::token::generate_session_token;
+use crate::vault::VaultServer;
 
 const MAX_BACKOFF_MS: u64 = 2000;
 
@@ -178,6 +179,7 @@ struct SupervisorView {
 
 struct SupervisorInner {
     config: SidecarLaunchConfig,
+    vault: Option<Arc<VaultServer>>,
     lifecycle_lock: Mutex<()>,
     active_child: Mutex<Option<ActiveChildHandle>>,
     view: RwLock<SupervisorView>,
@@ -192,9 +194,14 @@ pub struct SidecarSupervisor {
 
 impl SidecarSupervisor {
     pub fn new(config: SidecarLaunchConfig) -> Self {
+        Self::new_with_vault(config, None)
+    }
+
+    pub fn new_with_vault(config: SidecarLaunchConfig, vault: Option<Arc<VaultServer>>) -> Self {
         Self {
             inner: Arc::new(SupervisorInner {
                 config,
+                vault,
                 lifecycle_lock: Mutex::new(()),
                 active_child: Mutex::new(None),
                 view: RwLock::new(SupervisorView {
@@ -309,6 +316,12 @@ impl SidecarSupervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+
+        if let Some(vault) = &self.inner.vault {
+            let vault_token = vault.rotate_token().await?;
+            cmd.env("OPENAGENT_VAULT_URL", vault.base_url())
+                .env("OPENAGENT_VAULT_TOKEN", &vault_token);
+        }
 
         if let Some(dir) = &self.inner.config.working_dir {
             cmd.current_dir(dir);

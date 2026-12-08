@@ -1,9 +1,16 @@
 import { useEffect, useReducer, useRef, useState } from "react"
 import type { SidecarClient } from "../transport/sidecar-client.ts"
-import type { ChatMessage, ChatStreamState, SidecarSseError } from "../types/sidecar.ts"
+import type {
+  ChatMessage,
+  ChatStreamState,
+  DiscoveredModelRecord,
+  ProviderSummary,
+  SidecarSseError,
+} from "../types/sidecar.ts"
 
 export interface ChatPanelProps {
   readonly client: SidecarClient
+  readonly providers?: ReadonlyArray<ProviderSummary>
 }
 
 type ChatAction =
@@ -85,11 +92,63 @@ const chatReducer = (state: ChatStreamState, action: ChatAction): ChatStreamStat
 /**
  * Interactive prompt composer and incremental SSE streaming transcript view.
  */
-export function ChatPanel({ client }: ChatPanelProps): React.JSX.Element {
+export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX.Element {
   const [prompt, setPrompt] = useState("")
+  const [selectedProvider, setSelectedProvider] = useState("")
+  const [selectedModel, setSelectedModel] = useState("")
+  const [availableModels, setAvailableModels] = useState<ReadonlyArray<DiscoveredModelRecord>>([])
   const [state, dispatch] = useReducer(chatReducer, INITIAL_STATE)
   const activeAbortRef = useRef<AbortController | null>(null)
   const messageCounterRef = useRef(0)
+
+  const connectedProviders = providers.filter((p) => p.status === "connected")
+
+  useEffect(() => {
+    if (connectedProviders.length === 0) {
+      if (selectedProvider !== "") {
+        setSelectedProvider("")
+        setSelectedModel("")
+        setAvailableModels([])
+      }
+      return
+    }
+    const stillValid = connectedProviders.some((p) => p.providerId === selectedProvider)
+    if (!stillValid) {
+      const first = connectedProviders[0]
+      if (first) {
+        setSelectedProvider(first.providerId)
+      }
+    }
+  }, [connectedProviders, selectedProvider])
+
+  useEffect(() => {
+    if (!selectedProvider) {
+      setAvailableModels([])
+      setSelectedModel("")
+      return
+    }
+    let cancelled = false
+    const loadModels = async (): Promise<void> => {
+      try {
+        const catalog = await client.listProviderModels(selectedProvider)
+        if (!cancelled) {
+          setAvailableModels(catalog.models)
+          const matchedProvider = connectedProviders.find((p) => p.providerId === selectedProvider)
+          const preferred =
+            matchedProvider?.defaultModel ?? catalog.models[0]?.id ?? ""
+          setSelectedModel((prev) =>
+            catalog.models.some((m) => m.id === prev) ? prev : preferred,
+          )
+        }
+      } catch (err: unknown) {
+        void err
+      }
+    }
+    void loadModels()
+    return () => {
+      cancelled = true
+    }
+  }, [client, selectedProvider])
 
   useEffect(() => {
     return () => {
@@ -127,7 +186,11 @@ export function ChatPanel({ client }: ChatPanelProps): React.JSX.Element {
 
     try {
       await client.streamChat(
-        { prompt: trimmed },
+        {
+          prompt: trimmed,
+          ...(selectedProvider ? { provider: selectedProvider } : {}),
+          ...(selectedModel ? { model: selectedModel } : {}),
+        },
         {
           signal: controller.signal,
           onEvent: (streamEvent) => {
@@ -180,6 +243,41 @@ export function ChatPanel({ client }: ChatPanelProps): React.JSX.Element {
 
   return (
     <section className="flex flex-1 flex-col gap-4">
+      {connectedProviders.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label className="flex items-center gap-1.5">
+            <span className="text-[var(--color-ink-muted)]">Provider:</span>
+            <select
+              aria-label="Chat Provider"
+              value={selectedProvider}
+              onChange={(e) => setSelectedProvider(e.target.value)}
+              className="rounded border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs"
+            >
+              {connectedProviders.map((p) => (
+                <option key={p.providerId} value={p.providerId}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5">
+            <span className="text-[var(--color-ink-muted)]">Model:</span>
+            <select
+              aria-label="Chat Model"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              className="rounded border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs"
+            >
+              {availableModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name ?? m.id}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : null}
+
       <div className="flex-1 space-y-3 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4">
         {state.messages.length === 0 ? (
           <p className="text-sm text-[var(--color-ink-muted)]">

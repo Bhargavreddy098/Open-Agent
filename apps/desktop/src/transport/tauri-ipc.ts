@@ -5,6 +5,7 @@ export interface SidecarIpcBridge {
   getSidecarConnection(): Promise<SidecarConnection>
   getSidecarStatus(): Promise<SidecarStatus>
   restartSidecar(): Promise<SidecarConnection>
+  openExternalUrl?(url: string): Promise<void>
 }
 
 export class IpcCommandError extends Error {
@@ -55,6 +56,13 @@ export const createTauriIpcBridge = (): SidecarIpcBridge => ({
       return await invoke<SidecarConnection>("restart_sidecar")
     } catch (error: unknown) {
       throw toIpcCommandError(error, "restart_sidecar")
+    }
+  },
+  async openExternalUrl(url: string): Promise<void> {
+    try {
+      await invoke<void>("open_external_url", { url })
+    } catch (error: unknown) {
+      throw toIpcCommandError(error, "open_external_url")
     }
   },
 })

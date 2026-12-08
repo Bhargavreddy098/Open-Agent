@@ -1,4 +1,4 @@
-import type { AIClient, ModelRecord } from "@openagent/ai"
+import type { AIClient, ModelRecord, Secret } from "@openagent/ai"
 import {
   anthropic,
   anthropicCompatible,
@@ -6,6 +6,7 @@ import {
   openai,
   openaiCompatible,
 } from "@openagent/ai/providers"
+import type { ProviderManager } from "./provider-manager.ts"
 
 export type SupportedProviderId =
   | "openai"
@@ -15,16 +16,17 @@ export type SupportedProviderId =
   | "anthropic-compatible"
 
 export interface ModelResolutionInput {
-  readonly provider?: SupportedProviderId
+  readonly provider?: string
   readonly model?: string
   readonly baseURL?: string
 }
 
 export interface ModelResolverOptions {
   readonly defaultModel?: ModelRecord<"language", Record<string, unknown>>
-  readonly defaultProvider?: SupportedProviderId
+  readonly defaultProvider?: string
   readonly defaultModelId?: string
   readonly env?: Readonly<Record<string, string | undefined>>
+  readonly providerManager?: ProviderManager
 }
 
 export class SidecarRequestError extends Error {
@@ -61,35 +63,26 @@ const readProviderEnvKey = (
   return undefined
 }
 
-const buildProviderModel = (
+const buildBuiltinModel = (
   provider: SupportedProviderId,
   modelId: string,
+  credential: Secret | string,
   baseURL: string | undefined,
-  env: Readonly<Record<string, string | undefined>>,
 ): ModelRecord<"language", Record<string, unknown>> => {
-  const apiKey = readProviderEnvKey(provider, env)
-  if (!apiKey) {
-    throw new SidecarRequestError(
-      400,
-      "MODEL_NOT_CONFIGURED",
-      `Missing sidecar environment API key for provider "${provider}"`,
-    )
-  }
-
   switch (provider) {
     case "openai":
       return openai({
-        apiKey,
+        apiKey: credential,
         ...(baseURL !== undefined ? { baseURL } : {}),
       }).model(modelId)
     case "anthropic":
       return anthropic({
-        apiKey,
+        apiKey: credential,
         ...(baseURL !== undefined ? { baseURL } : {}),
       }).model(modelId)
     case "google":
       return google({
-        apiKey,
+        apiKey: credential,
         ...(baseURL !== undefined ? { baseURL } : {}),
       }).model(modelId)
     case "openai-compatible":
@@ -100,7 +93,7 @@ const buildProviderModel = (
           `Provider "${provider}" requires a baseURL`,
         )
       }
-      return openaiCompatible({ apiKey, baseURL }).model(modelId)
+      return openaiCompatible({ apiKey: credential, baseURL }).model(modelId)
     case "anthropic-compatible":
       if (baseURL === undefined) {
         throw new SidecarRequestError(
@@ -109,7 +102,7 @@ const buildProviderModel = (
           `Provider "${provider}" requires a baseURL`,
         )
       }
-      return anthropicCompatible({ apiKey, baseURL }).model(modelId)
+      return anthropicCompatible({ apiKey: credential, baseURL }).model(modelId)
   }
 }
 
@@ -121,16 +114,16 @@ export const isSupportedProvider = (value: string): value is SupportedProviderId
   value === "anthropic-compatible"
 
 /**
- * Resolves a sidecar model strictly from server configuration or sidecar environment variables.
- * Never consumes raw API keys sent from the WebView.
+ * Resolves a sidecar model lazily from connected ProviderManager credentials (wrapped in Secret),
+ * registered plugins, sidecar environment variables, or an injected default test model.
  */
-export const resolveSidecarModel = (
+export const resolveSidecarModel = async (
   input: ModelResolutionInput,
   options?: ModelResolverOptions,
-): ModelRecord<"language", Record<string, unknown>> => {
+): Promise<ModelRecord<"language", Record<string, unknown>>> => {
   const env = options?.env ?? process.env
   const requestedProvider = input.provider ?? options?.defaultProvider
-  const requestedModel =
+  let requestedModel =
     input.model ?? options?.defaultModelId ?? env.OPENAGENT_DEFAULT_MODEL
 
   if (requestedProvider === undefined && requestedModel === undefined) {
@@ -144,7 +137,7 @@ export const resolveSidecarModel = (
     )
   }
 
-  if (requestedProvider === undefined || requestedModel === undefined) {
+  if (requestedProvider === undefined) {
     if (options?.defaultModel && input.provider === undefined && input.model === undefined) {
       return options.defaultModel
     }
@@ -155,7 +148,78 @@ export const resolveSidecarModel = (
     )
   }
 
-  return buildProviderModel(requestedProvider, requestedModel, input.baseURL, env)
+  const runtimeAuth = options?.providerManager
+    ? await options.providerManager.resolveRuntimeAuth(requestedProvider)
+    : null
+
+  if (requestedModel === undefined && runtimeAuth?.record.defaultModel) {
+    requestedModel = runtimeAuth.record.defaultModel
+  }
+
+  const pluginDescriptor = options?.providerManager?.pluginRegistry.get(requestedProvider)
+  if (pluginDescriptor) {
+    if (runtimeAuth === null) {
+      throw new SidecarRequestError(
+        400,
+        "PROVIDER_NOT_CONNECTED",
+        `Provider plugin "${requestedProvider}" is not connected`,
+      )
+    }
+    const modelId = requestedModel ?? pluginDescriptor.staticModels[0]?.id
+    if (!modelId) {
+      throw new SidecarRequestError(
+        400,
+        "MODEL_NOT_CONFIGURED",
+        `No model specified for plugin "${requestedProvider}"`,
+      )
+    }
+    return pluginDescriptor.createModel(
+      modelId,
+      {
+        secret: runtimeAuth.secret,
+        ...(runtimeAuth.rawSecret?.tokenType !== undefined
+          ? { tokenType: runtimeAuth.rawSecret.tokenType }
+          : {}),
+      },
+      input.baseURL ?? runtimeAuth.record.baseURL,
+    )
+  }
+
+  if (!isSupportedProvider(requestedProvider)) {
+    throw new SidecarRequestError(
+      400,
+      "INVALID_REQUEST",
+      `Unknown provider "${requestedProvider}"`,
+    )
+  }
+
+  if (!requestedModel) {
+    throw new SidecarRequestError(
+      400,
+      "MODEL_NOT_CONFIGURED",
+      `Model is required for provider "${requestedProvider}"`,
+    )
+  }
+
+  if (runtimeAuth !== null && runtimeAuth.secret !== null) {
+    return buildBuiltinModel(
+      requestedProvider,
+      requestedModel,
+      runtimeAuth.secret,
+      input.baseURL ?? runtimeAuth.record.baseURL,
+    )
+  }
+
+  const envApiKey = readProviderEnvKey(requestedProvider, env)
+  if (envApiKey) {
+    return buildBuiltinModel(requestedProvider, requestedModel, envApiKey, input.baseURL)
+  }
+
+  throw new SidecarRequestError(
+    400,
+    options?.providerManager ? "PROVIDER_NOT_CONNECTED" : "MODEL_NOT_CONFIGURED",
+    `Missing credentials or active connection for provider "${requestedProvider}"`,
+  )
 }
 
 export interface SidecarRuntimeConfig {
