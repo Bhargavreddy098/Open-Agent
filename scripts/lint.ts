@@ -10,8 +10,14 @@ interface LintViolation {
 }
 
 const ROOT = process.cwd()
-const PACKAGE_DIR = join(ROOT, "packages", "ai")
-const TARGET_DIRS = [join(PACKAGE_DIR, "src"), join(PACKAGE_DIR, "test")]
+const TARGET_DIRS = [
+  join(ROOT, "packages", "ai", "src"),
+  join(ROOT, "packages", "ai", "test"),
+  join(ROOT, "apps", "sidecar", "src"),
+  join(ROOT, "apps", "sidecar", "test"),
+  join(ROOT, "apps", "desktop", "src"),
+  join(ROOT, "apps", "desktop", "test"),
+]
 
 const collectTsFiles = (dir: string): ReadonlyArray<string> => {
   const entries = readdirSync(dir)
@@ -21,12 +27,15 @@ const collectTsFiles = (dir: string): ReadonlyArray<string> => {
     const stat = statSync(full)
     if (stat.isDirectory()) {
       files.push(...collectTsFiles(full))
-    } else if (entry.endsWith(".ts") && !entry.endsWith(".d.ts")) {
+    } else if ((entry.endsWith(".ts") || entry.endsWith(".tsx")) && !entry.endsWith(".d.ts")) {
       files.push(full)
     }
   }
   return files
 }
+
+const isAiPackageFile = (relPath: string): boolean => relPath.startsWith("packages/ai/")
+const isDesktopFrontendFile = (relPath: string): boolean => relPath.startsWith("apps/desktop/")
 
 const isEffectInternalFile = (relPath: string): boolean => {
   const normalized = relPath.replaceAll("\\", "/")
@@ -82,13 +91,21 @@ const checkFile = (filePath: string): ReadonlyArray<LintViolation> => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const mod = node.moduleSpecifier.text
       if (
-        mod === "react" ||
-        mod.startsWith("react/") ||
-        mod === "react-dom" ||
-        mod.startsWith("react-dom/") ||
-        mod.startsWith("@tauri-apps/")
+        isAiPackageFile(relPath) &&
+        (mod === "react" ||
+          mod.startsWith("react/") ||
+          mod === "react-dom" ||
+          mod.startsWith("react-dom/") ||
+          mod.startsWith("@tauri-apps/"))
       ) {
         pushViolation(node, "ui-tauri-isolation", `Forbidden UI/Tauri import: ${mod}`)
+      }
+      if (isDesktopFrontendFile(relPath) && (mod === "@openagent/ai" || mod.startsWith("@openagent/ai/"))) {
+        pushViolation(
+          node,
+          "frontend-ai-sdk-isolation",
+          `Forbidden @openagent/ai import in desktop frontend: ${mod}`,
+        )
       }
     }
 
@@ -118,6 +135,13 @@ const main = (): void => {
     try {
       return collectTsFiles(dir)
     } catch (error: unknown) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String((error as { code?: unknown }).code)
+          : ""
+      if (code === "ENOENT") {
+        return []
+      }
       const msg = error instanceof Error ? error.message : String(error)
       console.error(`Skipping missing lint target ${dir}: ${msg}`)
       return []

@@ -8,6 +8,7 @@
 
 **Input**: User description: "Implement Feature 02: Core Text Wire Protocols, Tool Loops, Structured Output, and Prompt Caching for `@openagent/ai` following `docs/TARGET_API.md` and `.specify/memory/constitution.md`."
 
+
 ## Clarifications
 
 ### Session 2026-12-08
