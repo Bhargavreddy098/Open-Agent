@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 
 export const PROVIDER_ALIASES_STORAGE_KEY = "openagent.provider-aliases.v1"
 export const MAX_ALIAS_LENGTH = 80
@@ -80,26 +80,38 @@ export function saveProviderAliases(aliases: Readonly<Record<string, string>>): 
 
 export function useProviderAliases() {
   const [aliases, setAliases] = useState<Readonly<Record<string, string>>>(() => loadProviderAliases())
+  const [persistenceWarning, setPersistenceWarning] = useState<string>()
+  const aliasesRef = useRef(aliases)
+  aliasesRef.current = aliases
 
   const commitAlias = useCallback(
     (providerId: string, rawValue: string): AliasValidationResult => {
       const validation = validateAliasInput(rawValue)
       if (!validation.ok) return validation
 
-      setAliases((previous) => {
-        const next = { ...previous }
-        if (validation.alias.length === 0) {
-          delete next[providerId]
-        } else {
-          next[providerId] = validation.alias
-        }
-        saveProviderAliases(next)
-        return next
-      })
+      const next = { ...aliasesRef.current }
+      if (validation.alias.length === 0) {
+        delete next[providerId]
+      } else {
+        next[providerId] = validation.alias
+      }
+      aliasesRef.current = next
+      setAliases(next)
+
+      const saved = saveProviderAliases(next)
+      setPersistenceWarning(
+        saved
+          ? undefined
+          : "Could not save provider display name locally; changes apply for this session only.",
+      )
       return validation
     },
     [],
   )
 
-  return { aliases, commitAlias }
+  const clearPersistenceWarning = useCallback(() => {
+    setPersistenceWarning(undefined)
+  }, [])
+
+  return { aliases, persistenceWarning, commitAlias, clearPersistenceWarning }
 }

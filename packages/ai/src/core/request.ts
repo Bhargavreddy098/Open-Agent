@@ -267,6 +267,23 @@ export const buildLLMRequest = <M extends ModelRecord<"language", Record<string,
   }
 }
 
+export const normalizeJsonHeaders = (
+  ...sources: ReadonlyArray<Readonly<Record<string, string>> | undefined>
+): Record<string, string> => {
+  const normalized: Record<string, string> = {}
+  for (const source of sources) {
+    if (!source) continue
+    for (const [key, value] of Object.entries(source)) {
+      if (key.toLowerCase() === "content-type") {
+        continue
+      }
+      normalized[key] = value
+    }
+  }
+  normalized["Content-Type"] = "application/json"
+  return normalized
+}
+
 export interface CompiledRequest {
   readonly url: string
   readonly headers: Record<string, string>
@@ -370,11 +387,11 @@ export const compileRequestBase = (
   const { secret, authConfig, isAuthToken } = resolveSecretForRequest(request)
   const authHeaders = buildAuthHeader(secret, authConfig, options?.redactSecrets ?? true, isAuthToken)
 
-  const headers: Record<string, string> = {
-    ...authHeaders,
-    ...(model.headers ?? {}),
-    ...(layered.http.headers ?? {}),
-  }
+  const headers = normalizeJsonHeaders(
+    authHeaders,
+    model.headers,
+    layered.http.headers,
+  )
 
   const query: Record<string, string | number | boolean> = {
     ...(model.api.query ?? {}),

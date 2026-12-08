@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Catalogs } from "./model-catalogs.ts"
-import { SidecarHttpError, type SidecarClient } from "./transport/sidecar-client.ts"
+import {
+  SidecarHttpError,
+  SidecarStreamReadError,
+  type SidecarClient,
+} from "./transport/sidecar-client.ts"
 import type {
+  AssistantMessageMetadata,
   AuthMode,
   ChatMessage,
   DiscoveredModelCatalog,
@@ -402,6 +407,12 @@ export function useChatSession(deps: {
       .map((message) => ({ role: message.role, content: message.content }))
 
     const requestId = crypto.randomUUID()
+    const metadata: AssistantMessageMetadata = {
+      providerId: target.providerId,
+      modelId: target.model,
+      requestId,
+      startedAt: Date.now(),
+    }
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
@@ -412,6 +423,7 @@ export function useChatSession(deps: {
       role: "assistant",
       content: "",
       isStreaming: true,
+      metadata,
     }
     const controller = new AbortController()
 
@@ -431,6 +443,9 @@ export function useChatSession(deps: {
       activeAssistantMessageId: requestId,
       controller,
     })
+
+    let receivedFinish = false
+    let receivedStreamError = false
 
     const isCurrentRequest = (): boolean =>
       controllerRef.current === controller &&
@@ -460,6 +475,7 @@ export function useChatSession(deps: {
                 ),
               }))
             } else if (event.type === "finish") {
+              receivedFinish = true
               const parsedUsage = parseTokenUsage(event.usage)
               controllerRef.current = undefined
               activeRequestIdRef.current = undefined
@@ -476,6 +492,7 @@ export function useChatSession(deps: {
                 ),
               }))
             } else if (event.type === "error" && event.error && typeof event.error === "object") {
+              receivedStreamError = true
               const sseError = event.error as SidecarSseError
               controllerRef.current = undefined
               activeRequestIdRef.current = undefined
@@ -497,9 +514,34 @@ export function useChatSession(deps: {
           },
         },
       )
+
+      if (isCurrentRequest() && !receivedFinish && !receivedStreamError) {
+        const interrupted: SidecarSseError = {
+          kind: "transport",
+          code: "STREAM_INTERRUPTED",
+          message: "Response stream ended unexpectedly before completion",
+          isRetryable: true,
+        }
+        controllerRef.current = undefined
+        activeRequestIdRef.current = undefined
+        statusRef.current = "idle"
+        setState((prev) => ({
+          ...prev,
+          status: "idle",
+          activeRequestId: undefined,
+          activeAssistantMessageId: undefined,
+          controller: undefined,
+          messages: prev.messages.map((message) =>
+            message.id === requestId
+              ? { ...message, error: interrupted, isStreaming: false }
+              : message,
+          ),
+        }))
+        onStreamErrorRef.current?.(interrupted)
+      }
     } catch (error: unknown) {
       if (controllerRef.current === controller && activeRequestIdRef.current === requestId) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !receivedFinish && !receivedStreamError) {
           const failure: SidecarSseError =
             error instanceof SidecarHttpError
               ? {
@@ -509,12 +551,19 @@ export function useChatSession(deps: {
                   status: error.status,
                   isRetryable: error.status === 429 || error.status >= 500,
                 }
-              : {
-                  kind: "transport",
-                  message:
-                    error instanceof Error ? error.message : "Could not reach the local runtime",
-                  isRetryable: true,
-                }
+              : error instanceof SidecarStreamReadError
+                ? {
+                    kind: "transport",
+                    code: "STREAM_INTERRUPTED",
+                    message: "Response stream ended unexpectedly before completion",
+                    isRetryable: true,
+                  }
+                : {
+                    kind: "transport",
+                    message:
+                      error instanceof Error ? error.message : "Could not reach the local runtime",
+                    isRetryable: true,
+                  }
           setState((prev) => ({
             ...prev,
             messages: prev.messages.map((message) =>

@@ -148,6 +148,18 @@ export const resolveSidecarModel = async (
     )
   }
 
+  const storedDefinition = options?.providerManager?.getDefinition(requestedProvider)
+  if (storedDefinition && input.baseURL !== undefined) {
+    const storedRecord = options?.providerManager?.getRecord(requestedProvider)
+    if (storedRecord && (storedRecord.status !== "disconnected" || storedRecord.authMode !== "none")) {
+      throw new SidecarRequestError(
+        400,
+        "INVALID_REQUEST",
+        "Per-request baseURL overrides are not permitted for stored provider connections",
+      )
+    }
+  }
+
   const runtimeAuth = options?.providerManager
     ? await options.providerManager.resolveRuntimeAuth(requestedProvider)
     : null
@@ -163,6 +175,13 @@ export const resolveSidecarModel = async (
         400,
         "PROVIDER_NOT_CONNECTED",
         `Provider plugin "${requestedProvider}" is not connected`,
+      )
+    }
+    if (input.baseURL !== undefined) {
+      throw new SidecarRequestError(
+        400,
+        "INVALID_REQUEST",
+        "Per-request baseURL overrides are not permitted for stored provider connections",
       )
     }
     const modelId = requestedModel ?? pluginDescriptor.staticModels[0]?.id
@@ -181,7 +200,7 @@ export const resolveSidecarModel = async (
           ? { tokenType: runtimeAuth.rawSecret.tokenType }
           : {}),
       },
-      input.baseURL ?? runtimeAuth.record.baseURL,
+      runtimeAuth.record.baseURL,
     )
   }
 
@@ -202,11 +221,18 @@ export const resolveSidecarModel = async (
   }
 
   if (runtimeAuth !== null && runtimeAuth.secret !== null) {
+    if (input.baseURL !== undefined) {
+      throw new SidecarRequestError(
+        400,
+        "INVALID_REQUEST",
+        "Per-request baseURL overrides are not permitted for stored provider connections",
+      )
+    }
     return buildBuiltinModel(
       requestedProvider,
       requestedModel,
       runtimeAuth.secret,
-      input.baseURL ?? runtimeAuth.record.baseURL,
+      runtimeAuth.record.baseURL,
     )
   }
 

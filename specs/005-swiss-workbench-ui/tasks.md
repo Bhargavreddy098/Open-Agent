@@ -79,14 +79,14 @@
 
 ## Phase 4: User Story 2 — Configure a Provider and Import Models into Chat (Priority: P1)
 
-**Goal**: Deliver the full-page 220/220/640 Settings Workbench, editable provider alias, visible name/base URL/API key, `Save & Fetch Models`, shared Chat model state, `Use in Chat`, and safe disconnect.
+**Goal**: Deliver the full-page two-column Settings Workbench (`220px` rail + `640px`-capped detail pane with inline `Provider` `Selector`), editable provider alias, visible name/base URL/API key, `Save & Fetch Models`, shared Chat model state, `Use in Chat`, and safe disconnect.
 
 **Independent Test**: With mocked provider/model endpoints, open Settings from the sidebar and shortcut, verify Chat is absent, select a provider, edit alias/base URL/key, save and fetch, confirm the discovered model reaches Chat, return, and stream without a reload.
 
 ### Tests for User Story 2
 
-- [X] T018 [P] [US2] Extend `apps/desktop/test/provider-ui.test.tsx` with roster ordering/auto-selection, alias commit/clear/corrupt-storage fallback, masked key reveal and clear-on-submit, `Save & Fetch Models`, first-model-only-when-no-target, selection-stealing prevention, `Use in Chat`, and disconnect confirmation (field constraints: `data-model.md` ProviderRosterEntry.providerId, .canonicalName, .displayName, .source, .status, .statusLabel, .supportedAuthModes, .authMode, .baseURL, .defaultModel, .modelCount, .lastError; ProviderDisplayAliases.aliases).
-- [X] T019 [P] [US2] Extend `apps/desktop/test/workbench-layout.test.tsx` with Settings assertions: 220px rail, 220px roster, 640px-capped form, controlled tab, active Vermilion rule, no truncation/horizontal scroll at both viewports, and OS-aware `Ctrl+,`/`⌘,` keycap plus Settings-toggle assertions (field constraints: `data-model.md` WorkbenchLayout.settingsRailWidth, .providerRosterWidth, .settingsFormWidth, .spacingUnit, .maxRadius).
+- [X] T018 [P] [US2] Extend `apps/desktop/test/provider-ui.test.tsx` with provider selector ordering/auto-selection, manual selection persistence, alias commit/clear/corrupt-storage fallback, masked key reveal and clear-on-submit, `Save & Fetch Models`, first-model-only-when-no-target, selection-stealing prevention, `Use in Chat`, and disconnect confirmation (field constraints: `data-model.md` ProviderRosterEntry.providerId, .canonicalName, .displayName, .source, .status, .statusLabel, .supportedAuthModes, .authMode, .baseURL, .defaultModel, .modelCount, .lastError; ProviderDisplayAliases.aliases).
+- [X] T019 [P] [US2] Extend `apps/desktop/test/workbench-layout.test.tsx` with Settings assertions: 220px rail, two-column `Models` layout with inline `Provider` dropdown (retaining legacy `.providerRosterWidth` token export), 640px-capped form, controlled tab, active Vermilion rule, no truncation/horizontal scroll at both viewports, and OS-aware `Ctrl+,`/`⌘,` keycap plus Settings-toggle assertions (field constraints: `data-model.md` WorkbenchLayout.settingsRailWidth, .providerRosterWidth, .settingsFormWidth, .spacingUnit, .maxRadius).
 
 ### Implementation for User Story 2
 
@@ -94,7 +94,7 @@
 
 - [X] T020 [P] [US2] Create `apps/desktop/src/provider-aliases.ts` with `openagent.provider-aliases.v1`, a `{ version: 1, aliases }` envelope, trim/80-character/control-character validation, empty-deletes, blur/save commits, and safe fallback for corrupt or unavailable storage (field constraints: `data-model.md` ProviderDisplayAliases.version, .aliases).
 - [X] T021 [P] [US2] Rewrite `apps/desktop/src/components/SettingsView.tsx` as a full-page 220px rail with `Back to Chat` + Esc keycap, controlled `Models`/`Plugins`/`Sidecar` tabs, a 2px Vermilion active rule, and no dialog/backdrop or internal tab state (field constraints: `data-model.md` AppViewState.settingsTab; WorkbenchLayout.settingsRailWidth).
-- [X] T022 [US2] Rewrite `apps/desktop/src/components/SettingsModelsTab.tsx` as a 220px roster plus fluid 640px-capped detail pane that auto-selects the first connected provider, or the first roster entry when none is connected, on entry, and resets key input, method override, reveal state, errors, and any active auth flow when the selected provider changes (PS-02); show always-visible `Provider Name`, canonical ID, `Base URL`, an API-key field visible whenever API-key auth is supported with icon reveal that clears on submit, vault indicator, `Save & Fetch Models`, basic model list, `Use in Chat`, and destructive disconnect (field constraints: `data-model.md` ProviderRosterEntry.providerId, .canonicalName, .displayName, .source, .status, .statusLabel, .supportedAuthModes, .authMode, .baseURL, .defaultModel, .modelCount, .lastError; ProviderConfigurationDraft.providerId, .displayName, .baseURL, .authMethod, .apiKey, .priorStatus, .priorAuthMode; DiscoveredModelCatalog.models, .source; ProviderDisplayAliases.aliases).
+- [X] T022 [US2] Rewrite `apps/desktop/src/components/SettingsModelsTab.tsx` as a two-column detail pane capped at 640px with an inline `Provider` `Selector` dropdown (superseding the earlier `220px` middle roster under `005-chat-auth-hardening`) that auto-selects the first connected provider, or the first entry when none is connected, before manual choice, and resets key input, method override, reveal state, and local form errors when the selected provider changes (PS-02); show always-visible `Provider Name`, canonical ID, `Base URL`, an API-key field visible whenever API-key auth is supported with icon reveal that clears on submit, vault indicator, `Save & Fetch Models`, basic model list, `Use in Chat`, and destructive disconnect (field constraints: `data-model.md` ProviderRosterEntry.providerId, .canonicalName, .displayName, .source, .status, .statusLabel, .supportedAuthModes, .authMode, .baseURL, .defaultModel, .modelCount, .lastError; ProviderConfigurationDraft.providerId, .displayName, .baseURL, .authMethod, .apiKey, .priorStatus, .priorAuthMode; DiscoveredModelCatalog.models, .source; ProviderDisplayAliases.aliases).
 - [X] T023 [US2] Extend `apps/desktop/src/App.tsx` to apply aliases to display surfaces, import catalogs into shared state, auto-select the first fetched model only when no usable target exists, reconcile selection after disconnect, and drive the Settings tab from the Chat empty state (field constraints: `data-model.md` ProviderRosterEntry.providerId, .displayName, .status, .modelCount; EffectiveChatTarget.provider, .model, .catalog; ModelSelection.provider, .model; ProviderDisplayAliases.aliases; ProviderConfigurationDraft.providerId).
 - [X] T024 [US2] Run the US2 checks in `apps/desktop/test/provider-ui.test.tsx` and `apps/desktop/test/workbench-layout.test.tsx`; fix failures until roster, alias, save/fetch, selection, and disconnect flows pass offline.
 
@@ -115,7 +115,7 @@
 ### Implementation for User Story 3
 
 - [X] T026 [US3] Add the auth switcher and mode-specific panels to `apps/desktop/src/components/SettingsModelsTab.tsx`, showing only declared modes and disabling the form while a flow is active (field constraints: `data-model.md` ProviderConfigurationDraft.authMethod, .priorStatus, .priorAuthMode; AuthFlowSession.mode, .status).
-- [X] T027 [US3] Implement PKCE and Device Code lifecycle in `apps/desktop/src/components/SettingsModelsTab.tsx`: one poll timer at a time, Device interval/expiry handling, guarded single completion, local cancel, prior-state restore, and timer cleanup on provider change/Settings close/unmount (field constraints: `data-model.md` AuthFlowSession.mode, .flowId, .providerId, .status, .userCode, .verificationUri, .verificationUriComplete, .intervalSec, .expiresAt, .priorStatus, .priorAuthMode, .startedAt).
+- [X] T027 [US3] Implement PKCE and Device Code lifecycle (lifted into App-level `useProviderAuthSession` per `005-chat-auth-hardening` for per-provider tracking across navigation and explicit sidecar OAuth cancel): one poll timer per provider, Device interval/expiry handling, guarded single completion, explicit cancel (`POST /v1/providers/:providerId/oauth/cancel`), and prior-state restore (field constraints: `data-model.md` AuthFlowSession.mode, .flowId, .providerId, .status, .userCode, .verificationUri, .verificationUriComplete, .intervalSec, .expiresAt, .priorStatus, .priorAuthMode, .startedAt).
 - [X] T028 [US3] Wire verified HTTPS launches through `SidecarIpcBridge.openExternalUrl` and refresh providers/catalogs once on success in `apps/desktop/src/components/SettingsModelsTab.tsx` and `apps/desktop/src/App.tsx`; never render or retain tokens (field constraints: `data-model.md` AuthFlowSession.authorizeUrl, .verificationUri, .verificationUriComplete).
 - [X] T029 [US3] Run the US3 checks in `apps/desktop/test/provider-ui.test.tsx`; fix failures until both flows, cancellation, and failure states pass offline.
 
@@ -206,7 +206,7 @@
 - **Foundational (Phase 2)**: Depends on Setup; T006 depends on T001, T007 is independent; blocks all stories.
 - **US1 (Phase 3)**: Depends on Foundational; first deliverable slice.
 - **US2 (Phase 4)**: Depends on US1 because it extends the App shell and shared Chat catalog/selection state.
-- **US3 (Phase 5)**: Depends on US2 because it extends the Settings detail pane and provider roster.
+- **US3 (Phase 5)**: Depends on US2 because it extends the Settings detail pane and provider list.
 - **US4 (Phase 6)**: Depends on US2; shares `SettingsModelsTab.tsx` and `provider-ui.test.tsx`, so run after US3 or serialize edits.
 - **US5 (Phase 7)**: Depends on US2; touches `PluginsPanel.tsx`, `SettingsView.tsx`, and App provider reload, so run after US3/US4 or serialize shared files.
 - **US6 (Phase 8)**: Depends on US2; can run in parallel with US3–US5 only if `SettingsView.tsx`, `App.tsx`, and `provider-ui.test.tsx` edits are coordinated.
@@ -216,9 +216,9 @@
 
 - **US1 (P1)**: No story dependencies; MVP chat slice.
 - **US2 (P1)**: Depends on US1 for shared Chat state and the two-surface App shell.
-- **US3 (P2)**: Depends on US2 for the Settings detail pane and roster.
+- **US3 (P2)**: Depends on US2 for the Settings detail pane and provider list.
 - **US4 (P2)**: Depends on US2 for the model list; can follow US3.
-- **US5 (P2)**: Depends on US2 for the provider roster and App reload path.
+- **US5 (P2)**: Depends on US2 for the provider list and App reload path.
 - **US6 (P3)**: Depends on US1/US2 for the App shell and Settings rail.
 
 ### Within Each User Story

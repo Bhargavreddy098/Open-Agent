@@ -215,6 +215,7 @@ describe("Swiss workbench layout & token contract", () => {
       const modelsPanel = within(settingsRegion).getByRole("tabpanel", { name: "Models" })
       expect(modelsPanel).toBeTruthy()
       expect(within(settingsRegion).queryByRole("navigation", { name: "Providers" })).toBeNull()
+      expect(settingsRegion.querySelector(".w-roster")).toBeNull()
       expect(within(modelsPanel).getByRole("combobox", { name: /provider/i })).toBeTruthy()
       expect(modelsTab.closest("[data-active-rule='true']")?.className).toContain("border-signal")
 

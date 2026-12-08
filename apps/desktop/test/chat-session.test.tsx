@@ -7,6 +7,7 @@ const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
 const { useChatSession } = await import("../src/chat-session.ts")
+const { createSidecarClient } = await import("../src/transport/sidecar-client.ts")
 const { Theme } = await import("@astryxdesign/core/theme")
 const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
 import type { ChatStreamRequest, SidecarClient } from "../src/transport/sidecar-client.ts"
@@ -236,5 +237,219 @@ describe("App-owned chat session (US1)", () => {
     fireEvent.keyDown(window, { key: "Escape" })
     await waitFor(() => expect(abortSignals).toBe(1))
     view.unmount()
+  })
+
+  test("surfaces STREAM_INTERRUPTED on missing finish, abrupt EOF, and post-response network disconnect while keeping intentional abort and event:error clean", async () => {
+    // 1. Missing finish after partial text-delta
+    let onEventFn: ((event: StreamEvent) => void) | undefined
+    let finishStream!: () => void
+    const partialNoFinishClient = {
+      streamChat: async (_req, options) => {
+        onEventFn = options.onEvent
+        await new Promise<void>((resolve) => {
+          finishStream = resolve
+        })
+      },
+    } as SidecarClient
+
+    const hook1 = renderHook(() => useChatSession({ client: () => partialNoFinishClient }))
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = hook1.result.current.send({ providerId: "openai", model: "gpt-4o" }, "Partial EOF")
+    })
+    await act(async () => {
+      onEventFn?.({ type: "text-delta", id: "t1", text: "Partial reply" })
+      finishStream()
+      await pending
+    })
+    expect(hook1.result.current.status).toBe("idle")
+    expect(hook1.result.current.messages[1]?.content).toBe("Partial reply")
+    expect(hook1.result.current.messages[1]?.error).toMatchObject({
+      kind: "transport",
+      code: "STREAM_INTERRUPTED",
+      isRetryable: true,
+    })
+    hook1.unmount()
+
+    // 2. Abrupt EOF immediately after HTTP 200 headers (0 deltas, 0 finish)
+    const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50301", token: "tok-eof" }
+    const ipc: SidecarIpcBridge = {
+      getSidecarConnection: async () => conn,
+      getSidecarStatus: async () => ({ state: "running", port: 50301, restartCount: 0, lastError: null }),
+      restartSidecar: async () => conn,
+    }
+    const eofFetch = createFetchStub(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      })
+    })
+    const eofClient = createSidecarClient({ ipc, fetchImpl: eofFetch })
+    const hook2 = renderHook(() => useChatSession({ client: () => eofClient }))
+    await act(async () => {
+      await hook2.result.current.send({ providerId: "openai", model: "gpt-4o" }, "Empty EOF")
+    })
+    expect(hook2.result.current.status).toBe("idle")
+    expect(hook2.result.current.messages[1]?.error).toMatchObject({
+      kind: "transport",
+      code: "STREAM_INTERRUPTED",
+      isRetryable: true,
+    })
+    hook2.unmount()
+
+    // 3. Post-response network disconnect mid-stream (ReadableStream errors after HTTP 200 + partial delta)
+    let seenSidecarContentType: string | null = null
+    let seenSidecarBody = ""
+    const disconnectFetch = createFetchStub(async (input, init) => {
+      const headers = input instanceof Request ? input.headers : new Headers(init?.headers)
+      seenSidecarContentType = headers.get("content-type")
+      seenSidecarBody = typeof init?.body === "string" ? init.body : ""
+      if (seenSidecarContentType !== "application/json") {
+        return new Response(JSON.stringify({ error: { code: "UNSUPPORTED_MEDIA_TYPE", message: "HTTP 415" } }), {
+          status: 415,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      let sentFirstChunk = false
+      const stream = new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (!sentFirstChunk) {
+            sentFirstChunk = true
+            c.enqueue(encoder.encode('event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"Before drop"}\n\n'))
+            return
+          }
+          c.error(new Error("socket closed abruptly"))
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      })
+    })
+    const disconnectClient = createSidecarClient({ ipc, fetchImpl: disconnectFetch })
+    const hook3 = renderHook(() => useChatSession({ client: () => disconnectClient }))
+    await act(async () => {
+      await hook3.result.current.send({ providerId: "openai", model: "gpt-4o" }, "Network drop café 🚀")
+    })
+    expect<string | null>(seenSidecarContentType).toBe("application/json")
+    expect(JSON.parse(seenSidecarBody)).toMatchObject({ prompt: "Network drop café 🚀" })
+    expect(hook3.result.current.status).toBe("idle")
+    expect(hook3.result.current.messages[1]?.content).toBe("Before drop")
+    expect(hook3.result.current.messages[1]?.error).toMatchObject({
+      kind: "transport",
+      code: "STREAM_INTERRUPTED",
+      isRetryable: true,
+    })
+    hook3.unmount()
+
+    // 4. Intentional stop("user") settles without STREAM_INTERRUPTED
+    let resolveAborted!: () => void
+    const abortableClient = {
+      streamChat: async (_req, options) => {
+        await new Promise<void>((resolve) => {
+          resolveAborted = resolve
+          options.signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+      },
+    } as SidecarClient
+    const hook4 = renderHook(() => useChatSession({ client: () => abortableClient }))
+    let abortPending!: Promise<void>
+    await act(async () => {
+      abortPending = hook4.result.current.send({ providerId: "openai", model: "gpt-4o" }, "User stop")
+    })
+    await act(async () => {
+      hook4.result.current.stop("user")
+      resolveAborted()
+      await abortPending
+    })
+    expect(hook4.result.current.status).toBe("idle")
+    expect(hook4.result.current.messages[1]?.error).toBeUndefined()
+    hook4.unmount()
+
+    // 5. Structured event:error without finish preserves original error (no duplicate STREAM_INTERRUPTED)
+    let onErrEvent: ((event: StreamEvent) => void) | undefined
+    let resolveErrStream!: () => void
+    const errClient = {
+      streamChat: async (_req, options) => {
+        onErrEvent = options.onEvent
+        await new Promise<void>((resolve) => {
+          resolveErrStream = resolve
+        })
+      },
+    } as SidecarClient
+    const hook5 = renderHook(() => useChatSession({ client: () => errClient }))
+    let errPending!: Promise<void>
+    await act(async () => {
+      errPending = hook5.result.current.send({ providerId: "openai", model: "gpt-4o" }, "SSE error")
+    })
+    await act(async () => {
+      onErrEvent?.({
+        type: "error",
+        error: { kind: "provider", code: "UPSTREAM_503", status: 503, message: "Upstream busy", isRetryable: true },
+      })
+      resolveErrStream()
+      await errPending
+    })
+    expect(hook5.result.current.messages[1]?.error).toMatchObject({
+      kind: "provider",
+      code: "UPSTREAM_503",
+      message: "Upstream busy",
+    })
+    hook5.unmount()
+  })
+
+  test("records immutable AssistantMessageMetadata at request start across turns", async () => {
+    let resolveTurn!: () => void
+    let onTurnEvent: ((event: StreamEvent) => void) | undefined
+    const client = {
+      streamChat: async (_req, options) => {
+        onTurnEvent = options.onEvent
+        await new Promise<void>((resolve) => {
+          resolveTurn = resolve
+        })
+      },
+    } as SidecarClient
+
+    const { result, unmount } = renderHook(() => useChatSession({ client: () => client }))
+
+    let p1!: Promise<void>
+    await act(async () => {
+      p1 = result.current.send({ providerId: "openai", model: "gpt-4o" }, "First provenance")
+    })
+    const firstMsg = result.current.messages[1]
+    expect(firstMsg?.metadata).toBeDefined()
+    expect(firstMsg?.metadata?.providerId).toBe("openai")
+    expect(firstMsg?.metadata?.modelId).toBe("gpt-4o")
+    expect(firstMsg?.metadata?.requestId).toBe(firstMsg?.id)
+    expect(typeof firstMsg?.metadata?.startedAt).toBe("number")
+
+    await act(async () => {
+      onTurnEvent?.({ type: "text-delta", id: "d1", text: "Answer 1" })
+      onTurnEvent?.({ type: "finish", finish: { reason: "stop" } })
+      resolveTurn()
+      await p1
+    })
+
+    let p2!: Promise<void>
+    await act(async () => {
+      p2 = result.current.send({ providerId: "anthropic", model: "claude-sonnet-4" }, "Second provenance")
+    })
+    await act(async () => {
+      onTurnEvent?.({ type: "text-delta", id: "d2", text: "Answer 2" })
+      onTurnEvent?.({ type: "finish", finish: { reason: "stop" } })
+      resolveTurn()
+      await p2
+    })
+
+    expect(result.current.messages[1]?.metadata).toEqual(firstMsg?.metadata)
+    expect(result.current.messages[3]?.metadata?.providerId).toBe("anthropic")
+    expect(result.current.messages[3]?.metadata?.modelId).toBe("claude-sonnet-4")
+    expect(result.current.messages[3]?.metadata?.requestId).not.toBe(firstMsg?.metadata?.requestId)
+    unmount()
   })
 })

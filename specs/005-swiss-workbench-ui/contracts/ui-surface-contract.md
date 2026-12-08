@@ -14,7 +14,7 @@ This contract fixes the observable structure, geometry, keyboard behavior, and s
 |---|---|---|
 | SURF-01 | `App` renders exactly one of `Chat Workspace` or `Settings Workbench`. Both are never mounted simultaneously, and Chat is never hidden with `display:none` or `visibility:hidden`. | Render App, assert exactly one `main` landmark and exactly one of the Chat/Settings roots; assert no `[hidden]` Chat subtree while Settings is open. |
 | SURF-02 | The Settings Workbench is a full-page replacement, not a modal, drawer, sheet, or overlay. It may carry `role="region"` with an accessible name, but must not trap focus or render a backdrop. | No backdrop nodes; no `aria-modal`; page scroll owned by the Settings root. |
-| SURF-03 | Switching surfaces must not unmount App-level state: transcript, draft, usage, selection, aliases, catalogs, and an in-flight stream survive. | See [chat-session-contract.md](./chat-session-contract.md) §5. |
+| SURF-03 | Switching surfaces must not unmount App-level state: transcript, draft, usage, selection, aliases, catalogs, active per-provider auth sessions, and an in-flight stream survive. | See [chat-session-contract.md](./chat-session-contract.md) §5. |
 | SURF-04 | `New Chat` is available only in the Chat sidebar and is the only action that clears the session. It never changes the surface except to return to Chat. | Click `New Chat` from Chat; messages/draft/usage clear, selection remains. |
 | SURF-05 | Chat's empty-state prerequisite action routes to Settings with `Models` active. | No ready target → activate empty-state action → Settings renders with Models rail item active. |
 
@@ -46,9 +46,9 @@ This contract fixes the observable structure, geometry, keyboard behavior, and s
 | CHAT-L03 | The sidebar contains the `OpenAgent` wordmark, `+ New Chat`, a quiet `In-memory session` note, no provider list, and one full-width `Settings` trigger in the footer with a right-aligned status dot. | Structural assertion |
 | CHAT-L04 | The top bar contains no Providers/Settings button, no second navigation action, and no model picker trigger. The specification chip is text, not a control. | Structural assertion |
 | CHAT-L05 | Transcript, empty state, and composer share a centered column with `max-width: 768px`. Long content wraps or scrolls inside the column; the page never scrolls horizontally. | `--openagent-transcript-width` |
-| CHAT-L06 | The composer is anchored at the bottom, separated by a `1px` hairline, and contains the model picker trigger in `ChatComposer` `footerActions`, plus `Send`/`Stop`. | Structural assertion |
-| CHAT-L07 | The model picker opens upward (`Popover placement="above"`), is searchable, groups models by connected provider, marks the active model, and dismisses on selection or `Esc`. | Interaction test |
-| CHAT-L08 | User messages are right-aligned pane blocks; assistant messages render Markdown in the reading column with monospace code blocks and Copy. | DOM assertion |
+| CHAT-L06 | The composer is anchored at the bottom, separated by a `1px` hairline, and contains the model picker trigger in `ChatComposer` `footerActions` (disabled alongside `Ctrl+/` while a response stream is active), plus `Send`/`Stop`. | Structural assertion |
+| CHAT-L07 | When idle, the model picker opens upward (`Popover placement="above"`), is searchable, groups models by connected provider, marks the active model, and dismisses on selection or `Esc`. While streaming, the trigger is disabled. | Interaction test |
+| CHAT-L08 | User messages are right-aligned pane blocks; assistant messages render a quiet `provider / model` provenance caption captured immutably at request dispatch alongside Markdown in the reading column with monospace code blocks and Copy. | DOM assertion |
 | CHAT-L09 | Message content is never truncated with ellipsis. Scrolling, wrapping, and copy affordances cover overflow. | Absence of `truncate`/`text-ellipsis`/`overflow-hidden` on content |
 
 ---
@@ -56,24 +56,25 @@ This contract fixes the observable structure, geometry, keyboard behavior, and s
 ## 3. Settings Workbench Geometry
 
 ```text
-┌────────────┬──────────────────┬─────────────────────────────────────────┐
-│ 220px rail │ 220px roster     │ fluid detail pane                       │
-│            │ (Models only)    │ form grid capped at 640px               │
-│ ← Back     │ provider rows    │ Provider Name                           │
-│ Models  ▎  │ ...              │ Base URL                                │
-│ Plugins    │                  │ API Key            [reveal]             │
-│ Sidecar    │                  │ [Save & Fetch Models]                   │
-└────────────┴──────────────────┴─────────────────────────────────────────┘
+┌────────────┬─────────────────────────────────────────────────────────┐
+│ 220px rail │ fluid detail pane                                       │
+│            │ form grid capped at 640px                               │
+│ ← Back     │ Provider: [Selector ▼] (Models tab only)                 │
+│ Models  ▎  │ Provider Name                                           │
+│ Plugins    │ Base URL                                                │
+│ Sidecar    │ API Key            [reveal]                             │
+│            │ [Save & Fetch Models]                                   │
+└────────────┴─────────────────────────────────────────────────────────┘
 ```
 
 | ID | Rule | Token |
 |---|---|---|
 | SET-L01 | Rail width is exactly `220px` on every tab. | `--openagent-settings-rail-width` |
-| SET-L02 | On `Models`, the provider roster width is exactly `220px`. | `--openagent-provider-roster-width` |
+| SET-L02 | `Models`, `Plugins`, and `Sidecar` share a two-column workbench (the `220px` rail plus a fluid detail pane with no middle roster column). On `Models`, provider switching lives in the top `Provider` dropdown inside the `max-width: 640px` form container; `--openagent-provider-roster-width` (`220px`) is retained only as a legacy token export. | `--openagent-provider-roster-width` (legacy) |
 | SET-L03 | The detail pane is fluid and its form grid is left-aligned with `max-width: 640px`. | `--openagent-settings-form-width` |
-| SET-L04 | `Plugins` and `Sidecar` keep the rail and consume the remaining width with no roster column. | Structural assertion |
+| SET-L04 | `Plugins` and `Sidecar` keep the `220px` rail and consume the remaining fluid width without a provider selector. | Structural assertion |
 | SET-L05 | Rail content: `Back to Chat` with OS-aware keycap, then vertical `Models`, `Plugins`, `Sidecar`. Active item uses a `2px` Vermilion left rule; no filled dark bar. | `--openagent-signal` |
-| SET-L06 | Models roster rows show status dot + text status + display name + fetched model count. On entry, first connected provider is selected; otherwise the first entry. | Interaction test |
+| SET-L06 | On `Models`, the inline `Provider` dropdown shows each provider's name and connection status. On initial auto-selection before manual choice, the first connected provider is selected (otherwise the first entry); once the user manually selects a provider, refreshes preserve that selection. Failed provider loads show an inline error `Banner` with a `Retry` action. | Interaction test |
 | SET-L07 | Detail pane always shows `Provider Name`, `Base URL`, and (when API-key auth is supported) `API Key` without an accordion. The key is masked with an icon-only reveal toggle. Base URL and canonical provider ID use tabular monospace. | DOM assertion |
 | SET-L08 | `Save & Fetch Models` is the primary action and remains visible without scrolling at both acceptance viewports when the detail pane is not in an auth-flow state. | Manual check + token test |
 | SET-L09 | No control label, input value, provider identifier, or model identifier is truncated at `1280×720` or `1440×900`; no horizontal page scroll. | Manual check; absence of truncation utilities |
@@ -104,7 +105,7 @@ This contract fixes the observable structure, geometry, keyboard behavior, and s
 | Role | Value | Usage |
 |---|---|---|
 | Canvas | `#FFFFFF` | Page, cards, popovers, composer |
-| Pane | `#F6F6F6` | Sidebar, Settings rail, roster, user message blocks |
+| Pane | `#F6F6F6` | Sidebar, Settings rail, user message blocks |
 | Hairline | `#E4E4E7` | All 1px borders and separators |
 | Ink | `#09090B` | Body text, headings, primary buttons, focus ring |
 | Secondary | `#52525B` | Secondary labels, inactive rail items |
@@ -133,7 +134,7 @@ This contract fixes the observable structure, geometry, keyboard behavior, and s
 | Buttons and icon buttons | `Button`, `IconButton` | Primary ink; `variant="destructive"` for Stop/Disconnect/Remove |
 | Sidebar actions and Settings trigger | `Button` | Full-width footer trigger |
 | Rail navigation | `Button` rows | `2px` signal left rule on active |
-| Provider roster | `List` + `ListItem` | Status dot, name, status text, count |
+| Provider selector | `Selector` | Inline provider dropdown with status label |
 | Models list | `List` + `ListItem` or `Table` | Monospace IDs, provenance text, row actions |
 | Plugins | `Table` | Uniform columns; wrap long values |
 | Sidecar diagnostics | `Table` | Status, endpoint, transport, restarts, last error |

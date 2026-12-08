@@ -9,9 +9,14 @@ import type { ProviderRosterEntry } from "../chat-session.ts"
 import { escapeShortcutLabel, settingsShortcutLabel } from "../design-tokens.ts"
 import type { Catalogs, LoadCatalog } from "../model-catalogs.ts"
 import type { AliasValidationResult } from "../provider-aliases.ts"
+import type { ProviderAuthSessionController } from "../provider-auth-session.ts"
 import type { SidecarClient } from "../transport/sidecar-client.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
-import type { DiscoveredModelCatalog, SidecarStatus } from "../types/sidecar.ts"
+import type {
+  DiscoveredModelCatalog,
+  ProviderLoadStatus,
+  SidecarStatus,
+} from "../types/sidecar.ts"
 import { PluginsPanel } from "./PluginsPanel.tsx"
 import { SettingsModelsTab } from "./SettingsModelsTab.tsx"
 import { SettingsSidecarTab } from "./SettingsSidecarTab.tsx"
@@ -22,15 +27,24 @@ interface SettingsViewProps {
   readonly activeTab: SettingsTab
   readonly onTabChange: (tab: SettingsTab) => void
   readonly selectedProviderId: string | undefined
-  readonly onSelectProvider: (providerId: string | undefined) => void
+  readonly hasManualProviderSelection?: boolean | undefined
+  readonly hasAppliedConnectedDefault?: boolean | undefined
+  readonly onMarkAppliedConnectedDefault?: (() => void) | undefined
+  readonly onSelectProvider: (providerId: string | undefined, manual?: boolean) => void
   readonly roster: ReadonlyArray<ProviderRosterEntry>
   readonly hasLoadedProviders: boolean
+  readonly providerLoadStatus?: ProviderLoadStatus | undefined
+  readonly providerLoadError?: string | undefined
+  readonly onRetryProviders?: (() => void) | undefined
   readonly onCommitAlias: (providerId: string, raw: string) => AliasValidationResult
+  readonly aliasPersistenceWarning?: string | undefined
+  readonly onDismissAliasPersistenceWarning?: (() => void) | undefined
   readonly client: SidecarClient
   readonly ipc: SidecarIpcBridge
   readonly catalogs: Catalogs
   readonly loadCatalog: LoadCatalog
   readonly clearCatalog: (providerId: string) => void
+  readonly authSession: ProviderAuthSessionController
   readonly reloadProviders: () => Promise<void>
   readonly onPluginRegistryChange: (removedPluginId?: string) => Promise<void>
   readonly onModelsImported: (providerId: string, catalog: DiscoveredModelCatalog) => void
@@ -53,15 +67,24 @@ export function SettingsView({
   activeTab,
   onTabChange,
   selectedProviderId,
+  hasManualProviderSelection = false,
+  hasAppliedConnectedDefault = false,
+  onMarkAppliedConnectedDefault,
   onSelectProvider,
   roster,
   hasLoadedProviders,
+  providerLoadStatus = "idle",
+  providerLoadError,
+  onRetryProviders,
   onCommitAlias,
+  aliasPersistenceWarning,
+  onDismissAliasPersistenceWarning,
   client,
   ipc,
   catalogs,
   loadCatalog,
   clearCatalog,
+  authSession,
   reloadProviders,
   onPluginRegistryChange,
   onModelsImported,
@@ -181,14 +204,29 @@ export function SettingsView({
           <SettingsModelsTab
             roster={roster}
             hasLoadedProviders={hasLoadedProviders}
+            providerLoadStatus={providerLoadStatus}
+            providerLoadError={providerLoadError}
+            onRetryProviders={onRetryProviders}
             selectedProviderId={selectedProviderId}
+            hasManualProviderSelection={hasManualProviderSelection}
+            hasAppliedConnectedDefault={hasAppliedConnectedDefault}
+            {...(onMarkAppliedConnectedDefault
+              ? { onMarkAppliedConnectedDefault }
+              : {})}
             onSelectProvider={onSelectProvider}
             onCommitAlias={onCommitAlias}
+            {...(aliasPersistenceWarning !== undefined
+              ? { aliasPersistenceWarning }
+              : {})}
+            {...(onDismissAliasPersistenceWarning
+              ? { onDismissAliasPersistenceWarning }
+              : {})}
             client={client}
             ipc={ipc}
             catalogs={catalogs}
             loadCatalog={loadCatalog}
             clearCatalog={clearCatalog}
+            authSession={authSession}
             reloadProviders={reloadProviders}
             onModelsImported={onModelsImported}
             onUseModelInChat={onUseModelInChat}

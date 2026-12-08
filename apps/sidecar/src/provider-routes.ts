@@ -150,6 +150,20 @@ export const handleProviderRoutes = async (
       return jsonOk(200, deps.authWorkflows.getOAuthStatus(providerId, flowId), corsHeaders)
     }
 
+    const oauthCancelMatch = /^\/v1\/providers\/([a-z0-9][a-z0-9._-]{0,63})\/oauth\/cancel$/.exec(
+      url.pathname,
+    )
+    if (request.method === "POST" && oauthCancelMatch?.[1]) {
+      const providerId = decodeURIComponent(oauthCancelMatch[1])
+      const body = await parseOptionalJson(request)
+      if (body.flowId !== undefined && typeof body.flowId !== "string") {
+        throw new SidecarRequestError(400, "INVALID_REQUEST", "flowId must be a string")
+      }
+      const flowId = typeof body.flowId === "string" ? body.flowId : undefined
+      const result = deps.authWorkflows.cancelOAuth(providerId, flowId)
+      return jsonOk(200, result, corsHeaders)
+    }
+
     const deviceStartMatch = /^\/v1\/providers\/([a-z0-9][a-z0-9._-]{0,63})\/device\/start$/.exec(
       url.pathname,
     )

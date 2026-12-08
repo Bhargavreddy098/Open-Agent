@@ -59,13 +59,23 @@ export type StreamEvent =
   | { readonly type: "error"; readonly error: SidecarSseError }
   | { readonly type: string; readonly [key: string]: unknown }
 
+export interface AssistantMessageMetadata {
+  readonly providerId: string
+  readonly modelId: string
+  readonly requestId: string
+  readonly startedAt: number
+}
+
 export interface ChatMessage {
   readonly id: string
   readonly role: "user" | "assistant"
   readonly content: string
   readonly isStreaming?: boolean
   readonly error?: SidecarSseError
+  readonly metadata?: AssistantMessageMetadata
 }
+
+export type ProviderLoadStatus = "idle" | "loading" | "success" | "error"
 
 export type ProviderConnectionStatus =
   | "disconnected"
@@ -112,6 +122,11 @@ export interface OAuthFlowStatusResult {
   readonly status: AuthFlowStatus
   readonly error?: string
   readonly provider?: ProviderSummary
+}
+
+export interface OAuthCancelResult {
+  readonly cancelled: boolean
+  readonly provider: ProviderSummary
 }
 
 export interface DeviceFlowStartResult {

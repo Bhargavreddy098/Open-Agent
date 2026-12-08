@@ -216,10 +216,10 @@ Derived from `ProviderSummary`, aliases, and catalogs for Settings and Chat.
 5. Anthropic Compatible
 6. Plugins, sorted by display name then provider ID
 
-**Auto-selection**:
-- On Settings/Models entry, select the first connected provider in roster order.
-- If none is connected, select the first roster entry.
-- Never leave the detail pane stranded empty when at least one provider exists.
+**Auto-selection & Manual Persistence**:
+- Before any manual selection (`!hasManualSelection`), select the first connected provider in ordered list, or the first entry if none is connected.
+- Once the user manually chooses a provider in `Models` (`hasManualSelection = true`), App-owned `SettingsSelectionState` preserves `selectedProviderId` across provider refreshes and Settings close/reopen while that provider exists.
+- Never leave the detail pane stranded empty when at least one provider exists; show an explicit error `Banner` + `Retry` action if `providerLoadStatus === "error"`.
 - A provider with `expired` status remains visible and prompts re-authentication; it is not a valid Chat target.
 
 ### 8. ProviderConfigurationDraft
@@ -237,7 +237,7 @@ Transient form state in the Settings detail pane.
 | `priorAuthMode` | `AuthMode` | yes | Snapshot used to determine whether cancellation may disconnect |
 
 **Lifecycle**:
-- Selecting a different provider resets `apiKey`, method override, reveal state, errors, and active flow.
+- Selecting a different provider resets `apiKey`, method override, reveal state, and local form errors; active OAuth/Device flows persist independently per `providerId` in `useProviderAuthSession()`.
 - Submitting clears `apiKey` from React state before awaiting the network call.
 - API key is never written to aliases, logs, DOM after submission, or any storage.
 - The form remains directly visible while an auth flow is active; inputs/Save are disabled during the flow.
@@ -306,14 +306,14 @@ Transient state for OAuth PKCE or Device Code.
 | `pending` | status `pending` | `pending`; schedule next poll |
 | `pending` | status `authorized` | `authorized`; reload providers + refresh catalog; clear flow |
 | `pending` | status `failed` / `expired` | terminal; inline error; reload providers |
-| `pending` | `Cancel` | `cancelled`; stop timer; restore prior state |
-| `pending` | Settings/component unmount | timer cleared; local flow discarded |
+| `pending` | `Cancel` | Cancel backend OAuth flow via `POST /v1/providers/:providerId/oauth/cancel` (for active OAuth/Device flows); stop timer; restore prior state |
+| `pending` | Settings/tab/provider switch | Flow and App-level polling continue per `providerId` until completion, explicit cancel, or App unmount |
 | `any terminal` | — | Flow removed; no background polling |
 
 **Rules**:
 - OAuth polling approximately every `400ms`; Device polling at `max(1, intervalSec) * 1000ms`.
-- One timer at a time; no duplicate completion updates.
-- Completion refreshes the roster and catalog once.
+- One timer per `providerId` at a time in App-level `useProviderAuthSession()`; no duplicate completion updates.
+- Completion refreshes the provider list and catalog once.
 - Cancel displays no error and no token.
 - No access token, refresh token, or client secret is displayed or stored in UI state.
 - Browser launch validates `https:` before calling `openExternalUrl`; the Rust shell validates again.
@@ -374,7 +374,7 @@ Not runtime data; a shared constant contract in `design-tokens.ts` used by the t
 |---|---|---|
 | `chatSidebarWidth` | `232px` | FR-004 |
 | `settingsRailWidth` | `220px` | FR-010 |
-| `providerRosterWidth` | `220px` | FR-010 |
+| `providerRosterWidth` | `220px` (legacy token exported in `design-tokens.ts`; `Models` uses inline `Provider` dropdown `Selector`) | FR-010 |
 | `transcriptWidth` | `768px` | FR-006 |
 | `settingsFormWidth` | `640px` | FR-010 |
 | `spacingUnit` | `4px` with `8px` steps | FR-024 |
@@ -411,7 +411,7 @@ Not runtime data; a shared constant contract in `design-tokens.ts` used by the t
 | Provider list / connection state | `App` from sidecar | Yes | Yes (sidecar) | Existing sidecar metadata |
 | Model catalogs | `useModelCatalogs` in `App` | Yes | No | Existing sidecar cache |
 | Configuration draft / API key | `SettingsModelsTab` | No | No | None (key transient only) |
-| Auth flow session | `SettingsModelsTab` | No | No | None |
+| Auth flow sessions (per provider) | `useProviderAuthSession` in `App` | Yes | No | None |
 | Plugin list | `PluginsPanel` | No (reloaded) | Yes (sidecar) | Existing sidecar metadata |
 | Sidecar snapshot | `App` | Yes | Yes (runtime) | None |
 | Restart in flight (`isRestarting`) | `App` | Yes | No | None |

@@ -146,7 +146,7 @@ Record `Pass`/`Fail` per item. Any clipped label, horizontal scrollbar, or trunc
 | # | Check | Result |
 |---|---|---|
 | S1 | `Settings` and `Ctrl+,`/`⌘,` open a full-page Settings; Chat is absent from the layout and accessibility tree; no overlay/backdrop. | ☐ |
-| S2 | Rail is `220px`; roster is `220px`; form grid is capped at `640px`. No column collapse at either viewport. | ☐ |
+| S2 | Rail is `220px`; `Models` uses the two-column layout with inline `Provider` dropdown `Selector` and form grid capped at `640px`. No column collapse at either viewport. | ☐ |
 | S3 | Active rail item is marked by a `2px` Vermilion left rule, not a filled dark bar. | ☐ |
 | S4 | `Back to Chat` and `Esc` return to Chat; transcript, draft, usage, and any in-flight stream are intact. | ☐ |
 | S5 | On entry, the first connected provider is selected; with none connected, the first provider is selected. | ☐ |
@@ -170,10 +170,10 @@ Record `Pass`/`Fail` per item. Any clipped label, horizontal scrollbar, or trunc
 |---|---|---|
 | A1 | OAuth PKCE opens an `https:` URL in the system browser, shows progress, and completes without exposing tokens. | ☐ |
 | A2 | Device Code shows the user code and verification URL in monospace and polls at the issued interval. | ☐ |
-| A3 | `Cancel` stops polling and restores the prior state; no error banner. | ☐ |
+| A3 | `Cancel` cancels any active backend OAuth flow (`POST /v1/providers/:providerId/oauth/cancel`), stops polling, and restores the prior state; no error banner. | ☐ |
 | A4 | A provider that was already connected stays connected if OAuth re-auth is cancelled. | ☐ |
 | A5 | A failed/expired flow is readable, the provider is not shown connected, and no token is displayed. | ☐ |
-| A6 | Navigating away from a flow and back does not create duplicate polls or duplicate completion updates. | ☐ |
+| A6 | Navigating away from a flow preserves App-level per-provider polling and returning does not create duplicate polls or duplicate completion updates. | ☐ |
 
 ### 4.5 Plugins (US5, FR-019)
 
@@ -181,7 +181,7 @@ Record `Pass`/`Fail` per item. Any clipped label, horizontal scrollbar, or trunc
 |---|---|---|
 | P1 | Empty registry shows an inline registration form. | ☐ |
 | P2 | Plugins render in a uniform table: name, monospace ID, kind, auth modes, discovery, state. | ☐ |
-| P3 | Valid registration adds the row and the provider appears in the roster; duplicate/invalid input shows an inline error. | ☐ |
+| P3 | Valid registration adds the row and the provider appears in the `Models` `Provider` dropdown; duplicate/invalid input shows an inline error. | ☐ |
 | P4 | Remove asks for confirmation, unloads, refreshes the table, and removes the provider from Chat availability. | ☐ |
 | P5 | No field accepts scripts, code, custom headers, or MCP configuration. | ☐ |
 

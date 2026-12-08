@@ -450,4 +450,87 @@ describe("Desktop React streaming foundation", () => {
     expect(seenAuthHeaders).toEqual(["Bearer tok-before", "Bearer tok-after"])
     view.unmount()
   })
+
+  test("disables model picker while streaming and renders immutable per-message provenance captions across model switches", async () => {
+    const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50280", token: "tok-prov-ui" }
+    const status: SidecarStatus = { state: "running", port: 50280, restartCount: 0, lastError: null }
+    const ipc: SidecarIpcBridge = {
+      getSidecarConnection: async () => conn,
+      getSidecarStatus: async () => status,
+      restartSidecar: async () => conn,
+      openExternalUrl: async () => {},
+    }
+
+    let chatTurn = 0
+    let activeStream!: ReturnType<typeof createControlledSseResponse>
+    const fetchMock = createFetchStub(async (input) => {
+      const path = new URL(String(input)).pathname
+      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
+      if (path === "/v1/providers/openai/models") {
+        return Response.json({
+          providerId: "openai",
+          models: [
+            { id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" },
+            { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "openai", kind: "language" },
+          ],
+          fetchedAt: Date.now(),
+          source: "remote",
+        })
+      }
+      if (path === "/v1/chat/stream") {
+        chatTurn += 1
+        if (chatTurn === 1) {
+          activeStream = createControlledSseResponse({ onCancelOrAbort: () => {} })
+          activeStream.pushChunk('event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"First turn"}\n\n')
+          return activeStream.response
+        }
+        return createMockSseResponse([
+          'event: text-delta\ndata: {"type":"text-delta","id":"t1","text":"Second turn"}\n\n',
+          'event: finish\ndata: {"type":"finish","finish":{"reason":"stop"}}\n\n',
+        ])
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <App ipc={ipc} fetchImpl={fetchMock} />
+      </Theme>,
+    )
+
+    const topBar = view.container.querySelector("header")!
+    await within(topBar).findByText("OpenAI / gpt-4o")
+    const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
+    fireEvent.change(prompt, { target: { value: "Turn 1" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    expect(await view.findByText("First turn")).toBeTruthy()
+
+    // While streaming: model picker button is disabled and Ctrl+/ does not open the dialog
+    const pickerButton = view.getByRole("button", { name: /select model/i })
+    expect(pickerButton.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.keyDown(window, { key: "/", ctrlKey: true })
+    expect(view.queryByRole("dialog", { name: /select model and provider/i })).toBeNull()
+
+    // Finish stream 1 -> model picker re-enables; switch to gpt-4o-mini for turn 2
+    act(() => {
+      activeStream.pushChunk('event: finish\ndata: {"type":"finish","finish":{"reason":"stop"}}\n\n')
+      activeStream.close()
+    })
+    await waitFor(() => expect(pickerButton.getAttribute("aria-disabled")).not.toBe("true"))
+
+    fireEvent.click(pickerButton)
+    const dialog = await view.findByRole("dialog", { name: /select model and provider/i })
+    fireEvent.click(within(dialog).getByRole("button", { name: /gpt-4o-mini/i }))
+    await within(topBar).findByText("OpenAI / gpt-4o-mini")
+
+    fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "Turn 2" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    expect(await view.findByText("Second turn")).toBeTruthy()
+
+    const assistantArticles = view.getAllByRole("article", { name: "OpenAgent" })
+    expect(assistantArticles).toHaveLength(2)
+    expect(within(assistantArticles[0]!).getByText("OpenAI / gpt-4o")).toBeTruthy()
+    expect(within(assistantArticles[1]!).getByText("OpenAI / gpt-4o-mini")).toBeTruthy()
+    view.unmount()
+  })
 })

@@ -10,6 +10,7 @@ import {
   buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
+  normalizeJsonHeaders,
   resolveBaseCompileContext,
 } from "./shared/compile-helpers.ts"
 import { normalizeMidStreamError, normalizeProviderHttpError } from "./shared/error-map.ts"
@@ -257,7 +258,7 @@ export const Gemini: ApiDefinition<"language", GeminiNativeOptions> = Api.make<
     try {
       const response = await fetch(fullUrl, {
         method: "POST",
-        headers: compiled.headers,
+        headers: normalizeJsonHeaders(compiled.headers),
         body: JSON.stringify(compiled.body),
         signal,
       })

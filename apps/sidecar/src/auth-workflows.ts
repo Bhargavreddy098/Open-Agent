@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { SidecarRequestError } from "./model-resolver.ts"
 import type { ProviderManager } from "./provider-manager.ts"
 import type { VaultSecretPayload } from "./secret-vault.ts"
-import type { AuthFlowStatus, ProviderConnectionRecord } from "./storage.ts"
+import type { AuthFlowStatus, ProviderConnectionRecord, ProviderConnectionStatus } from "./storage.ts"
 
 export interface OAuthStartOptions {
   readonly clientId?: string
@@ -58,10 +58,12 @@ interface InternalOAuthSession {
   readonly baseURL?: string
   readonly defaultModel?: string
   readonly createdAt: number
+  readonly priorStatus: ProviderConnectionStatus
+  readonly priorLastError?: string
   status: AuthFlowStatus
   error?: string
   provider?: ProviderConnectionRecord
-  closeListener: () => void
+  closeListener: (immediate?: boolean) => void
   timeoutHandle?: ReturnType<typeof setTimeout> | undefined
 }
 
@@ -73,6 +75,8 @@ interface InternalDeviceSession {
   readonly verificationUriComplete?: string
   intervalSec: number
   readonly expiresAt: number
+  readonly priorStatus: ProviderConnectionStatus
+  readonly priorLastError?: string
   status: AuthFlowStatus
   error?: string
   provider?: ProviderConnectionRecord
@@ -253,11 +257,44 @@ export class AuthWorkflowManager {
     }
   }
 
+  private resolvePriorState(providerId: string): {
+    readonly status: ProviderConnectionStatus
+    readonly lastError?: string
+  } {
+    for (const session of this.oauthSessions.values()) {
+      if (session.providerId === providerId && session.status === "pending") {
+        return {
+          status: session.priorStatus,
+          ...(session.priorLastError !== undefined ? { lastError: session.priorLastError } : {}),
+        }
+      }
+    }
+    for (const session of this.deviceSessions.values()) {
+      if (session.providerId === providerId && session.status === "pending") {
+        return {
+          status: session.priorStatus,
+          ...(session.priorLastError !== undefined ? { lastError: session.priorLastError } : {}),
+        }
+      }
+    }
+    const current = this.providerManager.getRecord(providerId)
+    if (current.status === "connecting") {
+      return {
+        status: current.authMode !== "none" ? "connected" : "disconnected",
+      }
+    }
+    return {
+      status: current.status,
+      ...(current.lastError !== undefined ? { lastError: current.lastError } : {}),
+    }
+  }
+
   async startOAuthPkce(
     providerId: string,
     options?: OAuthStartOptions,
   ): Promise<OAuthFlowSessionView> {
     const meta = this.resolveOAuthMetadata(providerId, "oauthPkce", options)
+    const prior = this.resolvePriorState(providerId)
     this.cancelProviderFlows(providerId)
 
     const flowId = randomBytes(16).toString("hex")
@@ -289,6 +326,13 @@ export class AuthWorkflowManager {
           return new Response("Not Found", { status: 404 })
         }
 
+        if (session.status !== "pending") {
+          return new Response("OAuth flow is no longer active", {
+            status: 410,
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+          })
+        }
+
         const returnedState = reqUrl.searchParams.get("state")
         const oauthError = reqUrl.searchParams.get("error")
         const code = reqUrl.searchParams.get("code")
@@ -299,6 +343,12 @@ export class AuthWorkflowManager {
 
         try {
           if (oauthError) {
+            if (session.status !== "pending") {
+              return new Response("OAuth flow is no longer active", {
+                status: 410,
+                headers: { "Content-Type": "text/plain; charset=utf-8" },
+              })
+            }
             const desc = reqUrl.searchParams.get("error_description") ?? oauthError
             session.status = "failed"
             session.error = desc
@@ -310,6 +360,12 @@ export class AuthWorkflowManager {
           }
 
           if (!code || code.trim().length === 0) {
+            if (session.status !== "pending") {
+              return new Response("OAuth flow is no longer active", {
+                status: 410,
+                headers: { "Content-Type": "text/plain; charset=utf-8" },
+              })
+            }
             session.status = "failed"
             session.error = "Missing authorization code"
             this.providerManager.updateStatus(providerId, "error", { lastError: session.error })
@@ -333,7 +389,21 @@ export class AuthWorkflowManager {
             body: tokenForm.toString(),
           })
 
+          if (session.status !== "pending") {
+            return new Response("OAuth flow is no longer active", {
+              status: 410,
+              headers: { "Content-Type": "text/plain; charset=utf-8" },
+            })
+          }
+
           const secret = await parseTokenResponse(tokenResp)
+          if (session.status !== "pending") {
+            return new Response("OAuth flow is no longer active", {
+              status: 410,
+              headers: { "Content-Type": "text/plain; charset=utf-8" },
+            })
+          }
+
           const record = await this.providerManager.completeTokenConnection({
             providerId,
             authMode: "oauthPkce",
@@ -351,6 +421,12 @@ export class AuthWorkflowManager {
             { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } },
           )
         } catch (error: unknown) {
+          if (session.status !== "pending") {
+            return new Response("OAuth flow is no longer active", {
+              status: 410,
+              headers: { "Content-Type": "text/plain; charset=utf-8" },
+            })
+          }
           const message = error instanceof Error ? error.message : "OAuth token exchange failed"
           session.status = "failed"
           session.error = message
@@ -392,8 +468,10 @@ export class AuthWorkflowManager {
       ...(options?.baseURL !== undefined ? { baseURL: options.baseURL } : {}),
       ...(options?.defaultModel !== undefined ? { defaultModel: options.defaultModel } : {}),
       createdAt: Date.now(),
+      priorStatus: prior.status,
+      ...(prior.lastError !== undefined ? { priorLastError: prior.lastError } : {}),
       status: "pending",
-      closeListener: () => cleanupListener(true),
+      closeListener: (immediate = false) => cleanupListener(immediate),
     }
 
     const timeoutMs = options?.timeoutMs ?? 5 * 60_000
@@ -422,11 +500,50 @@ export class AuthWorkflowManager {
     return this.toOAuthView(session)
   }
 
+  cancelOAuth(
+    providerId: string,
+    flowId?: string,
+  ): { readonly cancelled: boolean; readonly provider: ProviderConnectionRecord } {
+    this.providerManager.getRecord(providerId)
+    let cancelledAny = false
+    let restoredStatus: ProviderConnectionStatus | undefined
+    let restoredError: string | undefined
+
+    for (const session of this.oauthSessions.values()) {
+      if (session.providerId === providerId && (flowId === undefined || session.flowId === flowId)) {
+        if (session.status === "pending") {
+          session.status = "cancelled"
+          session.closeListener(false)
+          cancelledAny = true
+          restoredStatus = session.priorStatus
+          restoredError = session.priorLastError
+        }
+      }
+    }
+
+    if (cancelledAny && restoredStatus !== undefined) {
+      const current = this.providerManager.getRecord(providerId)
+      if (current.status === "connecting") {
+        this.providerManager.updateStatus(
+          providerId,
+          restoredStatus,
+          restoredError !== undefined ? { lastError: restoredError } : undefined,
+        )
+      }
+    }
+
+    return {
+      cancelled: cancelledAny,
+      provider: this.providerManager.getRecord(providerId),
+    }
+  }
+
   async startDeviceAuth(
     providerId: string,
     options?: DeviceStartOptions,
   ): Promise<DeviceFlowSessionView> {
     const meta = this.resolveOAuthMetadata(providerId, "deviceCode", options)
+    const prior = this.resolvePriorState(providerId)
     this.cancelProviderFlows(providerId)
 
     const bodyParams = new URLSearchParams({ client_id: meta.clientId })
@@ -482,6 +599,8 @@ export class AuthWorkflowManager {
         : {}),
       intervalSec,
       expiresAt: Date.now() + expiresInSec * 1000,
+      priorStatus: prior.status,
+      ...(prior.lastError !== undefined ? { priorLastError: prior.lastError } : {}),
       status: "pending",
       controller: new AbortController(),
     }
@@ -510,19 +629,27 @@ export class AuthWorkflowManager {
 
   cancelDeviceAuth(providerId: string, flowId?: string): boolean {
     let cancelledAny = false
+    let restoredStatus: ProviderConnectionStatus | undefined
+    let restoredError: string | undefined
     for (const session of this.deviceSessions.values()) {
       if (session.providerId === providerId && (flowId === undefined || session.flowId === flowId)) {
         if (session.status === "pending") {
           session.status = "cancelled"
           session.controller.abort()
           cancelledAny = true
+          restoredStatus = session.priorStatus
+          restoredError = session.priorLastError
         }
       }
     }
-    if (cancelledAny) {
+    if (cancelledAny && restoredStatus !== undefined) {
       const current = this.providerManager.getRecord(providerId)
       if (current.status === "connecting") {
-        this.providerManager.updateStatus(providerId, "disconnected")
+        this.providerManager.updateStatus(
+          providerId,
+          restoredStatus,
+          restoredError !== undefined ? { lastError: restoredError } : undefined,
+        )
       }
     }
     return cancelledAny
@@ -793,7 +920,7 @@ export class AuthWorkflowManager {
     for (const session of this.oauthSessions.values()) {
       if (session.providerId === providerId && session.status === "pending") {
         session.status = "cancelled"
-        session.closeListener()
+        session.closeListener(false)
       }
     }
     this.cancelDeviceAuth(providerId)
@@ -804,7 +931,7 @@ export class AuthWorkflowManager {
       if (session.status === "pending") {
         session.status = "cancelled"
       }
-      session.closeListener()
+      session.closeListener(true)
     }
     for (const session of this.deviceSessions.values()) {
       if (session.status === "pending") {

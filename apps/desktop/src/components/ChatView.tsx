@@ -8,15 +8,19 @@ import { Spinner } from "@astryxdesign/core/Spinner"
 import { Stack } from "@astryxdesign/core/Stack"
 import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef, useState } from "react"
-import type { EffectiveChatTarget } from "../chat-session.ts"
+import type { EffectiveChatTarget, ProviderRosterEntry } from "../chat-session.ts"
 import { escapeShortcutLabel } from "../design-tokens.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
-import type { ChatMessage } from "../types/sidecar.ts"
+import type { ChatMessage, ProviderLoadStatus } from "../types/sidecar.ts"
 import { TerminalGlyph } from "./Icons.tsx"
 
 interface ChatViewProps {
   readonly messages: ReadonlyArray<ChatMessage>
   readonly target: EffectiveChatTarget | undefined
+  readonly roster?: ReadonlyArray<ProviderRosterEntry> | undefined
+  readonly providerLoadStatus?: ProviderLoadStatus | undefined
+  readonly providerLoadError?: string | undefined
+  readonly onRetryProviders?: (() => void) | undefined
   readonly isPreview: boolean
   readonly ipc: SidecarIpcBridge
   readonly onOpenModelSettings: () => void
@@ -25,6 +29,10 @@ interface ChatViewProps {
 export function ChatView({
   messages,
   target,
+  roster = [],
+  providerLoadStatus = "idle",
+  providerLoadError,
+  onRetryProviders,
   isPreview,
   ipc,
   onOpenModelSettings,
@@ -109,6 +117,32 @@ export function ChatView({
                 </Text>
               </Stack>
             </>
+          ) : providerLoadStatus === "error" ? (
+            <Stack gap={3} align="center" paddingBlockStart={1} className="w-full max-w-md text-left">
+              <div role="alert" className="w-full">
+                <Banner
+                  status="error"
+                  elevation="none"
+                  title="Could not load providers"
+                  description={
+                    providerLoadError ??
+                    "The local runtime returned an error while loading providers."
+                  }
+                  {...(onRetryProviders
+                    ? {
+                        endContent: (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            label="Retry"
+                            onClick={onRetryProviders}
+                          />
+                        ),
+                      }
+                    : {})}
+                />
+              </div>
+            </Stack>
           ) : (
             <Stack gap={3} align="center" paddingBlockStart={1}>
               <Text type="supporting" size="sm" color="secondary">
@@ -142,6 +176,14 @@ export function ChatView({
             ) : (
               (message.content || message.isStreaming || message.error) && (
                 <Stack key={message.id} as="article" aria-label="OpenAgent" gap={2} width="100%">
+                  {message.metadata && (
+                    <Text type="code" size="xsm" color="secondary">
+                      {(roster.find((p) => p.providerId === message.metadata?.providerId)
+                        ?.displayName ?? message.metadata.providerId) +
+                        " / " +
+                        message.metadata.modelId}
+                    </Text>
+                  )}
                   {message.content && (
                     <Markdown
                       density="compact"

@@ -17,30 +17,15 @@ import { useCallback, useEffect, useState } from "react"
 import type { ProviderRosterEntry } from "../chat-session.ts"
 import { provenanceLabel, type Catalogs, type LoadCatalog } from "../model-catalogs.ts"
 import type { AliasValidationResult } from "../provider-aliases.ts"
+import type { ProviderAuthSessionController } from "../provider-auth-session.ts"
 import type { SidecarClient } from "../transport/sidecar-client.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
 import type {
-  AuthMode,
-  DeviceFlowStartResult,
   DiscoveredModelCatalog,
-  OAuthFlowStartResult,
   ProviderConnectionStatus,
+  ProviderLoadStatus,
 } from "../types/sidecar.ts"
 import { EyeIcon, EyeSlashIcon } from "./Icons.tsx"
-
-export type AuthFlow =
-  | {
-      readonly mode: "oauthPkce"
-      readonly session: OAuthFlowStartResult
-      readonly priorStatus: ProviderConnectionStatus
-      readonly priorAuthMode: AuthMode
-    }
-  | {
-      readonly mode: "deviceCode"
-      readonly session: DeviceFlowStartResult
-      readonly priorStatus: ProviderConnectionStatus
-      readonly priorAuthMode: AuthMode
-    }
 
 const AUTH_LABELS = {
   apiKey: "API Key",
@@ -69,14 +54,23 @@ function isValidHttpUrl(raw: string): boolean {
 interface SettingsModelsTabProps {
   readonly roster: ReadonlyArray<ProviderRosterEntry>
   readonly hasLoadedProviders: boolean
+  readonly providerLoadStatus?: ProviderLoadStatus | undefined
+  readonly providerLoadError?: string | undefined
+  readonly onRetryProviders?: (() => void) | undefined
   readonly selectedProviderId: string | undefined
-  readonly onSelectProvider: (providerId: string | undefined) => void
+  readonly hasManualProviderSelection?: boolean | undefined
+  readonly hasAppliedConnectedDefault?: boolean | undefined
+  readonly onMarkAppliedConnectedDefault?: (() => void) | undefined
+  readonly onSelectProvider: (providerId: string | undefined, manual?: boolean) => void
   readonly onCommitAlias: (providerId: string, raw: string) => AliasValidationResult
+  readonly aliasPersistenceWarning?: string | undefined
+  readonly onDismissAliasPersistenceWarning?: (() => void) | undefined
   readonly client: SidecarClient
   readonly ipc: SidecarIpcBridge
   readonly catalogs: Catalogs
   readonly loadCatalog: LoadCatalog
   readonly clearCatalog: (providerId: string) => void
+  readonly authSession: ProviderAuthSessionController
   readonly reloadProviders: () => Promise<void>
   readonly onModelsImported: (providerId: string, catalog: DiscoveredModelCatalog) => void
   readonly onUseModelInChat: (providerId: string, modelId: string) => void
@@ -87,14 +81,23 @@ interface SettingsModelsTabProps {
 export function SettingsModelsTab({
   roster,
   hasLoadedProviders,
+  providerLoadStatus = "idle",
+  providerLoadError,
+  onRetryProviders,
   selectedProviderId,
+  hasManualProviderSelection = false,
+  hasAppliedConnectedDefault = false,
+  onMarkAppliedConnectedDefault,
   onSelectProvider,
   onCommitAlias,
+  aliasPersistenceWarning,
+  onDismissAliasPersistenceWarning,
   client,
   ipc,
   catalogs,
   loadCatalog,
   clearCatalog,
+  authSession,
   reloadProviders,
   onModelsImported,
   onUseModelInChat,
@@ -111,29 +114,32 @@ export function SettingsModelsTab({
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [copiedCode, setCopiedCode] = useState<string>()
-  const [flow, setFlow] = useState<AuthFlow>()
-  const [hasUserSelected, setHasUserSelected] = useState(false)
-  const [hasAppliedConnectedDefault, setHasAppliedConnectedDefault] = useState(false)
 
   useEffect(() => {
     const exists = selectedProviderId && roster.some((item) => item.providerId === selectedProviderId)
     if (!exists && roster.length > 0) {
       const firstConnected = roster.find((item) => item.status === "connected")
-      onSelectProvider((firstConnected ?? roster[0])?.providerId)
-      if (hasLoadedProviders) setHasAppliedConnectedDefault(true)
+      onSelectProvider((firstConnected ?? roster[0])?.providerId, false)
+      if (hasLoadedProviders) onMarkAppliedConnectedDefault?.()
       return
     }
-    if (hasLoadedProviders && !hasAppliedConnectedDefault && !hasUserSelected && roster.length > 0) {
+    if (
+      hasLoadedProviders &&
+      !hasAppliedConnectedDefault &&
+      !hasManualProviderSelection &&
+      roster.length > 0
+    ) {
       const firstConnected = roster.find((item) => item.status === "connected")
       if (firstConnected && firstConnected.providerId !== selectedProviderId) {
-        onSelectProvider(firstConnected.providerId)
+        onSelectProvider(firstConnected.providerId, false)
       }
-      setHasAppliedConnectedDefault(true)
+      onMarkAppliedConnectedDefault?.()
     }
   }, [
     hasAppliedConnectedDefault,
     hasLoadedProviders,
-    hasUserSelected,
+    hasManualProviderSelection,
+    onMarkAppliedConnectedDefault,
     onSelectProvider,
     roster,
     selectedProviderId,
@@ -153,7 +159,7 @@ export function SettingsModelsTab({
   const hasCredential =
     selectedProvider?.authMode !== undefined && selectedProvider.authMode !== "none"
 
-  // PS-02: Reset transient draft & flow state when selected provider changes
+  // PS-02: Reset transient draft state when selected provider changes (App-level authSession stays active)
   useEffect(() => {
     if (!selectedProvider) return
     setProviderName(selectedProvider.displayName)
@@ -163,7 +169,6 @@ export function SettingsModelsTab({
     setShowApiKey(false)
     setError(undefined)
     setAliasError(undefined)
-    setFlow(undefined)
     setCopiedCode(undefined)
     setConfirmDisconnect(false)
   }, [selectedProvider?.providerId])
@@ -172,83 +177,6 @@ export function SettingsModelsTab({
     if (!selectedProvider) return
     setProviderName(selectedProvider.displayName)
   }, [selectedProvider?.displayName])
-
-  useEffect(() => {
-    if (!flow) return
-    let active = true
-    let completed = false
-    let timer: ReturnType<typeof setTimeout>
-    const flowProviderId = flow.session.providerId
-
-    const poll = async (): Promise<void> => {
-      if (!active || completed) return
-      try {
-        if (flow.mode === "deviceCode") {
-          if (Date.now() >= flow.session.expiresAt) {
-            completed = true
-            setFlow(undefined)
-            setError("Device authorization expired. Start again to get a new code.")
-            await reloadProviders()
-            return
-          }
-          const res = await client.getDeviceStatus(flowProviderId, flow.session.flowId)
-          if (!active || completed) return
-          if (res.status === "authorized") {
-            completed = true
-            setFlow(undefined)
-            await reloadProviders()
-            const catalog = await loadCatalog(flowProviderId, true)
-            if (catalog) onModelsImported(flowProviderId, catalog)
-            return
-          }
-          if (res.status !== "pending") {
-            completed = true
-            setFlow(undefined)
-            setError(res.error ?? "Authorization did not complete")
-            await reloadProviders()
-            return
-          }
-          timer = setTimeout(
-            () => void poll(),
-            Math.max(1000, Math.round(res.intervalSec * 1000)),
-          )
-        } else {
-          const res = await client.getOAuthStatus(flowProviderId, flow.session.flowId)
-          if (!active || completed) return
-          if (res.status === "authorized") {
-            completed = true
-            setFlow(undefined)
-            await reloadProviders()
-            const catalog = await loadCatalog(flowProviderId, true)
-            if (catalog) onModelsImported(flowProviderId, catalog)
-            return
-          }
-          if (res.status !== "pending") {
-            completed = true
-            setFlow(undefined)
-            setError(res.error ?? "Authorization did not complete")
-            await reloadProviders()
-            return
-          }
-          timer = setTimeout(() => void poll(), 400)
-        }
-      } catch (failure: unknown) {
-        if (active && !completed) {
-          completed = true
-          setFlow(undefined)
-          setError(
-            failure instanceof Error ? failure.message : "Could not check authorization status",
-          )
-        }
-      }
-    }
-
-    timer = setTimeout(() => void poll(), 50)
-    return () => {
-      active = false
-      clearTimeout(timer)
-    }
-  }, [client, flow, loadCatalog, onModelsImported, reloadProviders])
 
   const run = useCallback(async (operation: () => Promise<void>): Promise<void> => {
     setError(undefined)
@@ -339,48 +267,18 @@ export function SettingsModelsTab({
           const catalog = await loadCatalog(selectedProvider.providerId, true)
           if (catalog) onModelsImported(selectedProvider.providerId, catalog)
         } else if (auth === "oauthPkce") {
-          const session = await client.startOAuthPkce(selectedProvider.providerId, request)
-          let parsed: URL
-          try {
-            parsed = new URL(session.authorizeUrl)
-          } catch {
-            if (selectedProvider.authMode === "none") {
-              await client.disconnectProvider(selectedProvider.providerId)
-            }
-            await reloadProviders()
-            throw new Error("Authorization URL is invalid")
-          }
-          if (parsed.protocol !== "https:") {
-            if (selectedProvider.authMode === "none") {
-              await client.disconnectProvider(selectedProvider.providerId)
-            }
-            await reloadProviders()
-            throw new Error("Authorization URL must use https://")
-          }
-          setFlow({
-            mode: "oauthPkce",
-            session,
-            priorStatus: selectedProvider.status,
-            priorAuthMode: selectedProvider.authMode,
-          })
-          await reloadProviders()
-          await openUrl(session.authorizeUrl)
+          const started = await authSession.startOAuthPkce(selectedProvider, request)
+          await openUrl(started.authorizeUrl)
         } else if (auth === "deviceCode") {
-          const session = await client.startDeviceAuth(selectedProvider.providerId, request)
           setCopiedCode(undefined)
-          setFlow({
-            mode: "deviceCode",
-            session,
-            priorStatus: selectedProvider.status,
-            priorAuthMode: selectedProvider.authMode,
-          })
-          await reloadProviders()
+          await authSession.startDeviceAuth(selectedProvider, request)
         }
       })
     },
     [
       apiKey,
       auth,
+      authSession,
       baseURL,
       client,
       commitAliasDraft,
@@ -401,30 +299,28 @@ export function SettingsModelsTab({
     if (!selectedProvider || !isRuntimeReady) return
     await run(async () => {
       await client.disconnectProvider(selectedProvider.providerId)
+      authSession.clearProviderSession(selectedProvider.providerId)
       clearCatalog(selectedProvider.providerId)
       await reloadProviders()
     })
     setConfirmDisconnect(false)
-  }, [clearCatalog, client, isRuntimeReady, reloadProviders, run, selectedProvider])
+  }, [authSession, clearCatalog, client, isRuntimeReady, reloadProviders, run, selectedProvider])
 
   const cancelFlow = useCallback(async (): Promise<void> => {
-    if (!flow) return
-    const { providerId: id, flowId } = flow.session
-    if (flow.mode === "deviceCode") {
-      await client.cancelDeviceAuth(id, flowId)
-    } else if (flow.priorAuthMode === "none") {
-      await client.disconnectProvider(id)
-    }
-    setFlow(undefined)
+    if (!selectedProvider) return
+    await authSession.cancelAuth(selectedProvider.providerId)
     setError(undefined)
-    await reloadProviders()
-  }, [client, flow, reloadProviders])
+  }, [authSession, selectedProvider])
 
   const entry = selectedProvider ? catalogs[selectedProvider.providerId] : undefined
   const catalog = entry?.catalog
   const modelCount = catalog?.models.length ?? 0
-  const activeFlowForSelected =
-    flow?.session.providerId === selectedProvider?.providerId ? flow : undefined
+  const activeFlowForSelected = selectedProvider
+    ? authSession.sessions[selectedProvider.providerId]
+    : undefined
+  const authErrorForSelected = selectedProvider
+    ? authSession.errorsByProvider[selectedProvider.providerId]
+    : undefined
 
   const statusDotVariant = (
     status: ProviderConnectionStatus,
@@ -456,6 +352,32 @@ export function SettingsModelsTab({
           />
         )}
 
+        {providerLoadStatus === "error" && (
+          <div role="alert">
+            <Banner
+              status="error"
+              elevation="none"
+              title="Could not load providers"
+              description={
+                providerLoadError ??
+                "The local runtime returned an error while loading providers."
+              }
+              {...(onRetryProviders
+                ? {
+                    endContent: (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        label="Retry"
+                        onClick={onRetryProviders}
+                      />
+                    ),
+                  }
+                : {})}
+            />
+          </div>
+        )}
+
         <Selector
           label="Provider"
           placeholder="Choose a provider"
@@ -464,8 +386,7 @@ export function SettingsModelsTab({
           {...(selectedProvider ? { value: selectedProvider.providerId } : {})}
           onChange={(nextId) => {
             if (nextId) {
-              setHasUserSelected(true)
-              onSelectProvider(nextId)
+              onSelectProvider(nextId, true)
             }
           }}
           options={roster.map((item) => ({
@@ -556,12 +477,12 @@ export function SettingsModelsTab({
               )}
             </Stack>
 
-            {(error || selectedProvider.lastError) && (
+            {(error || authErrorForSelected || selectedProvider.lastError) && (
               <Banner
                 status="error"
                 elevation="none"
                 title="Provider connection"
-                description={error || selectedProvider.lastError || ""}
+                description={error || authErrorForSelected || selectedProvider.lastError || ""}
               />
             )}
 
@@ -580,23 +501,23 @@ export function SettingsModelsTab({
                       </Stack>
                       <Stack direction="horizontal" justify="between" align="center" gap={2}>
                         <Text type="code" weight="semibold" hasTabularNumbers>
-                          {activeFlowForSelected.session.userCode}
+                          {activeFlowForSelected.userCode}
                         </Text>
                         <Button
                           size="sm"
                           variant="secondary"
                           icon={<Icon icon="copy" size="sm" />}
                           label={
-                            copiedCode === activeFlowForSelected.session.userCode
+                            copiedCode === activeFlowForSelected.userCode
                               ? "Copied"
                               : "Copy code"
                           }
                           onClick={() =>
                             void run(async () => {
                               await navigator.clipboard.writeText(
-                                activeFlowForSelected.session.userCode,
+                                activeFlowForSelected.userCode,
                               )
-                              setCopiedCode(activeFlowForSelected.session.userCode)
+                              setCopiedCode(activeFlowForSelected.userCode)
                             })
                           }
                         />
@@ -609,14 +530,14 @@ export function SettingsModelsTab({
                         onClick={() =>
                           void run(() =>
                             openUrl(
-                              activeFlowForSelected.session.verificationUriComplete ??
-                                activeFlowForSelected.session.verificationUri,
+                              activeFlowForSelected.verificationUriComplete ??
+                                activeFlowForSelected.verificationUri,
                             ),
                           )
                         }
                       >
                         <Text type="code" size="xsm" className="break-all">
-                          {activeFlowForSelected.session.verificationUri}
+                          {activeFlowForSelected.verificationUri}
                         </Text>
                       </Button>
                       <Stack align="start">
@@ -645,7 +566,7 @@ export function SettingsModelsTab({
                           variant="ghost"
                           label="Open browser"
                           onClick={() =>
-                            void run(() => openUrl(activeFlowForSelected.session.authorizeUrl))
+                            void run(() => openUrl(activeFlowForSelected.authorizeUrl))
                           }
                         />
                         <Button
@@ -719,6 +640,19 @@ export function SettingsModelsTab({
                       size="sm"
                       width="100%"
                     />
+
+                    {aliasPersistenceWarning && (
+                      <Banner
+                        status="warning"
+                        elevation="none"
+                        title="Display name not saved"
+                        description={aliasPersistenceWarning}
+                        isDismissable={Boolean(onDismissAliasPersistenceWarning)}
+                        {...(onDismissAliasPersistenceWarning
+                          ? { onDismiss: onDismissAliasPersistenceWarning }
+                          : {})}
+                      />
+                    )}
 
                     <TextInput
                       type="url"

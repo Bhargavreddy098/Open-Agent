@@ -100,6 +100,7 @@ send(target, prompt):
 | `reasoning-start/delta/end` | Not rendered and not stored in message content. May be ignored entirely; never mixed into visible text. |
 | `finish` | Store `event.usage` if present; mark placeholder complete; `status = idle`. A finish reason that indicates error should still terminate cleanly. |
 | `error` | Attach `event.error` to the affected assistant message; stop the stream; `status = idle`; keep any partial content. |
+| Unexpected EOF / post-response disconnect | Stream terminates without `finish`, without `event: error`, and without intentional abort → attach `STREAM_INTERRUPTED` (`kind: "transport"`) to the affected assistant message while preserving partial content; `status = idle`. |
 | Unknown type | Ignore without throwing. |
 | Transport rejection | Attach a synthesized `SidecarSseError` (`kind: "transport"`, readable `message`, `isRetryable` when the failure is network-like) to the placeholder; `status = idle`. |
 | Abort rejection | Do not attach an error when the abort came from `stop`/`reset`/unmount. Mark placeholder complete and idle. |
@@ -193,7 +194,7 @@ resolveTarget(providers, selection, catalogs):
 | State | Rendering |
 |---|---|
 | No messages | Compact empty state: one heading, one sentence explaining that a connected provider and model are required, and a `Set up a provider` action routing to Settings/Models. |
-| Messages present | Ordered list; user messages right-aligned pane blocks; assistant messages Markdown with code Copy. |
+| Messages present | Ordered list; user messages right-aligned pane blocks; assistant messages show quiet `provider / model` provenance caption from immutable start-time metadata, Markdown with code Copy. |
 | Assistant streaming with no text yet | Spinner plus `Waiting for reply`. |
 | Assistant streaming with text | Text plus a subtle `Streaming` status; `aria-live="polite"`. |
 | Assistant error | `Banner` (`role="alert"`) inside the assistant message with title, message, optional code/status, and retryability text; partial content remains above. |
@@ -206,7 +207,7 @@ resolveTarget(providers, selection, catalogs):
 | CS-22 | Message keys use the message `id`; streaming updates preserve DOM identity to avoid re-mount flicker. |
 | CS-23 | The composer's `isStopShown` is true iff `status === "streaming"`. |
 | CS-24 | `Enter` sends; `Shift+Enter` newlines; composition events are respected. |
-| CS-25 | The model picker lists only connected providers and their loaded models; it never offers a disconnected provider. |
+| CS-25 | The model picker lists only connected providers and their loaded models; it never offers a disconnected provider and is disabled while a response stream is active. |
 
 ---
 

@@ -3,6 +3,7 @@ import type {
   DeviceFlowStartResult,
   DeviceFlowStatusResult,
   DiscoveredModelCatalog,
+  OAuthCancelResult,
   OAuthFlowStartResult,
   OAuthFlowStatusResult,
   PluginSummary,
@@ -70,6 +71,7 @@ export interface SidecarClient {
   disconnectProvider(providerId: string): Promise<ProviderSummary>
   startOAuthPkce(providerId: string, options?: OAuthStartInput): Promise<OAuthFlowStartResult>
   getOAuthStatus(providerId: string, flowId: string): Promise<OAuthFlowStatusResult>
+  cancelOAuth(providerId: string, flowId?: string): Promise<OAuthCancelResult>
   startDeviceAuth(providerId: string, options?: DeviceStartInput): Promise<DeviceFlowStartResult>
   getDeviceStatus(providerId: string, flowId: string): Promise<DeviceFlowStatusResult>
   cancelDeviceAuth(providerId: string, flowId?: string): Promise<void>
@@ -89,6 +91,13 @@ export class SidecarHttpError extends Error {
     this.name = "SidecarHttpError"
     this.status = status
     this.code = code
+  }
+}
+
+export class SidecarStreamReadError extends Error {
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super(message, options)
+    this.name = "SidecarStreamReadError"
   }
 }
 
@@ -151,6 +160,27 @@ const parseSseBlock = (block: string): StreamEvent | null => {
   return null
 }
 
+const normalizeSidecarHeaders = (
+  token: string,
+  hasBody: boolean,
+  extraHeaders?: Readonly<Record<string, string>>,
+): Record<string, string> => {
+  const headers: Record<string, string> = {}
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      if (key.toLowerCase() === "content-type" || key.toLowerCase() === "authorization") {
+        continue
+      }
+      headers[key] = value
+    }
+  }
+  headers.Authorization = `Bearer ${token}`
+  if (hasBody) {
+    headers["Content-Type"] = "application/json"
+  }
+  return headers
+}
+
 /**
  * Creates an authenticated localhost HTTP/SSE client with single-retry 401/disconnect recovery.
  */
@@ -175,16 +205,12 @@ export const createSidecarClient = (deps: {
     init: {
       readonly method: "GET" | "POST" | "DELETE"
       readonly body?: string
+      readonly headers?: Readonly<Record<string, string>>
       readonly signal?: AbortSignal
     },
   ): Promise<Response | null> => {
     const sendOnce = async (conn: SidecarConnection): Promise<Response> => {
-      const headers: Record<string, string> = {
-        Authorization: `Bearer ${conn.token}`,
-      }
-      if (init.body !== undefined) {
-        headers["Content-Type"] = "application/json"
-      }
+      const headers = normalizeSidecarHeaders(conn.token, init.body !== undefined, init.headers)
       return fetchFn(`${conn.baseUrl}${path}`, {
         method: init.method,
         headers,
@@ -278,6 +304,14 @@ export const createSidecarClient = (deps: {
       return requestJson<OAuthFlowStatusResult>(
         `/v1/providers/${encodeURIComponent(providerId)}/oauth/status?flowId=${encodeURIComponent(flowId)}`,
         "GET",
+      )
+    },
+
+    async cancelOAuth(providerId: string, flowId?: string): Promise<OAuthCancelResult> {
+      return requestJson<OAuthCancelResult>(
+        `/v1/providers/${encodeURIComponent(providerId)}/oauth/cancel`,
+        "POST",
+        flowId !== undefined ? { flowId } : {},
       )
     },
 
@@ -407,9 +441,10 @@ export const createSidecarClient = (deps: {
         }
       } catch (error: unknown) {
         if (!isAbortError(error, options.signal)) {
-          throw error instanceof Error
-            ? error
-            : new Error("SSE stream read failed", { cause: error })
+          throw new SidecarStreamReadError(
+            error instanceof Error ? error.message : "SSE stream read failed",
+            { cause: error },
+          )
         }
       } finally {
         options.signal.removeEventListener("abort", onAbortRead)

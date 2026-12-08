@@ -16,6 +16,7 @@ import {
   buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
+  normalizeJsonHeaders,
   parseToolArgumentsSafe,
   resolveBaseCompileContext,
   stringifyToolOutput,
@@ -137,10 +138,10 @@ export const compileMessages = (
   const { tools, toolChoice } = resolveEffectiveToolsAndChoice(request)
   const url = joinUrlPath(ctx.baseURL, "/messages")
 
-  const headers: Record<string, string> = {
-    "anthropic-version": "2023-06-01",
-    ...ctx.headers,
-  }
+  const headers = normalizeJsonHeaders(
+    { "anthropic-version": "2023-06-01" },
+    ctx.headers,
+  )
   const betas = ctx.layered.native.betas as ReadonlyArray<string> | undefined
   if (Array.isArray(betas) && betas.length > 0) {
     headers["anthropic-beta"] = betas.join(",")
@@ -350,7 +351,7 @@ export const Messages: ApiDefinition<"language", MessagesNativeOptions> = Api.ma
     try {
       const response = await fetch(fullUrl, {
         method: "POST",
-        headers: compiled.headers,
+        headers: normalizeJsonHeaders(compiled.headers),
         body: JSON.stringify(compiled.body),
         signal,
       })

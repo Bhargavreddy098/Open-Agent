@@ -2,11 +2,13 @@ import { AIError, InvalidRequest, UnsupportedOperation } from "../../core/errors
 import type { MediaAsset } from "../../core/media.ts"
 import { layerRequestOptions, type LayeredOptions } from "../../core/options.ts"
 import {
+  normalizeJsonHeaders,
   resolveSecretForRequest,
   type LLMRequest,
   type ModelRecord,
   type ProviderAuthConfig,
 } from "../../core/request.ts"
+export { normalizeJsonHeaders }
 import { Secret } from "../../core/secret.ts"
 
 const INVALID_TOOL_INPUT_SYMBOL = Symbol.for("@openagent/ai/invalid-tool-json")
@@ -123,12 +125,11 @@ export const resolveBaseCompileContext = (
     isAuthToken,
   )
 
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...authHeaders,
-    ...(model.headers ?? {}),
-    ...(layered.http.headers ?? {}),
-  }
+  const headers = normalizeJsonHeaders(
+    authHeaders,
+    model.headers,
+    layered.http.headers,
+  )
 
   const query: Record<string, string | number | boolean> = {
     ...(model.api.query ?? {}),

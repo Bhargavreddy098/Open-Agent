@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { SidecarClient } from "./transport/sidecar-client.ts"
 import type { DiscoveredModelCatalog, ModelDiscoverySource } from "./types/sidecar.ts"
 
@@ -15,6 +15,11 @@ export type LoadCatalog = (
   refresh?: boolean,
 ) => Promise<DiscoveredModelCatalog | undefined>
 
+interface InFlightCatalogRequest {
+  readonly token: symbol
+  readonly promise: Promise<DiscoveredModelCatalog | undefined>
+}
+
 export const CATALOG_LABELS: Readonly<Record<ModelDiscoverySource, ProvenanceLabel>> = {
   remote: "Live",
   cache: "Cached",
@@ -27,48 +32,96 @@ export function provenanceLabel(source: ModelDiscoverySource): ProvenanceLabel {
 
 export function useModelCatalogs(client: SidecarClient) {
   const [catalogs, setCatalogs] = useState<Catalogs>({})
-  const requests = useRef(new Map<string, symbol>())
+  const inFlightRef = useRef(new Map<string, InFlightCatalogRequest>())
+  const runtimeGenerationRef = useRef(0)
+  const providerEpochsRef = useRef(new Map<string, number>())
+  const mountedRef = useRef(true)
 
-  const loadCatalog = useCallback<LoadCatalog>(async (providerId, refresh = false) => {
-    if (requests.current.has(providerId)) return undefined
-    const request = Symbol()
-    requests.current.set(providerId, request)
-    setCatalogs((prev) => ({ ...prev, [providerId]: { ...prev[providerId], isLoading: true } }))
-    try {
-      const rawCatalog = await client.listProviderModels(providerId, refresh)
-      const seenIds = new Set<string>()
-      const uniqueModels = rawCatalog.models.filter((model) => {
-        if (seenIds.has(model.id)) return false
-        seenIds.add(model.id)
-        return true
-      })
-      const catalog: DiscoveredModelCatalog = {
-        ...rawCatalog,
-        models: uniqueModels,
-      }
-      if (requests.current.get(providerId) === request) {
-        setCatalogs((prev) => ({ ...prev, [providerId]: { catalog, isLoading: false } }))
-      }
-      return catalog
-    } catch (error: unknown) {
-      if (requests.current.get(providerId) === request) {
-        setCatalogs((prev) => ({
-          ...prev,
-          [providerId]: {
-            ...prev[providerId],
-            isLoading: false,
-            error: error instanceof Error ? error.message : "Could not load models",
-          },
-        }))
-      }
-      return undefined
-    } finally {
-      if (requests.current.get(providerId) === request) requests.current.delete(providerId)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      runtimeGenerationRef.current += 1
+      inFlightRef.current.clear()
     }
-  }, [client])
+  }, [])
+
+  const loadCatalog = useCallback<LoadCatalog>(
+    (providerId, refresh = false) => {
+      if (!refresh) {
+        const active = inFlightRef.current.get(providerId)
+        if (active) {
+          return active.promise
+        }
+      }
+
+      const nextEpoch = (providerEpochsRef.current.get(providerId) ?? 0) + (refresh ? 1 : 0)
+      providerEpochsRef.current.set(providerId, nextEpoch)
+      const capturedRuntimeGen = runtimeGenerationRef.current
+      const token = Symbol(providerId)
+
+      const isCurrent = (): boolean =>
+        mountedRef.current &&
+        runtimeGenerationRef.current === capturedRuntimeGen &&
+        (providerEpochsRef.current.get(providerId) ?? 0) === nextEpoch &&
+        inFlightRef.current.get(providerId)?.token === token
+
+      setCatalogs((prev) => ({
+        ...prev,
+        [providerId]: { ...prev[providerId], isLoading: true },
+      }))
+
+      const promise = (async (): Promise<DiscoveredModelCatalog | undefined> => {
+        try {
+          const rawCatalog = await client.listProviderModels(providerId, refresh)
+          if (!isCurrent()) {
+            return undefined
+          }
+
+          const seenIds = new Set<string>()
+          const uniqueModels = rawCatalog.models.filter((model) => {
+            if (seenIds.has(model.id)) return false
+            seenIds.add(model.id)
+            return true
+          })
+          const catalog: DiscoveredModelCatalog = {
+            ...rawCatalog,
+            models: uniqueModels,
+          }
+          setCatalogs((prev) => ({
+            ...prev,
+            [providerId]: { catalog, isLoading: false },
+          }))
+          return catalog
+        } catch (error: unknown) {
+          if (!isCurrent()) {
+            return undefined
+          }
+          setCatalogs((prev) => ({
+            ...prev,
+            [providerId]: {
+              ...prev[providerId],
+              isLoading: false,
+              error: error instanceof Error ? error.message : "Could not load models",
+            },
+          }))
+          return undefined
+        } finally {
+          if (inFlightRef.current.get(providerId)?.token === token) {
+            inFlightRef.current.delete(providerId)
+          }
+        }
+      })()
+
+      inFlightRef.current.set(providerId, { token, promise })
+      return promise
+    },
+    [client],
+  )
 
   const clearCatalog = useCallback((providerId: string) => {
-    requests.current.delete(providerId)
+    providerEpochsRef.current.set(providerId, (providerEpochsRef.current.get(providerId) ?? 0) + 1)
+    inFlightRef.current.delete(providerId)
     setCatalogs((prev) => {
       const next = { ...prev }
       delete next[providerId]
@@ -77,7 +130,9 @@ export function useModelCatalogs(client: SidecarClient) {
   }, [])
 
   const clearAllCatalogs = useCallback(() => {
-    requests.current.clear()
+    runtimeGenerationRef.current += 1
+    providerEpochsRef.current.clear()
+    inFlightRef.current.clear()
     setCatalogs({})
   }, [])
 

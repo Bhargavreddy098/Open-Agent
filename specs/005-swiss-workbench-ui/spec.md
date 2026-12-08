@@ -47,7 +47,7 @@ As a desktop user, I want a full-page settings workbench where I can select a pr
 **Acceptance Scenarios**:
 
 1. **Given** the Chat Workspace is visible, **When** the user activates `Settings` or presses `Ctrl+,` (`⌘,` on macOS), **Then** Chat is removed from the visible layout and accessibility tree, the full-page Settings Workbench replaces it with no composer clipping or overlay, and returning to Chat restores the transcript, selection, usage, and any in-flight response.
-2. **Given** the Settings Workbench is open on `Models`, **When** it renders, **Then** it uses a calibrated three-column grid: a `220px` settings rail, a `220px` provider roster, and a fluid detail pane whose form grid is capped at `640px`; the roster automatically selects the first connected provider, or the first provider in the list when none is connected.
+2. **Given** the Settings Workbench is open on `Models`, **When** it renders, **Then** it uses a two-column layout: a `220px` settings rail and a fluid detail pane whose form grid is capped at `640px` with an inline `Provider` `Selector` dropdown at the top; before any manual selection it automatically selects the first connected provider (or the first provider when none is connected), and subsequent refreshes preserve any manual selection.
 3. **Given** a provider is selected, **When** its detail pane renders, **Then** the authentication switcher shows only modes supported by that provider, and `Provider Name` and `Base URL` are always directly visible; `API Key` is directly visible whenever API key authentication is available, all without an accordion; the API key is masked with an icon-only reveal toggle, and no value is truncated at `1280×720` or `1440×900`.
 4. **Given** a provider with a valid API key and base URL, **When** the user activates `Save & Fetch Models`, **Then** the configuration and credential are saved through the existing provider capabilities, models are refreshed immediately, the shared Chat model state updates without a page reload, and the first fetched model is auto-selected only if Chat has no active model.
 5. **Given** discovered models are listed, **When** the user inspects them, **Then** each model ID is shown in monospace with a provenance tag of `Live`, `Cached`, or `Static fallback`; a manual refresh action forces discovery, and `Use in Chat` returns to Chat with that model selected.
@@ -62,7 +62,7 @@ As a desktop user, I want to authenticate OAuth-only providers through a browser
 
 **Why this priority**: API keys alone do not cover all supported providers; browser and device flows complete the authentication matrix already implemented in the sidecar.
 
-**Independent Test**: Can be fully tested offline with mocked authorization, token, and device endpoints plus a mocked external-URL bridge by starting PKCE and Device Code flows, verifying that only supported methods appear, that the browser URL is opened externally, that codes and polling progress render, that success updates the provider roster and models, and that cancellation restores the prior state.
+**Independent Test**: Can be fully tested offline with mocked authorization, token, and device endpoints plus a mocked external-URL bridge by starting PKCE and Device Code flows, verifying that only supported methods appear, that the browser URL is opened externally, that codes and polling progress render, that success updates the provider selector and models, and that cancellation cancels the backend flow and restores the prior state.
 
 **Acceptance Scenarios**:
 
@@ -86,7 +86,7 @@ As a desktop user, I want to know whether a model list is live, cached, or a sta
 1. **Given** a model catalog is displayed, **When** it renders, **Then** exactly one provenance tag is visible: `Live` for a fresh remote result, `Cached` for a cache hit, or `Static fallback` for the fallback list.
 2. **Given** a catalog, **When** the user activates manual refresh, **Then** a fresh remote discovery is attempted regardless of cache age and the resulting provenance reflects the outcome.
 3. **Given** remote discovery fails, **When** static fallback models are available, **Then** those models remain listed and usable with a non-blocking warning rather than an empty or broken pane.
-4. **Given** a provider is disconnected, **When** the roster or detail pane updates, **Then** its stale model catalog is no longer presented as usable in Chat.
+4. **Given** a provider is disconnected, **When** the provider selector or detail pane updates, **Then** its stale model catalog is no longer presented as usable in Chat.
 
 ---
 
@@ -96,13 +96,13 @@ As a developer or power user, I want to view registered provider plugins in a cl
 
 **Why this priority**: The plugin registry is already implemented in the sidecar and unlocks custom gateways, but it is only useful if it can be operated safely from the workbench.
 
-**Independent Test**: Can be fully tested offline with a mocked plugin registry by opening the Plugins tab, registering a compatible endpoint through the inline form, confirming it appears in the table and provider roster, and removing it.
+**Independent Test**: Can be fully tested offline with a mocked plugin registry by opening the Plugins tab, registering a compatible endpoint through the inline form, confirming it appears in the table and Models `Provider` selector, and removing it.
 
 **Acceptance Scenarios**:
 
 1. **Given** the Plugins tab is open, **When** plugins exist, **Then** a clean tabular list shows each plugin's name, monospace identifier, compatibility kind, supported authentication modes, discovery capability, and initialized state.
 2. **Given** no plugins exist, **When** the tab renders, **Then** an empty state appears with an inline registration form instead of a dead end.
-3. **Given** a valid inline registration, **When** the user submits it, **Then** the plugin is registered, the table refreshes, the provider roster includes the new plugin, and invalid or duplicate input produces an inline error.
+3. **Given** a valid inline registration, **When** the user submits it, **Then** the plugin is registered, the table refreshes, the Models `Provider` selector includes the new plugin, and invalid or duplicate input produces an inline error.
 4. **Given** a registered plugin, **When** the user removes it, **Then** the plugin is unloaded, the table refreshes, and its provider entry is no longer available in Chat; no arbitrary executable code can be entered anywhere in the form.
 
 ---
@@ -131,12 +131,12 @@ As a desktop user, I want to see the local runtime's health, transport, errors, 
 - What happens when discovery returns zero models? The pane must show an explicit empty state and must not auto-select a nonexistent model.
 - What happens when Chat already has an active model and the user fetches models for another provider? The active selection must not be stolen; only a chat with no active model receives the first fetched model.
 - What happens when the active provider is disconnected while selected in Chat? Chat must fall back to another connected provider/model if available, or return to the model-required empty state; it must never stream to a disconnected provider.
-- What happens when a provider is in `expired` state? The roster and detail pane must show the expired state and prompt re-authentication instead of offering a normal chat selection.
+- What happens when a provider is in `expired` state? The `Provider` selector and detail pane must show the expired state and prompt re-authentication instead of offering a normal chat selection.
 - What happens when the user opens Settings during an active conversation or stream? The transcript, selection, usage, and in-flight response must continue in memory, be absent from the Settings surface, and reattach cleanly when Chat returns; navigation alone must not reset the session or abort the stream.
 - What happens when a provider display alias is edited, cleared, or belongs to a provider that is temporarily absent? The alias persists across restarts keyed to the canonical provider identity, clearing it restores the canonical name, and an orphaned alias is ignored until its provider returns.
 - What happens when local alias storage is unavailable or corrupted? The workbench must fall back to canonical provider names without blocking provider setup or losing connection state.
 - What happens when provider IDs, model IDs, base URLs, or verification URLs are longer than their containers? Values must wrap or scroll inside their pane; buttons and inputs must never clip or ellipsize their content, and the page must not scroll horizontally.
-- What happens when an OAuth or Device Code flow finishes after the user has navigated away from that provider? The roster and shared connection/model state must update once, without duplicate flows or background polling leaks.
+- What happens when an OAuth or Device Code flow finishes after the user has navigated away from that provider? App-level per-provider auth tracking completes polling and updates shared connection/model state once without duplicate flows or background polling leaks.
 - What happens when a malformed or failed stream event arrives? The assistant message must end with a structured, readable error, the stream must stop cleanly, and the app must remain usable.
 - What happens when the UI runs in a plain browser preview with no Tauri runtime? All native controls must be disabled with a clear notice, and no IPC or HTTP request may be attempted.
 
@@ -159,15 +159,15 @@ As a desktop user, I want to see the local runtime's health, transport, errors, 
 
 ### Settings Workbench
 
-- **FR-010**: The Settings Workbench MUST use a calibrated three-column grid on the `Models` tab: a `220px` settings rail, a `220px` provider roster, and a fluid detail/configuration pane whose form grid is capped at `640px`. The `Plugins` and `Sidecar` tabs MUST keep the rail and use the remaining width without a provider roster.
+- **FR-010**: The Settings Workbench MUST use a calibrated two-column layout across `Models`, `Plugins`, and `Sidecar`: a `220px` settings rail and a fluid detail/configuration pane whose `Models` form grid (including its top `Provider` dropdown `Selector`) is capped at `640px`.
 - **FR-011**: The settings rail MUST contain a `Back to Chat` action with an `Esc` keycap and a vertical navigation list for `Models`, `Plugins`, and `Sidecar`. The active item MUST be marked by a crisp Vermilion left accent rule rather than a heavy solid dark bar.
-- **FR-012**: The provider roster MUST list built-in, compatible, and plugin providers with a live status dot and text label plus its fetched model count. On entry it MUST automatically select the first connected provider, or the first provider in the list when none is connected, so the detail pane is never stranded empty.
+- **FR-012**: The `Models` inline `Provider` selector MUST list built-in, compatible, and plugin providers with their connection state and fetched model availability, while failed provider discovery renders a distinct error `Banner` with a `Retry` action. On initial entry before manual selection it MUST automatically select the first connected provider (or the first provider when none is connected) so the detail pane is never stranded empty, and subsequent refreshes MUST preserve manual selection.
 - **FR-013**: The detail pane MUST show an authentication switcher limited to the provider's supported modes. `Provider Name` and `Base URL` MUST be directly visible, and `API Key` MUST be directly visible whenever API key authentication is available, never hidden in an accordion. The API key MUST be masked with a crisp icon-only reveal toggle, and the Base URL and provider identifier MUST use tabular monospace type.
 - **FR-014**: `Save & Fetch Models` MUST be the primary action that saves the provider configuration and credentials through existing capabilities and immediately refreshes models. On success, it MUST indicate that the credential is stored in the operating system vault without revealing it, and discovered models MUST populate the shared top-level Chat state without a reload; the first fetched model MUST be auto-selected only when Chat has no active model. Errors MUST be inline, actionable, and must not add invalid credentials.
 - **FR-015**: `Provider Name` MUST be an editable display alias scoped to the canonical provider identity and persisted locally by the frontend across app restarts. Editing or clearing it MUST NOT change the provider identifier, credentials, connection state, or any sidecar data; clearing it MUST restore the canonical name. If local persistence is unavailable or unreadable, the workbench MUST fall back to canonical names without blocking setup.
 - **FR-016**: The model list MUST show monospace model IDs, a provenance tag of `Live`, `Cached`, or `Static fallback`, a manual refresh action, and a `Use in Chat` action that selects the model and returns to Chat. Loading, empty, error, and fallback-warning states MUST be explicit.
 - **FR-017**: Disconnecting a provider MUST confirm the destructive action, remove the stored credential, clear its cached models, reset its status, and leave Chat in a safe state that never targets the disconnected provider.
-- **FR-018**: Authentication flows MUST support whichever of API key, OAuth 2.0 PKCE, and Device Code the provider declares. PKCE MUST open a verified HTTPS authorization URL through the safe external-URL capability and show progress; Device Code MUST show the user code and verification URL in monospace, poll at the issued interval, and offer cancellation. Success MUST update the roster and fetch models; cancellation MUST restore the prior state; no raw token or secret may be shown.
+- **FR-018**: Authentication flows MUST support whichever of API key, OAuth 2.0 PKCE, and Device Code the provider declares. PKCE MUST open a verified HTTPS authorization URL through the safe external-URL capability and show progress; Device Code MUST show the user code and verification URL in monospace, poll at the issued interval, and offer explicit cancellation (calling the sidecar OAuth cancel endpoint for active OAuth/Device flows). Success MUST update the provider selector and fetch models; cancellation MUST restore the prior state; active flows MUST survive navigation at App level without exposing raw tokens or secrets.
 - **FR-019**: The `Plugins` tab MUST show a clean tabular list of registered plugins with name, monospace identifier, compatibility kind, supported authentication modes, discovery capability, and initialized state. It MUST provide an inline registration form for declarative compatible endpoints and a remove action; it MUST reject invalid or duplicate input and MUST NOT accept executable code.
 - **FR-020**: The `Sidecar` tab MUST show a clean runtime diagnostics table with lifecycle status, loopback endpoint when available, local transport mode, restart count, and formatted error details, plus a `Restart Sidecar` action. Restart MUST be serialized and disabled while unavailable. Outside the Tauri runtime it MUST show a browser-preview notice and disable native actions.
 

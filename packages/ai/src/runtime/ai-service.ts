@@ -252,14 +252,24 @@ const makeExecutorFetch = (
     let effReq = HttpClientRequest.make(reqObj.method as HttpClientRequest.HttpClientRequest["method"])(reqObj.url)
 
     const headers: Record<string, string> = {}
+    let preservedContentType: string | undefined
     reqObj.headers.forEach((v, k) => {
+      if (k.toLowerCase() === "content-type") {
+        preservedContentType = "application/json"
+        return
+      }
       headers[k] = v
     })
+    if (reqObj.body !== null) {
+      headers["Content-Type"] = preservedContentType ?? "application/json"
+    } else if (preservedContentType !== undefined) {
+      headers["Content-Type"] = preservedContentType
+    }
     effReq = HttpClientRequest.setHeaders(effReq, headers)
 
     if (reqObj.body !== null) {
       const bytes = new Uint8Array(await reqObj.arrayBuffer())
-      effReq = HttpClientRequest.bodyUint8Array(effReq, bytes)
+      effReq = HttpClientRequest.bodyUint8Array(effReq, bytes, headers["Content-Type"])
     }
 
     const combinedSignal = reqObj.signal

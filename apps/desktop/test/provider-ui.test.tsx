@@ -4,11 +4,14 @@ ensureDomGlobals()
 
 await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
-const { fireEvent, render, waitFor, within } = await import("@testing-library/react")
+const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
+const { StrictMode } = await import("react")
 const { App } = await import("../src/App.tsx")
+const { useModelCatalogs } = await import("../src/model-catalogs.ts")
 const { Theme } = await import("@astryxdesign/core/theme")
 const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
-const { PROVIDER_ALIASES_STORAGE_KEY } = await import("../src/provider-aliases.ts")
+const { PROVIDER_ALIASES_STORAGE_KEY, useProviderAliases } = await import("../src/provider-aliases.ts")
+import type { SidecarClient } from "../src/transport/sidecar-client.ts"
 import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
 import type {
   DiscoveredModelCatalog,
@@ -347,6 +350,7 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     const openedUrls: Array<string> = []
     let oauthMode: "bad-url" | "pending-only" | "succeed" = "bad-url"
     let deviceCancelled = false
+    let oauthCancelCalls = 0
     let disconnectCalled = false
 
     const ipc: SidecarIpcBridge = {
@@ -400,6 +404,10 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
       if (url.pathname === "/v1/providers/anthropic/disconnect") {
         disconnectCalled = true
         return Response.json({ provider: providers[1] })
+      }
+      if (url.pathname === "/v1/providers/anthropic/oauth/cancel") {
+        oauthCancelCalls += 1
+        return Response.json({ cancelled: true, provider: providers[1] })
       }
       if (url.pathname === "/v1/providers/anthropic/oauth/start") {
         return Response.json({
@@ -502,12 +510,13 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     await waitFor(() => expect(sw.getByText(/must use https:\/\//i)).toBeTruthy())
     expect(openedUrls).toHaveLength(0)
 
-    // Pending HTTPS OAuth -> cancel preserves already-connected Anthropic without disconnecting
+    // Pending HTTPS OAuth -> cancel calls /oauth/cancel and preserves already-connected Anthropic without disconnecting
     oauthMode = "pending-only"
     fireEvent.click(saveBtn)
     await waitFor(() => expect(openedUrls).toEqual(["https://auth.anthropic.example/authorize?state=1"]))
     fireEvent.click(await sw.findByRole("button", { name: /cancel oauth/i }))
     await waitFor(() => expect(Boolean(sw.queryByText(/waiting for oauth callback/i))).toBe(false))
+    expect(oauthCancelCalls).toBe(2)
     expect(disconnectCalled).toBe(false)
 
     // Successful PKCE flow completes
@@ -860,5 +869,569 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     expect(previewIpcCalls).toBe(0)
     expect(previewFetchCalls).toBe(0)
     preview.unmount()
+  })
+
+  test("tracks per-provider OAuth and Device Code auth sessions at App level across Back to Chat and provider switching", async () => {
+    const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50550", token: "tok-app-auth" }
+    const status: SidecarStatus = { state: "running", port: 50550, restartCount: 0, lastError: null }
+    const ipc: SidecarIpcBridge = {
+      getSidecarConnection: async () => conn,
+      getSidecarStatus: async () => status,
+      restartSidecar: async () => conn,
+      openExternalUrl: async () => {},
+    }
+
+    let providers: Array<ProviderSummary> = [
+      {
+        providerId: "openai",
+        name: "OpenAI",
+        source: "builtin",
+        authMode: "none",
+        supportedAuthModes: ["apiKey", "oauthPkce", "deviceCode"],
+        status: "disconnected",
+      },
+      {
+        providerId: "anthropic",
+        name: "Anthropic",
+        source: "builtin",
+        authMode: "none",
+        supportedAuthModes: ["apiKey", "oauthPkce"],
+        status: "disconnected",
+      },
+    ]
+
+    let anthropicOAuthAuthorized = false
+    let anthropicCancelCalls = 0
+    let openaiDeviceCancelCalls = 0
+    let anthropicModelFetches = 0
+
+    const fetchMock = createFetchStub(async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1/providers") return Response.json({ providers })
+      if (url.pathname === "/v1/providers/anthropic/oauth/start") {
+        providers = providers.map((p) => (p.providerId === "anthropic" ? { ...p, status: "connecting" } : p))
+        return Response.json({
+          flowId: "flow-ant-app",
+          providerId: "anthropic",
+          authorizeUrl: "https://auth.anthropic.example/authorize?state=app",
+          redirectUri: "http://127.0.0.1:59001/callback",
+          status: "pending",
+        })
+      }
+      if (url.pathname === "/v1/providers/anthropic/oauth/status") {
+        if (anthropicOAuthAuthorized) {
+          providers = providers.map((p) =>
+            p.providerId === "anthropic"
+              ? { ...p, status: "connected", authMode: "oauthPkce", defaultModel: "claude-sonnet-4" }
+              : p,
+          )
+        }
+        return Response.json({
+          flowId: "flow-ant-app",
+          providerId: "anthropic",
+          authorizeUrl: "https://auth.anthropic.example/authorize?state=app",
+          redirectUri: "http://127.0.0.1:59001/callback",
+          status: anthropicOAuthAuthorized ? "authorized" : "pending",
+          ...(anthropicOAuthAuthorized ? { provider: providers[1] } : {}),
+        })
+      }
+      if (url.pathname === "/v1/providers/anthropic/oauth/cancel") {
+        anthropicCancelCalls += 1
+        providers = providers.map((p) => (p.providerId === "anthropic" ? { ...p, status: "disconnected" } : p))
+        return Response.json({ cancelled: true, provider: providers[1] })
+      }
+      if (
+        url.pathname === "/v1/providers/anthropic/models" ||
+        url.pathname === "/v1/providers/anthropic/models/refresh"
+      ) {
+        anthropicModelFetches += 1
+        return Response.json({
+          providerId: "anthropic",
+          models: [{ id: "claude-sonnet-4", provider: "anthropic", kind: "language" }],
+          fetchedAt: Date.now(),
+          source: "remote",
+        })
+      }
+      if (url.pathname === "/v1/providers/openai/device/start") {
+        providers = providers.map((p) => (p.providerId === "openai" ? { ...p, status: "connecting" } : p))
+        return Response.json({
+          flowId: "flow-oai-dev",
+          providerId: "openai",
+          userCode: "APP-TRACK",
+          verificationUri: "https://auth.openai.example/device",
+          intervalSec: 1,
+          expiresAt: Date.now() + 60_000,
+          status: "pending",
+        })
+      }
+      if (url.pathname === "/v1/providers/openai/device/status") {
+        return Response.json({
+          flowId: "flow-oai-dev",
+          providerId: "openai",
+          userCode: "APP-TRACK",
+          verificationUri: "https://auth.openai.example/device",
+          intervalSec: 1,
+          expiresAt: Date.now() + 60_000,
+          status: "pending",
+        })
+      }
+      if (url.pathname === "/v1/providers/openai/device/cancel") {
+        openaiDeviceCancelCalls += 1
+        providers = providers.map((p) => (p.providerId === "openai" ? { ...p, status: "disconnected" } : p))
+        return Response.json({ cancelled: true })
+      }
+      return new Response("not found", { status: 404 })
+    })
+
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
+      </Theme>,
+    )
+
+    const selectProviderOption = async (sw: ReturnType<typeof within>, providerId: string): Promise<void> => {
+      fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
+      const listbox = await view.findByRole("listbox")
+      const marker = listbox.querySelector(`[data-provider-id="${providerId}"]`) as HTMLElement | null
+      const option = marker?.closest('[role="option"]') as HTMLElement | null
+      expect(option).toBeTruthy()
+      fireEvent.click(option!)
+    }
+
+    let sw = within(await view.findByRole("region", { name: "Settings" }))
+    await waitFor(() =>
+      expect(
+        sw.getByRole("button", { name: /save & fetch models for/i }).getAttribute("aria-disabled"),
+      ).not.toBe("true"),
+    )
+
+    // Start Device Code on OpenAI
+    await selectProviderOption(sw, "openai")
+    fireEvent.click(sw.getByRole("radio", { name: "Device Code" }))
+    fireEvent.click(sw.getByRole("button", { name: /save & fetch models for/i }))
+    await waitFor(() => expect(sw.getByText("APP-TRACK")).toBeTruthy())
+
+    // Switch to Anthropic -> start OAuth PKCE concurrently
+    await selectProviderOption(sw, "anthropic")
+    fireEvent.click(sw.getByRole("radio", { name: "OAuth 2.0 PKCE" }))
+    fireEvent.click(sw.getByRole("button", { name: /save & fetch models for/i }))
+    await waitFor(() => expect(sw.getByText(/waiting for oauth callback/i)).toBeTruthy())
+
+    // Switching back to OpenAI preserves its pending Device Code flow
+    await selectProviderOption(sw, "openai")
+    expect(sw.getByText("APP-TRACK")).toBeTruthy()
+
+    // Close Settings ("Back to Chat") while both auth flows are active
+    fireEvent.click(sw.getByRole("button", { name: /back to chat/i }))
+    await view.findByLabelText("Conversation")
+
+    // Backend completes Anthropic OAuth while Settings is closed -> App-level polling imports models into Chat!
+    anthropicOAuthAuthorized = true
+    await waitFor(() => expect(anthropicModelFetches).toBeGreaterThanOrEqual(1), { timeout: 2000 })
+    await within(view.container.querySelector("header")!).findByText("Anthropic / claude-sonnet-4")
+
+    // Reopen Settings -> Anthropic reflects Connected, OpenAI still resumes pending Device Code flow
+    fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
+    sw = within(await view.findByRole("region", { name: "Settings" }))
+    await selectProviderOption(sw, "anthropic")
+    expect(sw.queryByText(/waiting for oauth callback/i)).toBeNull()
+    expect(sw.getAllByText(/Connected/).length).toBeGreaterThanOrEqual(1)
+
+    await selectProviderOption(sw, "openai")
+    expect(sw.getByText("APP-TRACK")).toBeTruthy()
+    fireEvent.click(sw.getByRole("button", { name: /cancel device auth/i }))
+    await waitFor(() => expect(openaiDeviceCancelCalls).toBe(1))
+    expect(anthropicCancelCalls).toBe(0)
+    view.unmount()
+  })
+
+  test("surfaces explicit ProviderLoadStatus error with Retry UX in both Chat empty state and Settings Models", async () => {
+    const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50560", token: "tok-load-err" }
+    const status: SidecarStatus = { state: "running", port: 50560, restartCount: 0, lastError: null }
+    const ipc: SidecarIpcBridge = {
+      getSidecarConnection: async () => conn,
+      getSidecarStatus: async () => status,
+      restartSidecar: async () => conn,
+      openExternalUrl: async () => {},
+    }
+
+    let shouldFail = true
+    let listCalls = 0
+    const providers: ReadonlyArray<ProviderSummary> = [
+      {
+        providerId: "openai",
+        name: "OpenAI",
+        source: "builtin",
+        authMode: "apiKey",
+        supportedAuthModes: ["apiKey"],
+        status: "connected",
+        defaultModel: "gpt-4o",
+      },
+    ]
+
+    const fetchMock = createFetchStub(async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1/providers") {
+        listCalls += 1
+        if (shouldFail) {
+          return new Response(
+            JSON.stringify({ error: { code: "LOAD_FAILED", message: "Sidecar vault unavailable" } }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          )
+        }
+        return Response.json({ providers })
+      }
+      if (url.pathname === "/v1/providers/openai/models") {
+        return Response.json({
+          providerId: "openai",
+          models: [{ id: "gpt-4o", provider: "openai", kind: "language" }],
+          fetchedAt: Date.now(),
+          source: "remote",
+        })
+      }
+      return new Response("not found", { status: 404 })
+    })
+
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <App ipc={ipc} fetchImpl={fetchMock} />
+      </Theme>,
+    )
+
+    // Chat empty state shows explicit error + Retry instead of zero-connected-providers copy
+    expect(await view.findByText(/could not load providers/i)).toBeTruthy()
+    expect(view.getByText(/sidecar vault unavailable/i)).toBeTruthy()
+    expect(view.queryByText(/connect a provider and select a model in settings/i)).toBeNull()
+    expect(view.getByRole("button", { name: "Retry" })).toBeTruthy()
+
+    // Settings -> Models also shows distinct load error + working Retry
+    fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
+    const sw = within(await view.findByRole("region", { name: "Settings" }))
+    expect(sw.getByText(/could not load providers/i)).toBeTruthy()
+    expect(sw.getByText(/sidecar vault unavailable/i)).toBeTruthy()
+
+    shouldFail = false
+    const callsBeforeRetry = listCalls
+    fireEvent.click(sw.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(listCalls).toBeGreaterThan(callsBeforeRetry))
+    await waitFor(() => expect(sw.queryByText(/could not load providers/i)).toBeNull())
+    expect(await sw.findByText("gpt-4o")).toBeTruthy()
+
+    // Return to Chat -> target is ready and error is gone
+    fireEvent.click(sw.getByRole("button", { name: /back to chat/i }))
+    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    view.unmount()
+  })
+
+  test("shares single-flight catalog promises, supersedes on forced refresh, and ignores stale resolutions/rejections after disconnect, removal, or restart", async () => {
+    interface Deferred<T> {
+      readonly promise: Promise<T>
+      readonly resolve: (value: T) => void
+      readonly reject: (reason?: unknown) => void
+    }
+    const defer = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const calls: Array<{ providerId: string; refresh: boolean; deferred: Deferred<DiscoveredModelCatalog> }> = []
+    const mockClient = {
+      listProviderModels: async (providerId: string, refresh = false) => {
+        const deferred = defer<DiscoveredModelCatalog>()
+        calls.push({ providerId, refresh, deferred })
+        return deferred.promise
+      },
+    } as SidecarClient
+
+    const { result, unmount } = renderHook(() => useModelCatalogs(mockClient))
+
+    // 1. Concurrent non-forced callers share the same in-flight promise (1 request)
+    let p1!: Promise<DiscoveredModelCatalog | undefined>
+    let p2!: Promise<DiscoveredModelCatalog | undefined>
+    act(() => {
+      p1 = result.current.loadCatalog("openai", false)
+      p2 = result.current.loadCatalog("openai", false)
+    })
+    expect(calls).toHaveLength(1)
+    expect(p1).toBe(p2)
+
+    const cat1: DiscoveredModelCatalog = {
+      providerId: "openai",
+      models: [{ id: "gpt-4o", provider: "openai", kind: "language" }],
+      fetchedAt: 100,
+      source: "cache",
+    }
+    await act(async () => {
+      calls[0]!.deferred.resolve(cat1)
+      expect(await p1).toEqual(cat1)
+      expect(await p2).toEqual(cat1)
+    })
+    expect(result.current.catalogs.openai?.catalog).toEqual(cat1)
+
+    // 2. Forced refresh supersedes older pending request; stale resolution returns undefined without mutating state
+    let staleP!: Promise<DiscoveredModelCatalog | undefined>
+    let forcedP!: Promise<DiscoveredModelCatalog | undefined>
+    act(() => {
+      staleP = result.current.loadCatalog("openai", false)
+      forcedP = result.current.loadCatalog("openai", true)
+    })
+    expect(calls).toHaveLength(3)
+    expect(calls[1]!.refresh).toBe(false)
+    expect(calls[2]!.refresh).toBe(true)
+
+    const forcedCat: DiscoveredModelCatalog = {
+      providerId: "openai",
+      models: [{ id: "gpt-4.1", provider: "openai", kind: "language" }],
+      fetchedAt: 200,
+      source: "remote",
+    }
+    await act(async () => {
+      calls[2]!.deferred.resolve(forcedCat)
+      expect(await forcedP).toEqual(forcedCat)
+    })
+    await act(async () => {
+      calls[1]!.deferred.resolve({
+        providerId: "openai",
+        models: [{ id: "stale-old", provider: "openai", kind: "language" }],
+        fetchedAt: 50,
+        source: "cache",
+      })
+      expect(await staleP).toBeUndefined()
+    })
+    expect(result.current.catalogs.openai?.catalog).toEqual(forcedCat)
+
+    // 3. Stale rejection after disconnect/plugin removal (clearCatalog) returns undefined and does not set error
+    let disconnectP!: Promise<DiscoveredModelCatalog | undefined>
+    act(() => {
+      disconnectP = result.current.loadCatalog("openai", true)
+      result.current.clearCatalog("openai")
+    })
+    await act(async () => {
+      calls[3]!.deferred.reject(new Error("Stale disconnect error"))
+      expect(await disconnectP).toBeUndefined()
+    })
+    expect(result.current.catalogs.openai).toBeUndefined()
+
+    // 4. Stale resolution after sidecar restart (clearAllCatalogs) returns undefined and does not resurrect catalog
+    let restartP!: Promise<DiscoveredModelCatalog | undefined>
+    act(() => {
+      restartP = result.current.loadCatalog("anthropic", false)
+      result.current.clearAllCatalogs()
+    })
+    await act(async () => {
+      calls[4]!.deferred.resolve({
+        providerId: "anthropic",
+        models: [{ id: "claude-old", provider: "anthropic", kind: "language" }],
+        fetchedAt: 300,
+        source: "remote",
+      })
+      expect(await restartP).toBeUndefined()
+    })
+    expect(result.current.catalogs.anthropic).toBeUndefined()
+    unmount()
+  })
+
+  test("keeps provider alias updates pure outside state updaters and surfaces a non-blocking warning on storage failure", async () => {
+    let setItemCalls = 0
+    const origStorageDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+    const origStorage = globalThis.localStorage
+    const backing = new Map<string, string>()
+    const failingStorage: Storage = {
+      get length() {
+        return backing.size
+      },
+      clear() {
+        backing.clear()
+      },
+      getItem(key: string) {
+        return backing.get(key) ?? null
+      },
+      key(index: number) {
+        return Array.from(backing.keys())[index] ?? null
+      },
+      removeItem(key: string) {
+        backing.delete(key)
+      },
+      setItem(key: string, value: string) {
+        setItemCalls += 1
+        if (key === PROVIDER_ALIASES_STORAGE_KEY) {
+          throw new Error("QuotaExceededError")
+        }
+        backing.set(key, value)
+      },
+    }
+    Object.defineProperty(globalThis, "localStorage", {
+      value: failingStorage,
+      configurable: true,
+      writable: true,
+    })
+
+    try {
+      const strictHook = renderHook(() => useProviderAliases(), {
+        wrapper: ({ children }) => <StrictMode>{children}</StrictMode>,
+      })
+      act(() => {
+        const res = strictHook.result.current.commitAlias("openai", "Primary Gateway")
+        expect(res).toEqual({ ok: true, alias: "Primary Gateway" })
+      })
+      expect(setItemCalls).toBe(1)
+      expect(strictHook.result.current.aliases.openai).toBe("Primary Gateway")
+      expect(strictHook.result.current.persistenceWarning).toBeTruthy()
+      strictHook.unmount()
+
+      // UI renders non-blocking warning while still allowing Save & Fetch Models to succeed
+      const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50570", token: "tok-alias-warn" }
+      const status: SidecarStatus = { state: "running", port: 50570, restartCount: 0, lastError: null }
+      const ipc: SidecarIpcBridge = {
+        getSidecarConnection: async () => conn,
+        getSidecarStatus: async () => status,
+        restartSidecar: async () => conn,
+        openExternalUrl: async () => {},
+      }
+      let providers: ReadonlyArray<ProviderSummary> = [
+        {
+          providerId: "openai",
+          name: "OpenAI",
+          source: "builtin",
+          authMode: "none",
+          supportedAuthModes: ["apiKey"],
+          status: "disconnected",
+        },
+      ]
+      const fetchMock = createFetchStub(async (input) => {
+        const url = new URL(String(input))
+        if (url.pathname === "/v1/providers") return Response.json({ providers })
+        if (url.pathname === "/v1/providers/openai/connect") {
+          providers = [{ ...providers[0]!, authMode: "apiKey", status: "connected", defaultModel: "gpt-4o" }]
+          return Response.json({ provider: providers[0] })
+        }
+        if (url.pathname === "/v1/providers/openai/models/refresh") {
+          return Response.json({
+            providerId: "openai",
+            models: [{ id: "gpt-4o", provider: "openai", kind: "language" }],
+            fetchedAt: Date.now(),
+            source: "remote",
+          })
+        }
+        return new Response("not found", { status: 404 })
+      })
+
+      const view = render(
+        <Theme theme={themes[defaultThemeSlug]} mode="light">
+          <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
+        </Theme>,
+      )
+      const sw = within(await view.findByRole("region", { name: "Settings" }))
+      await waitFor(() =>
+        expect(
+          sw.getByRole("button", { name: /save & fetch models for/i }).getAttribute("aria-disabled"),
+        ).not.toBe("true"),
+      )
+
+      const nameInput = sw.getByLabelText("Provider Name") as HTMLInputElement
+      fireEvent.change(nameInput, { target: { value: "Alias Fail Test" } })
+      fireEvent.blur(nameInput)
+      expect(await sw.findByText(/could not save provider display name/i)).toBeTruthy()
+
+      fireEvent.change(sw.getByLabelText(/api key for openai/i, { selector: "input" }), {
+        target: { value: "sk-still-works" },
+      })
+      fireEvent.click(sw.getByRole("button", { name: /save & fetch models for/i }))
+      expect(await sw.findByText("gpt-4o")).toBeTruthy()
+      view.unmount()
+    } finally {
+      if (origStorageDesc) {
+        Object.defineProperty(globalThis, "localStorage", origStorageDesc)
+      } else {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: origStorage,
+          configurable: true,
+          writable: true,
+        })
+      }
+    }
+  })
+
+  test("preserves App-owned manual provider selection in Settings across Back to Chat and reopen", async () => {
+    const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50580", token: "tok-manual-sel" }
+    const status: SidecarStatus = { state: "running", port: 50580, restartCount: 0, lastError: null }
+    const ipc: SidecarIpcBridge = {
+      getSidecarConnection: async () => conn,
+      getSidecarStatus: async () => status,
+      restartSidecar: async () => conn,
+      openExternalUrl: async () => {},
+    }
+
+    const providers: ReadonlyArray<ProviderSummary> = [
+      {
+        providerId: "openai",
+        name: "OpenAI",
+        source: "builtin",
+        authMode: "apiKey",
+        supportedAuthModes: ["apiKey"],
+        status: "connected",
+        defaultModel: "gpt-4o",
+      },
+      {
+        providerId: "anthropic",
+        name: "Anthropic",
+        source: "builtin",
+        authMode: "none",
+        supportedAuthModes: ["apiKey"],
+        status: "disconnected",
+      },
+      {
+        providerId: "google",
+        name: "Google Gemini",
+        source: "builtin",
+        authMode: "none",
+        supportedAuthModes: ["apiKey"],
+        status: "disconnected",
+      },
+    ]
+
+    const fetchMock = createFetchStub(async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1/providers") return Response.json({ providers })
+      if (url.pathname === "/v1/providers/openai/models") {
+        return Response.json({
+          providerId: "openai",
+          models: [{ id: "gpt-4o", provider: "openai", kind: "language" }],
+          fetchedAt: Date.now(),
+          source: "remote",
+        })
+      }
+      return new Response("not found", { status: 404 })
+    })
+
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
+      </Theme>,
+    )
+
+    let sw = within(await view.findByRole("region", { name: "Settings" }))
+    await waitFor(() => expect(view.container.querySelector("h2")?.textContent).toBe("OpenAI"))
+
+    // Manually select Google Gemini in Settings
+    fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
+    const listbox = await view.findByRole("listbox")
+    const googleOption = listbox.querySelector('[data-provider-id="google"]')?.closest('[role="option"]')
+    expect(googleOption).toBeTruthy()
+    fireEvent.click(googleOption!)
+    await waitFor(() => expect(view.container.querySelector("h2")?.textContent).toBe("Google Gemini"))
+
+    // Close Settings ("Back to Chat") and reopen Settings -> manual selection ("Google Gemini") must remain!
+    fireEvent.click(sw.getByRole("button", { name: /back to chat/i }))
+    await view.findByLabelText("Conversation")
+    fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
+    sw = within(await view.findByRole("region", { name: "Settings" }))
+    expect(view.container.querySelector("h2")?.textContent).toBe("Google Gemini")
+    view.unmount()
   })
 })

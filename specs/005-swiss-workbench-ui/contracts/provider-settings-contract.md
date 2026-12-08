@@ -44,11 +44,11 @@ Ordering: OpenAI, Anthropic, Google Gemini, OpenAI Compatible, Anthropic Compati
 
 | ID | Rule |
 |---|---|
-| PS-01 | On first entry to `Models`, select the first connected provider in roster order; if none, select the first roster entry. Never leave the detail pane empty when providers exist. |
-| PS-02 | Selecting another provider resets key input, method override, reveal state, inline errors, and any active flow for the previous provider (cancelling local polling first). |
-| PS-03 | Roster rows show status dot + status text + display name + fetched model count. The active row is marked visually and with `aria-current`. |
-| PS-04 | A provider in `expired` state remains visible and prompts re-authentication; it is never an effective Chat target. |
-| PS-05 | The roster lists no controls that are out of scope (MCP, routing, permissions, history). |
+| PS-01 | On initial load of `Models`, select the first connected provider in roster order; if none, select the first roster entry. Manual selections via the Provider `Selector` dropdown are owned by `App` and survive Settings close/reopen without being overridden by auto-selection. |
+| PS-02 | Selecting another provider resets key input, method override, reveal state, and inline draft errors, while App-owned active OAuth/Device Code polling sessions for any provider continue undisturbed. |
+| PS-03 | Provider dropdown options show status dot + status text + display name + canonical ID + fetched model count. |
+| PS-04 | A provider in `expired` state remains selectable and prompts re-authentication; it is never an effective Chat target. |
+| PS-05 | The provider selector lists no controls that are out of scope (MCP, routing, permissions, history). |
 
 ---
 
@@ -78,7 +78,7 @@ export function validateAlias(rawValue: string): { ok: true; value: string } | {
 | PA-03 | Aliases are keyed by canonical `providerId` and applied only to display surfaces: roster, detail heading, Chat specification chip, and picker group label. Canonical IDs remain visible in monospace identity rows. |
 | PA-04 | Alias values are never sent to the sidecar in `connectApiKey`, `startOAuthPkce`, `startDeviceAuth`, `registerPlugin`, or any other payload. |
 | PA-05 | Commit on `Save & Fetch Models` and on field blur. No per-keystroke writes. |
-| PA-06 | Corrupt JSON, wrong version, unavailable storage, or quota failure falls back to canonical names and never blocks provider setup. Reads/writes are wrapped in `try`/`catch`. |
+| PA-06 | Corrupt JSON, wrong version, unavailable storage, or quota failure falls back to canonical names and never blocks provider setup. Storage writes run outside React state updaters and surface a non-blocking warning banner when `saveProviderAliases()` returns `false`. |
 | PA-07 | Orphaned aliases (provider absent) are retained and ignored until the provider returns. |
 | PA-08 | The alias never changes `providerId`, credentials, connection status, base URL, model catalog, or any sidecar data. |
 
@@ -146,7 +146,7 @@ onSaveAndFetch():
 | PS-15 | Zero models is an explicit empty state; no model is auto-selected. |
 | PS-16 | A discovery failure keeps any static fallback catalog visible with a non-blocking warning; the save itself may still have succeeded. |
 | PS-17 | Errors are inline, actionable, and preserve already-entered non-secret fields. |
-| PS-18 | The action never calls an endpoint outside `connectApiKey`, `startOAuthPkce`, `startDeviceAuth`, `listProviderModels`, or `get*Status`/`cancelDeviceAuth`. |
+| PS-18 | The action never calls an endpoint outside `connectApiKey`, `startOAuthPkce`, `startDeviceAuth`, `listProviderModels`, or `get*Status`/`cancelOAuth`/`cancelDeviceAuth`. |
 
 ---
 
@@ -163,7 +163,7 @@ onSaveAndFetch():
 | Poll | `getOAuthStatus(providerId, flowId)` every ~400 ms while pending; one timer at a time. |
 | Success | Status `authorized` → reload providers, refresh catalog once, clear flow, vault indicator. |
 | Failure/expiry | Inline message; provider not shown connected; flow cleared. |
-| Cancel | Stop polling and clear local flow. If the provider had no prior credential (`priorAuthMode === "none"`), call `disconnectProvider(providerId)` to clear the transient connecting state; otherwise leave the prior connection untouched. |
+| Cancel | Call `POST /v1/providers/:providerId/oauth/cancel` (with `flowId`), stop polling, clear local flow, and reload providers so the sidecar closes the callback listener, rejects late callbacks, preserves stored credentials, and restores prior connection status. |
 
 ### Device Code
 
@@ -182,10 +182,10 @@ onSaveAndFetch():
 | PSA-01 | The switcher shows only modes in `supportedAuthModes`; `none` is never offered. |
 | PSA-02 | Both flows show explicit `Cancel`; cancellation never displays an error or a token. |
 | PSA-03 | Completion updates the roster and shared catalogs exactly once; no duplicate completion calls after cancel or unmount. |
-| PSA-04 | All timers and in-flight status checks are cancelled when the flow completes, is cancelled, the selected provider changes, Settings closes, or the component unmounts. |
+| PSA-04 | Active OAuth/Device Code polling is owned by `App` (`useProviderAuthSession()`) keyed per `providerId` so closing Settings or switching providers preserves polling; timers are cleaned up only on completion, explicit cancellation, disconnect/plugin unload, sidecar restart, or App unmount. |
 | PSA-05 | Browser launch is `https:` only and goes through `SidecarIpcBridge.openExternalUrl`; no `window.open` fallback in Tauri, no `http:` launch. |
 | PSA-06 | No access token, refresh token, client secret, device code secret, or authorization code is stored in React state or rendered. The user code is not a secret and may be displayed. |
-| PSA-07 | If the flow finishes after the user navigated to another provider or closed Settings, the roster/catalog update still occurs once; the UI does not resurrect a stale flow panel. |
+| PSA-07 | If the flow finishes after the user navigated to another provider or closed Settings, the roster/catalog update still occurs once; reopening Settings reflects the completed connection immediately. |
 
 ---
 

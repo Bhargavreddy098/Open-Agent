@@ -15,6 +15,7 @@ import {
 import { isMacPlatform } from "../design-tokens.ts"
 import type { Catalogs, LoadCatalog } from "../model-catalogs.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
+import type { ProviderLoadStatus } from "../types/sidecar.ts"
 import { ChatView } from "./ChatView.tsx"
 import { ComposerModelPicker } from "./ComposerModelPicker.tsx"
 import { StopIcon } from "./Icons.tsx"
@@ -25,6 +26,9 @@ export interface ChatPanelProps {
   readonly roster: ReadonlyArray<ProviderRosterEntry>
   readonly catalogs: Catalogs
   readonly loadCatalog: LoadCatalog
+  readonly providerLoadStatus?: ProviderLoadStatus | undefined
+  readonly providerLoadError?: string | undefined
+  readonly onRetryProviders?: (() => void) | undefined
   readonly onSelectModel: (providerId: string, modelId: string) => void
   readonly isRailOpen: boolean
   readonly onToggleRail: () => void
@@ -40,6 +44,9 @@ export function ChatPanel({
   roster,
   catalogs,
   loadCatalog,
+  providerLoadStatus = "idle",
+  providerLoadError,
+  onRetryProviders,
   onSelectModel,
   isRailOpen,
   onToggleRail,
@@ -74,7 +81,12 @@ export function ChatPanel({
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       const latest = latestRef.current
       const modifier = isMacPlatform() ? event.metaKey : event.ctrlKey
-      if (modifier && event.key === "/" && latest.isRuntimeReady) {
+      if (
+        modifier &&
+        event.key === "/" &&
+        latest.isRuntimeReady &&
+        latest.session.status === "idle"
+      ) {
         event.preventDefault()
         if (latest.target) setIsModelPickerOpen((open) => !open)
         else latest.onOpenModelSettings()
@@ -92,8 +104,15 @@ export function ChatPanel({
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [])
 
+  useEffect(() => {
+    if (isStreaming) {
+      setIsModelPickerOpen(false)
+    }
+  }, [isStreaming])
+
   const submitPrompt = (value: string): void => {
     if (!canSend || !target || isStreaming) return
+    setIsModelPickerOpen(false)
     void session.send(
       { providerId: target.provider.providerId, model: target.model },
       value,
@@ -135,6 +154,10 @@ export function ChatPanel({
       <ChatView
         messages={session.messages}
         target={target}
+        roster={roster}
+        providerLoadStatus={providerLoadStatus}
+        providerLoadError={providerLoadError}
+        onRetryProviders={onRetryProviders}
         isPreview={isPreview}
         ipc={ipc}
         onOpenModelSettings={onOpenModelSettings}
@@ -160,9 +183,11 @@ export function ChatPanel({
                 catalogs={catalogs}
                 loadCatalog={loadCatalog}
                 target={target}
-                isOpen={isModelPickerOpen}
-                onOpenChange={setIsModelPickerOpen}
-                isDisabled={!isRuntimeReady}
+                isOpen={isModelPickerOpen && !isStreaming}
+                onOpenChange={(open) => {
+                  if (!isStreaming) setIsModelPickerOpen(open)
+                }}
+                isDisabled={!isRuntimeReady || isStreaming}
                 onSelect={(nextProvider, nextModel) => {
                   onSelectModel(nextProvider, nextModel)
                   setIsModelPickerOpen(false)

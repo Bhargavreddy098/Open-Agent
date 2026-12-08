@@ -692,4 +692,257 @@ describe("Feature 04 Provider Lifecycle, Storage & Chat Secret Wiring", () => {
       await mockUpstream.stop(true)
     }
   })
+
+  test("POST /v1/providers/:providerId/oauth/cancel enforces auth/Origin, closes listeners, blocks late callbacks, preserves secrets, and restores priorStatus", async () => {
+    const dataDir = makeTempDataDir()
+    const vault = new InMemorySecretVault()
+    let releaseTokenExchange: (() => void) | undefined
+    let markTokenStarted!: () => void
+    const tokenExchangeStarted = new Promise<void>((resolve) => {
+      markTokenStarted = resolve
+    })
+
+    const mockTokenServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req): Promise<Response> {
+        if (new URL(req.url).pathname === "/oauth/token") {
+          markTokenStarted()
+          await new Promise<void>((resolveWait) => {
+            releaseTokenExchange = resolveWait
+          })
+          return new Response(
+            JSON.stringify({
+              access_token: "at-late-should-never-persist",
+              refresh_token: "rt-late",
+              expires_in: 3600,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )
+        }
+        return new Response("not found", { status: 404 })
+      },
+    })
+
+    try {
+      const server = await startSidecarServer({
+        token: TEST_TOKEN,
+        dataDir,
+        vault,
+      })
+      handles.push(server)
+      const baseUrl = `http://127.0.0.1:${server.port}`
+      const tokenUrl = `http://127.0.0.1:${mockTokenServer.port}/oauth/token`
+
+      // 1. Auth (401) and Origin (403) enforcement
+      const unauth = await fetch(`${baseUrl}/v1/providers/openai/oauth/cancel`, { method: "POST" })
+      expect(unauth.status).toBe(401)
+      const badOrigin = await fetch(`${baseUrl}/v1/providers/openai/oauth/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, Origin: "https://evil.example" },
+      })
+      expect(badOrigin.status).toBe(403)
+
+      // 2. Disconnected -> OAuth start -> cancel (explicit flowId) -> restores disconnected, closes listener, rejects late callback (410)
+      const startDisc = await fetch(`${baseUrl}/v1/providers/openai/oauth/start`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: "cid-1",
+          authorizeUrl: "https://auth.example.com/authorize",
+          tokenUrl,
+        }),
+      })
+      expect(startDisc.status).toBe(200)
+      const discFlow = (await startDisc.json()) as {
+        flowId: string
+        authorizeUrl: string
+        redirectUri: string
+      }
+      const discState = new URL(discFlow.authorizeUrl).searchParams.get("state") ?? ""
+
+      // Trigger callback and pause inside token exchange, then cancel concurrently -> late exchange must reject (410) and never persist
+      const inFlightCallback = fetch(
+        `${discFlow.redirectUri}?state=${encodeURIComponent(discState)}&code=late-code`,
+      )
+      await tokenExchangeStarted
+
+      const cancelDisc = await fetch(`${baseUrl}/v1/providers/openai/oauth/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ flowId: discFlow.flowId }),
+      })
+      expect(cancelDisc.status).toBe(200)
+      const cancelDiscJson = (await cancelDisc.json()) as {
+        cancelled: boolean
+        provider: { status: string }
+      }
+      expect(cancelDiscJson.cancelled).toBe(true)
+      expect(cancelDiscJson.provider.status).toBe("disconnected")
+
+      releaseTokenExchange?.()
+      const cbResp = await inFlightCallback
+      expect(cbResp.status).toBe(410)
+      expect(await vault.getSecret("openai")).toBeNull()
+
+      // Listener is closed after cancel
+      await expect(
+        fetch(`${discFlow.redirectUri}?state=${encodeURIComponent(discState)}&code=after-close`),
+      ).rejects.toBeDefined()
+
+      // Idempotent repeat cancel returns cancelled: false without error
+      const idemp = await fetch(`${baseUrl}/v1/providers/openai/oauth/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ flowId: discFlow.flowId }),
+      })
+      expect(idemp.status).toBe(200)
+      expect(((await idemp.json()) as { cancelled: boolean }).cancelled).toBe(false)
+
+      // 3. Connected provider -> OAuth start -> cancel (omitted flowId) -> preserves vault secret & restores "connected"
+      await fetch(`${baseUrl}/v1/providers/openai/connect`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ authMode: "apiKey", apiKey: "sk-existing-secret", skipValidation: true }),
+      })
+      const startConn = await fetch(`${baseUrl}/v1/providers/openai/oauth/start`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: "cid-2",
+          authorizeUrl: "https://auth.example.com/authorize",
+          tokenUrl,
+        }),
+      })
+      expect(startConn.status).toBe(200)
+      const cancelConn = await fetch(`${baseUrl}/v1/providers/openai/oauth/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      })
+      expect(cancelConn.status).toBe(200)
+      const cancelConnJson = (await cancelConn.json()) as {
+        cancelled: boolean
+        provider: { status: string }
+      }
+      expect(cancelConnJson.cancelled).toBe(true)
+      expect(cancelConnJson.provider.status).toBe("connected")
+      expect((await vault.getSecret("openai"))?.apiKey).toBe("sk-existing-secret")
+
+      // 4. Error priorStatus restoration (with priorLastError preserved)
+      const failValidationServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(): Response {
+          return new Response(JSON.stringify({ error: { message: "bad key" } }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          })
+        },
+      })
+      try {
+        await fetch(`${baseUrl}/v1/providers/anthropic/connect`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            authMode: "apiKey",
+            apiKey: "sk-invalid-for-err",
+            baseURL: `http://127.0.0.1:${failValidationServer.port}/v1`,
+          }),
+        })
+      } finally {
+        await failValidationServer.stop(true)
+      }
+      const startErr = await fetch(`${baseUrl}/v1/providers/anthropic/oauth/start`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: "cid-3",
+          authorizeUrl: "https://auth.example.com/authorize",
+          tokenUrl,
+        }),
+      })
+      expect(startErr.status).toBe(200)
+      const cancelErr = await fetch(`${baseUrl}/v1/providers/anthropic/oauth/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      })
+      expect(cancelErr.status).toBe(200)
+      const cancelErrJson = (await cancelErr.json()) as {
+        cancelled: boolean
+        provider: { status: string; lastError?: string }
+      }
+      expect(cancelErrJson.cancelled).toBe(true)
+      expect(cancelErrJson.provider.status).toBe("error")
+      expect(cancelErrJson.provider.lastError).toContain("401")
+
+      // 5. Expired priorStatus restoration (set via revoked refresh -> start OAuth -> cancel restores "expired")
+      let tokenCallCount = 0
+      const okThenRevokeServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(): Response {
+          tokenCallCount += 1
+          if (tokenCallCount === 1) {
+            return new Response(
+              JSON.stringify({ access_token: "at-exp-1", refresh_token: "rt-exp-1", expires_in: 1 }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            )
+          }
+          return new Response(JSON.stringify({ error: "invalid_grant" }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          })
+        },
+      })
+      try {
+        const s1 = await fetch(`${baseUrl}/v1/providers/anthropic/oauth/start`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId: "cid-exp",
+            authorizeUrl: "https://auth.example.com/authorize",
+            tokenUrl: `http://127.0.0.1:${okThenRevokeServer.port}/token`,
+          }),
+        })
+        const s1Json = (await s1.json()) as { authorizeUrl: string; redirectUri: string }
+        const s1State = new URL(s1Json.authorizeUrl).searchParams.get("state") ?? ""
+        await fetch(`${s1Json.redirectUri}?state=${encodeURIComponent(s1State)}&code=c1`)
+
+        // Trigger proactive refresh -> 400 invalid_grant transitions anthropic to "expired"
+        const expChat = await fetch(`${baseUrl}/v1/chat/stream`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: "anthropic", model: "claude-sonnet-4", prompt: "trigger refresh" }),
+        })
+        expect(expChat.status).toBe(401)
+
+        const startExp = await fetch(`${baseUrl}/v1/providers/anthropic/oauth/start`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId: "cid-exp",
+            authorizeUrl: "https://auth.example.com/authorize",
+            tokenUrl,
+          }),
+        })
+        expect(startExp.status).toBe(200)
+        const cancelExp = await fetch(`${baseUrl}/v1/providers/anthropic/oauth/cancel`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+        })
+        expect(cancelExp.status).toBe(200)
+        const cancelExpJson = (await cancelExp.json()) as {
+          cancelled: boolean
+          provider: { status: string; lastError?: string }
+        }
+        expect(cancelExpJson.cancelled).toBe(true)
+        expect(cancelExpJson.provider.status).toBe("expired")
+        expect(cancelExpJson.provider.lastError).toBeTruthy()
+      } finally {
+        await okThenRevokeServer.stop(true)
+      }
+    } finally {
+      await mockTokenServer.stop(true)
+    }
+  })
 })

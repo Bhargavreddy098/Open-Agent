@@ -11,6 +11,7 @@ import {
   buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
+  normalizeJsonHeaders,
   parseToolArgumentsSafe,
   resolveBaseCompileContext,
   stringifyToolOutput,
@@ -273,7 +274,7 @@ export const Responses: ApiDefinition<"language", ResponsesNativeOptions> = Api.
     try {
       const response = await fetch(fullUrl, {
         method: "POST",
-        headers: compiled.headers,
+        headers: normalizeJsonHeaders(compiled.headers),
         body: JSON.stringify(compiled.body),
         signal,
       })

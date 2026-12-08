@@ -104,4 +104,36 @@ describe("Option precedence layering & request compilation", () => {
     expect((caught as AIError).reason).toBeInstanceOf(InvalidRequest)
     expect((caught as AIError).isRetryable).toBe(false)
   })
+
+  test("normalizes Content-Type to a single canonical application/json header across mixed-case overrides", () => {
+    const api = Api.make({
+      name: "test-api",
+      kind: "language",
+      baseURL: "https://api.example.local/v1",
+      http: {
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      },
+      async *stream() {
+        yield StreamEvent.finish({ reason: "stop" })
+      },
+    })
+    const model = Provider.make({ id: "p", apis: { language: api } })({
+      headers: { "CONTENT-TYPE": "application/octet-stream" },
+    }).model("m1")
+
+    const req = ai.request({
+      model,
+      prompt: "Normalize headers",
+      http: {
+        headers: { "content-Type": "application/json; charset=utf-8" },
+      },
+    })
+
+    const compiled = compileRequestInternal(req)
+    const contentTypeKeys = Object.keys(compiled.headers).filter(
+      (k) => k.toLowerCase() === "content-type",
+    )
+    expect(contentTypeKeys).toEqual(["Content-Type"])
+    expect(compiled.headers["Content-Type"]).toBe("application/json")
+  })
 })
