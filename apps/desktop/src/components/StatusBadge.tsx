@@ -1,3 +1,7 @@
+import { Badge } from "@astryxdesign/core/Badge"
+import { Banner } from "@astryxdesign/core/Banner"
+import { Button } from "@astryxdesign/core/Button"
+import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useState } from "react"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
 import type { SidecarLifecycleState, SidecarStatus } from "../types/sidecar.ts"
@@ -7,12 +11,12 @@ export interface StatusBadgeProps {
   readonly onRestarted?: () => void
 }
 
-const STATE_STYLES: Record<SidecarLifecycleState, string> = {
-  starting: "bg-[var(--color-warning)]/20 text-[var(--color-warning)] border-[var(--color-warning)]/40",
-  running: "bg-[var(--color-success)]/20 text-[var(--color-success)] border-[var(--color-success)]/40",
-  restarting: "bg-[var(--color-warning)]/20 text-[var(--color-warning)] border-[var(--color-warning)]/40",
-  stopped: "bg-[var(--color-surface-muted)] text-[var(--color-ink-muted)] border-[var(--color-border)]",
-  error: "bg-[var(--color-danger)]/20 text-[var(--color-danger)] border-[var(--color-danger)]/40",
+const STATE_VARIANTS: Record<SidecarLifecycleState, "warning" | "success" | "neutral" | "error"> = {
+  starting: "warning",
+  running: "success",
+  restarting: "warning",
+  stopped: "neutral",
+  error: "error",
 }
 
 /**
@@ -68,36 +72,44 @@ export function StatusBadge({ ipc, onRestarted }: StatusBadgeProps): React.JSX.E
 
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <span
-        data-testid="sidecar-status-badge"
-        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${STATE_STYLES[status.state]}`}
-      >
-        <span className="uppercase tracking-wide">{status.state}</span>
-        {typeof status.port === "number" ? (
-          <span className="font-[var(--font-mono)] text-[var(--color-ink-muted)]">
-            :{status.port}
-          </span>
-        ) : null}
-        {status.restartCount > 0 ? (
-          <span className="text-[var(--color-ink-muted)]">restarts: {status.restartCount}</span>
-        ) : null}
+      <span data-testid="sidecar-status-badge" className="inline-flex items-center gap-2">
+        <Badge
+          variant={STATE_VARIANTS[status.state]}
+          label={
+            <span className="inline-flex items-center gap-1.5">
+              <Text type="label" weight="semibold">
+                {status.state.toUpperCase()}
+              </Text>
+              {typeof status.port === "number" ? (
+                <Text type="code" size="xsm">
+                  :{status.port}
+                </Text>
+              ) : null}
+              {status.restartCount > 0 ? (
+                <Text type="supporting" size="xsm">
+                  restarts: {status.restartCount}
+                </Text>
+              ) : null}
+            </span>
+          }
+        />
       </span>
 
-      <button
-        type="button"
-        disabled={isRestarting}
+      <Button
+        variant="secondary"
+        size="sm"
+        label={isRestarting ? "Restarting..." : "Restart Sidecar"}
+        isDisabled={isRestarting}
+        isLoading={isRestarting}
         onClick={() => {
           void handleRestart()
         }}
-        className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-1 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
-      >
-        {isRestarting ? "Restarting..." : "Restart Sidecar"}
-      </button>
+      />
 
       {actionError !== null ? (
-        <span role="alert" className="text-xs text-[var(--color-danger)]">
-          {actionError}
-        </span>
+        <div role="alert">
+          <Banner status="error" title={actionError} />
+        </div>
       ) : null}
     </div>
   )

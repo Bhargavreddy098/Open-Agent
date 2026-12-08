@@ -4,8 +4,10 @@ ensureDomGlobals()
 
 await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
-const { fireEvent, render, waitFor } = await import("@testing-library/react")
+const { fireEvent, render, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
+const { Theme } = await import("@astryxdesign/core/theme")
+const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
 import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
 import type {
   DiscoveredModelCatalog,
@@ -222,36 +224,67 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
       return new Response("not found", { status: 404 })
     })
 
-    const view = render(<App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />)
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="dark">
+        <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
+      </Theme>,
+    )
+
+    const workbench = view.getByTestId("providers-workbench")
+    await waitFor(() => {
+      expect(within(workbench).getByText("OpenAI")).toBeTruthy()
+      expect(within(workbench).getByText("Anthropic")).toBeTruthy()
+    })
 
     await waitFor(() => {
-      expect(view.getByText("OpenAI")).toBeTruthy()
-      expect(view.getByText("Anthropic")).toBeTruthy()
+      expect(view.getByRole("dialog", { name: /Providers & Plugins/i })).toBeTruthy()
     })
 
     // 1. Connect OpenAI via API key and ensure raw key clears from input state cleanly.
-    const apiKeyInput = view.getByLabelText(/api key for openai/i) as HTMLInputElement
+    const apiKeyInput = within(workbench).getByLabelText(/api key for openai/i) as HTMLInputElement
     fireEvent.change(apiKeyInput, { target: { value: "sk-ui-secret-999" } })
-    fireEvent.click(view.getByRole("button", { name: /connect openai/i }))
+    fireEvent.click(within(workbench).getByRole("button", { name: /connect openai/i }))
 
     await waitFor(() => {
       expect(apiKeyInput.value).toBe("")
-      expect(view.getByTestId("provider-status-openai").textContent).toMatch(/connected/i)
+      expect(within(workbench).getByTestId("provider-status-openai").textContent).toMatch(/connected/i)
     })
 
     // 2. Refresh OpenAI models and observe static fallback warning notice.
-    fireEvent.click(view.getByRole("button", { name: /refresh models for openai/i }))
+    fireEvent.click(within(workbench).getByRole("button", { name: /refresh models for openai/i }))
     await waitFor(() => {
-      expect(view.getByText(/Discovery timed out; showing static models/i)).toBeTruthy()
+      expect(within(workbench).getByText(/Discovery timed out; showing static models/i)).toBeTruthy()
+    })
+
+    // Close workbench via its Close control
+    fireEvent.click(within(workbench).getByRole("button", { name: /^Close$/i }))
+
+    await waitFor(() => {
+      expect(view.queryByRole("dialog", { name: /Providers & Plugins/i })).toBeNull()
     })
 
     // 3. Send a chat message using connected OpenAI + discovered model selector in ChatPanel.
     await waitFor(() => {
-      const providerSelect = view.getByLabelText(/chat provider/i) as HTMLSelectElement
-      expect(providerSelect.value).toBe("openai")
+      const modelButton = view.getByRole("button", { name: /select model & provider/i })
+      expect(modelButton).toBeTruthy()
     })
-    const modelSelect = view.getByLabelText(/chat model/i) as HTMLSelectElement
-    fireEvent.change(modelSelect, { target: { value: "gpt-4o-mini" } })
+
+    fireEvent.click(view.getByRole("button", { name: /select model & provider/i }))
+
+    const pickerDialog = await waitFor(() =>
+      view.getByRole("dialog", { name: /select model and provider/i }),
+    )
+
+    // Select gpt-4o-mini from the Astryx ListItem button
+    const modelOption = await waitFor(() =>
+      within(pickerDialog).getByRole("button", { name: /gpt-4o-mini/i }),
+    )
+    fireEvent.click(modelOption)
+
+    await waitFor(() => {
+      expect(view.queryByRole("dialog", { name: /select model and provider/i })).toBeNull()
+    })
+
     fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "Hello OpenAI" } })
     fireEvent.click(view.getByRole("button", { name: /send/i }))
 
@@ -264,25 +297,31 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
       prompt: "Hello OpenAI",
     })
 
-    // 4. Trigger OAuth PKCE for Anthropic -> calls openExternalUrl and polls to connected.
-    fireEvent.click(view.getByRole("button", { name: /oauth pkce for anthropic/i }))
+    // 4. Open Providers Workbench, select Anthropic, trigger OAuth PKCE -> calls openExternalUrl and polls to connected.
+    fireEvent.click(view.getByRole("button", { name: /providers & plugins/i }))
+    await waitFor(() => {
+      expect(view.getByRole("dialog", { name: /providers & plugins/i })).toBeTruthy()
+    })
+    fireEvent.click(within(workbench).getByRole("button", { name: /anthropic/i }))
+    fireEvent.click(within(workbench).getByRole("button", { name: /oauth pkce for anthropic/i }))
     await waitFor(() => {
       expect(openedUrls).toContain("https://auth.anthropic.example/authorize?state=xyz")
       expect(oauthPolls).toBeGreaterThanOrEqual(1)
-      expect(view.getByTestId("provider-status-anthropic").textContent).toMatch(/connected/i)
+      expect(within(workbench).getByTestId("provider-status-anthropic").textContent).toMatch(/connected/i)
     })
 
-    // 5. Disconnect OpenAI, then start and cancel Device Code flow on OpenAI.
-    fireEvent.click(view.getByRole("button", { name: /disconnect openai/i }))
+    // 5. Select OpenAI, disconnect it, then start and cancel Device Code flow on OpenAI.
+    fireEvent.click(within(workbench).getByRole("button", { name: /openai/i }))
+    fireEvent.click(within(workbench).getByRole("button", { name: /disconnect openai/i }))
     await waitFor(() => {
-      expect(view.getByTestId("provider-status-openai").textContent).toMatch(/disconnected/i)
+      expect(within(workbench).getByTestId("provider-status-openai").textContent).toMatch(/disconnected/i)
     })
 
-    fireEvent.click(view.getByRole("button", { name: /device code for openai/i }))
+    fireEvent.click(within(workbench).getByRole("button", { name: /device code for openai/i }))
     await waitFor(() => {
-      expect(view.getByText("CODE-9876")).toBeTruthy()
+      expect(within(workbench).getByText(/CODE-9876/)).toBeTruthy()
     })
-    fireEvent.click(view.getByRole("button", { name: /cancel device auth/i }))
+    fireEvent.click(within(workbench).getByRole("button", { name: /cancel device auth/i }))
     await waitFor(() => {
       expect(deviceCancelled).toBe(true)
     })

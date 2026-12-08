@@ -1,3 +1,12 @@
+import { Badge } from "@astryxdesign/core/Badge"
+import { Banner } from "@astryxdesign/core/Banner"
+import { Button } from "@astryxdesign/core/Button"
+import { Card } from "@astryxdesign/core/Card"
+import { Divider } from "@astryxdesign/core/Divider"
+import { Heading } from "@astryxdesign/core/Heading"
+import { Selector } from "@astryxdesign/core/Selector"
+import { Text } from "@astryxdesign/core/Text"
+import { TextInput } from "@astryxdesign/core/TextInput"
 import { useEffect, useRef, useState } from "react"
 import type { SidecarClient } from "../transport/sidecar-client.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
@@ -16,12 +25,15 @@ export interface ProviderManagerProps {
   readonly onCatalogUpdated?: (catalog: DiscoveredModelCatalog) => void
 }
 
-const STATUS_BADGE_STYLES: Record<ProviderConnectionStatus, string> = {
-  disconnected: "bg-[var(--color-surface)] text-[var(--color-ink-muted)] border-[var(--color-border)]",
-  connecting: "bg-[var(--color-warning)]/20 text-[var(--color-warning)] border-[var(--color-warning)]/40",
-  connected: "bg-[var(--color-success)]/20 text-[var(--color-success)] border-[var(--color-success)]/40",
-  error: "bg-[var(--color-danger)]/20 text-[var(--color-danger)] border-[var(--color-danger)]/40",
-  expired: "bg-[var(--color-warning)]/20 text-[var(--color-warning)] border-[var(--color-warning)]/40",
+const STATUS_BADGE_VARIANTS: Record<
+  ProviderConnectionStatus,
+  "neutral" | "warning" | "success" | "error"
+> = {
+  disconnected: "neutral",
+  connecting: "warning",
+  connected: "success",
+  error: "error",
+  expired: "warning",
 }
 
 /**
@@ -276,232 +288,232 @@ export function ProviderManager({
   }
 
   return (
-    <section className="space-y-4 rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">Provider Connections &amp; Plugins</h2>
-        <span className="text-xs text-[var(--color-ink-muted)]">
-          Plugins: {plugins.length}
-        </span>
-      </div>
-
-      {uiError !== null ? (
-        <div
-          role="alert"
-          className="rounded-md border border-[var(--color-danger)] bg-[var(--color-danger)]/10 px-3 py-2 text-xs text-[var(--color-danger)]"
-        >
-          {uiError}
+    <Card padding={4} variant="muted">
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <Heading level={2}>Provider Connections &amp; Plugins</Heading>
+          <Text type="supporting" size="xsm" color="secondary">
+            Plugins: {plugins.length}
+          </Text>
         </div>
-      ) : null}
 
-      {activeDeviceFlow !== null ? (
-        <div className="rounded-lg border border-[var(--color-accent)] bg-[var(--color-surface-muted)] p-3 text-xs">
-          <div className="font-semibold">Device Authorization Pending ({activeDeviceFlow.providerId})</div>
-          <p className="mt-1">
-            Code: <strong className="font-[var(--font-mono)]">{activeDeviceFlow.userCode}</strong>
-          </p>
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (ipc.openExternalUrl) {
-                  void ipc.openExternalUrl(
-                    activeDeviceFlow.verificationUriComplete ?? activeDeviceFlow.verificationUri,
-                  )
-                }
-              }}
-              className="rounded bg-[var(--color-accent)] px-2.5 py-1 text-white"
-            >
-              Open Verification Page
-            </button>
-            <button
-              type="button"
-              aria-label="Cancel Device Auth"
-              onClick={() => {
-                void handleDeviceCancel()
-              }}
-              className="rounded border border-[var(--color-danger)] px-2.5 py-1 text-[var(--color-danger)]"
-            >
-              Cancel Device Auth
-            </button>
+        {uiError !== null ? (
+          <div role="alert">
+            <Banner status="error" title={uiError} />
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      <div className="space-y-3">
-        {providers.map((provider) => (
-          <div
-            key={provider.providerId}
-            className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        {activeDeviceFlow !== null ? (
+          <Banner
+            status="info"
+            title={`Device Authorization Pending (${activeDeviceFlow.providerId})`}
+            description={`Code: ${activeDeviceFlow.userCode}`}
+            endContent={
               <div className="flex items-center gap-2">
-                <span className="text-sm font-medium">{provider.name}</span>
-                <span
-                  data-testid={`provider-status-${provider.providerId}`}
-                  className={`rounded-full border px-2 py-0.5 text-[11px] uppercase ${STATUS_BADGE_STYLES[provider.status]}`}
-                >
-                  {provider.status}
-                </span>
-                <span className="text-[11px] text-[var(--color-ink-muted)]">{provider.source}</span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  aria-label={`Refresh models for ${provider.name}`}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label="Open Verification Page"
                   onClick={() => {
-                    void handleRefreshModels(provider.providerId)
+                    if (ipc.openExternalUrl) {
+                      void ipc.openExternalUrl(
+                        activeDeviceFlow.verificationUriComplete ?? activeDeviceFlow.verificationUri,
+                      )
+                    }
                   }}
-                  className="rounded border border-[var(--color-border)] px-2 py-1 text-xs hover:border-[var(--color-accent)]"
-                >
-                  Refresh Models
-                  {catalogCounts[provider.providerId] !== undefined
-                    ? ` (${catalogCounts[provider.providerId]})`
-                    : ""}
-                </button>
-                {provider.status === "connected" || provider.status === "expired" ? (
-                  <button
-                    type="button"
-                    aria-label={`Disconnect ${provider.name}`}
-                    onClick={() => {
-                      void handleDisconnect(provider.providerId)
-                    }}
-                    className="rounded border border-[var(--color-danger)] px-2 py-1 text-xs text-[var(--color-danger)]"
-                  >
-                    Disconnect
-                  </button>
+                />
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  label="Cancel Device Auth"
+                  onClick={() => {
+                    void handleDeviceCancel()
+                  }}
+                />
+              </div>
+            }
+          />
+        ) : null}
+
+        <div className="space-y-3">
+          {providers.map((provider) => (
+            <Card key={provider.providerId} padding={3}>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Text weight="medium">{provider.name}</Text>
+                    <span data-testid={`provider-status-${provider.providerId}`}>
+                      <Badge
+                        variant={STATUS_BADGE_VARIANTS[provider.status]}
+                        label={provider.status}
+                      />
+                    </span>
+                    <Text type="supporting" size="xsm" color="secondary">
+                      {provider.source}
+                    </Text>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      label={`Refresh models for ${provider.name}`}
+                      onClick={() => {
+                        void handleRefreshModels(provider.providerId)
+                      }}
+                    >
+                      Refresh Models
+                      {catalogCounts[provider.providerId] !== undefined
+                        ? ` (${catalogCounts[provider.providerId]})`
+                        : ""}
+                    </Button>
+                    {provider.status === "connected" || provider.status === "expired" ? (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        label={`Disconnect ${provider.name}`}
+                        onClick={() => {
+                          void handleDisconnect(provider.providerId)
+                        }}
+                      >
+                        Disconnect
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {provider.lastError ? <Banner status="error" title={provider.lastError} /> : null}
+                {catalogWarnings[provider.providerId] ? (
+                  <Banner status="warning" title={catalogWarnings[provider.providerId]!} />
                 ) : null}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {provider.supportedAuthModes.includes("apiKey") ? (
+                    <>
+                      <TextInput
+                        type="password"
+                        label={`API key for ${provider.name}`}
+                        isLabelHidden
+                        size="sm"
+                        placeholder="Enter API key"
+                        value={apiKeys[provider.providerId] ?? ""}
+                        onChange={(val) => {
+                          setApiKeys((prev) => ({ ...prev, [provider.providerId]: val }))
+                        }}
+                      />
+                      <TextInput
+                        type="text"
+                        label={`Base URL for ${provider.name}`}
+                        isLabelHidden
+                        size="sm"
+                        placeholder={provider.baseURL ?? "Optional base URL"}
+                        value={baseUrls[provider.providerId] ?? ""}
+                        onChange={(val) => {
+                          setBaseUrls((prev) => ({ ...prev, [provider.providerId]: val }))
+                        }}
+                      />
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isDisabled={isBusy}
+                        label={`Connect ${provider.name}`}
+                        onClick={() => {
+                          void handleApiKeyConnect(provider.providerId)
+                        }}
+                      >
+                        Connect
+                      </Button>
+                    </>
+                  ) : null}
+
+                  {provider.supportedAuthModes.includes("oauthPkce") ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      isDisabled={isBusy}
+                      label={`OAuth PKCE for ${provider.name}`}
+                      onClick={() => {
+                        void handleOAuthStart(provider.providerId)
+                      }}
+                    >
+                      OAuth PKCE
+                    </Button>
+                  ) : null}
+
+                  {provider.supportedAuthModes.includes("deviceCode") ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      isDisabled={isBusy}
+                      label={`Device Code for ${provider.name}`}
+                      onClick={() => {
+                        void handleDeviceStart(provider.providerId)
+                      }}
+                    >
+                      Device Code
+                    </Button>
+                  ) : null}
+                </div>
               </div>
-            </div>
+            </Card>
+          ))}
+        </div>
 
-            {provider.lastError ? (
-              <p className="mt-1 text-xs text-[var(--color-danger)]">{provider.lastError}</p>
-            ) : null}
-            {catalogWarnings[provider.providerId] ? (
-              <p className="mt-1 text-xs text-[var(--color-warning)]">
-                {catalogWarnings[provider.providerId]}
-              </p>
-            ) : null}
+        <Divider />
 
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              {provider.supportedAuthModes.includes("apiKey") ? (
-                <>
-                  <input
-                    type="password"
-                    aria-label={`API key for ${provider.name}`}
-                    placeholder="Enter API key"
-                    value={apiKeys[provider.providerId] ?? ""}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      setApiKeys((prev) => ({ ...prev, [provider.providerId]: val }))
-                    }}
-                    className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-                  />
-                  <input
-                    type="text"
-                    aria-label={`Base URL for ${provider.name}`}
-                    placeholder={provider.baseURL ?? "Optional base URL"}
-                    value={baseUrls[provider.providerId] ?? ""}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      setBaseUrls((prev) => ({ ...prev, [provider.providerId]: val }))
-                    }}
-                    className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    aria-label={`Connect ${provider.name}`}
-                    onClick={() => {
-                      void handleApiKeyConnect(provider.providerId)
-                    }}
-                    className="rounded bg-[var(--color-accent)] px-2.5 py-1 text-xs font-medium text-white disabled:opacity-50"
-                  >
-                    Connect
-                  </button>
-                </>
-              ) : null}
-
-              {provider.supportedAuthModes.includes("oauthPkce") ? (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  aria-label={`OAuth PKCE for ${provider.name}`}
-                  onClick={() => {
-                    void handleOAuthStart(provider.providerId)
-                  }}
-                  className="rounded border border-[var(--color-border)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-                >
-                  OAuth PKCE
-                </button>
-              ) : null}
-
-              {provider.supportedAuthModes.includes("deviceCode") ? (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  aria-label={`Device Code for ${provider.name}`}
-                  onClick={() => {
-                    void handleDeviceStart(provider.providerId)
-                  }}
-                  className="rounded border border-[var(--color-border)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-                >
-                  Device Code
-                </button>
-              ) : null}
-            </div>
+        <form
+          onSubmit={(e) => {
+            void handleRegisterPlugin(e)
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <TextInput
+            label="Plugin ID"
+            isLabelHidden
+            size="sm"
+            width={112}
+            placeholder="plugin-id"
+            value={pluginId}
+            onChange={setPluginId}
+          />
+          <TextInput
+            label="Plugin Name"
+            isLabelHidden
+            size="sm"
+            width={128}
+            placeholder="Display Name"
+            value={pluginName}
+            onChange={setPluginName}
+          />
+          <Selector
+            label="Plugin Kind"
+            isLabelHidden
+            size="sm"
+            value={pluginKind}
+            options={[
+              { value: "openai-compatible", label: "openai-compatible" },
+              { value: "anthropic-compatible", label: "anthropic-compatible" },
+            ]}
+            onChange={(val) => {
+              if (val === "openai-compatible" || val === "anthropic-compatible") {
+                setPluginKind(val)
+              }
+            }}
+          />
+          <div className="flex-1 min-w-[160px]">
+            <TextInput
+              label="Plugin Base URL"
+              isLabelHidden
+              size="sm"
+              width="100%"
+              placeholder="https://gateway.example/v1"
+              value={pluginBaseURL}
+              onChange={setPluginBaseURL}
+            />
           </div>
-        ))}
+          <Button type="submit" variant="secondary" size="sm" label="Add Plugin" />
+        </form>
       </div>
-
-      <form
-        onSubmit={(e) => {
-          void handleRegisterPlugin(e)
-        }}
-        className="flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] pt-3"
-      >
-        <input
-          type="text"
-          aria-label="Plugin ID"
-          placeholder="plugin-id"
-          value={pluginId}
-          onChange={(e) => setPluginId(e.target.value)}
-          className="w-28 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-        />
-        <input
-          type="text"
-          aria-label="Plugin Name"
-          placeholder="Display Name"
-          value={pluginName}
-          onChange={(e) => setPluginName(e.target.value)}
-          className="w-32 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-        />
-        <select
-          aria-label="Plugin Kind"
-          value={pluginKind}
-          onChange={(e) =>
-            setPluginKind(e.target.value as "openai-compatible" | "anthropic-compatible")
-          }
-          className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-        >
-          <option value="openai-compatible">openai-compatible</option>
-          <option value="anthropic-compatible">anthropic-compatible</option>
-        </select>
-        <input
-          type="text"
-          aria-label="Plugin Base URL"
-          placeholder="https://gateway.example/v1"
-          value={pluginBaseURL}
-          onChange={(e) => setPluginBaseURL(e.target.value)}
-          className="flex-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-        />
-        <button
-          type="submit"
-          className="rounded bg-[var(--color-surface-muted)] border border-[var(--color-border)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-        >
-          Add Plugin
-        </button>
-      </form>
-    </section>
+    </Card>
   )
 }

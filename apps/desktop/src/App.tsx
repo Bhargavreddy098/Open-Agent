@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react"
+import { useMemo, useState, useCallback } from "react"
 import { ChatPanel } from "./components/ChatPanel.tsx"
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx"
-import { ProviderManager } from "./components/ProviderManager.tsx"
-import { StatusBadge } from "./components/StatusBadge.tsx"
+import { LeftRail } from "./components/LeftRail.tsx"
+import { ProvidersWorkbench } from "./components/ProvidersWorkbench.tsx"
 import { createSidecarClient } from "./transport/sidecar-client.ts"
 import { createTauriIpcBridge, type SidecarIpcBridge } from "./transport/tauri-ipc.ts"
-import type { ProviderSummary } from "./types/sidecar.ts"
+import type { ProviderSummary, PluginSummary } from "./types/sidecar.ts"
 
 export interface AppProps {
   readonly ipc?: SidecarIpcBridge
@@ -14,15 +14,17 @@ export interface AppProps {
 }
 
 /**
- * Root desktop application shell composing ErrorBoundary, StatusBadge, ProviderManager, and ChatPanel.
+ * Root desktop application shell with collapsible left rail, chat workspace, and providers workbench.
  */
 export function App({
   ipc,
   fetchImpl,
   defaultProvidersOpen = false,
 }: AppProps): React.JSX.Element {
-  const [showProviders, setShowProviders] = useState(defaultProvidersOpen)
   const [providers, setProviders] = useState<ReadonlyArray<ProviderSummary>>([])
+  const [plugins, setPlugins] = useState<ReadonlyArray<PluginSummary>>([])
+  const [isWorkbenchOpen, setIsWorkbenchOpen] = useState(defaultProvidersOpen)
+  const [workbenchProviderId, setWorkbenchProviderId] = useState<string | null>(null)
 
   const ipcBridge = useMemo(() => ipc ?? createTauriIpcBridge(), [ipc])
   const client = useMemo(
@@ -34,44 +36,59 @@ export function App({
     [ipcBridge, fetchImpl],
   )
 
+  const handleRestartSidecar = useCallback(async (): Promise<void> => {
+    await ipcBridge.restartSidecar()
+    client.clearCachedConnection()
+  }, [ipcBridge, client])
+
+  const handleProviderClick = useCallback((providerId: string) => {
+    setWorkbenchProviderId(providerId)
+    setIsWorkbenchOpen(true)
+  }, [])
+
+  const handleNewChat = useCallback(() => {
+    // The ChatPanel will handle clearing via its own method
+    // We'll trigger this through a custom event or context
+    window.dispatchEvent(new CustomEvent("openagent:new-chat"))
+  }, [])
+
   return (
     <ErrorBoundary>
-      <main className="mx-auto flex min-h-screen max-w-4xl flex-col gap-4 bg-[var(--color-surface)] p-6 text-[var(--color-ink)]">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-border)] pb-4">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">OpenAgent Desktop</h1>
-            <p className="text-xs text-[var(--color-ink-muted)]">
-              Local authenticated Bun sidecar over Tauri v2
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              aria-expanded={showProviders}
-              onClick={() => setShowProviders((prev) => !prev)}
-              className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface-muted)] px-3 py-1 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
-            >
-              {showProviders ? "Hide Providers" : "Providers"}
-            </button>
-            <StatusBadge
-              ipc={ipcBridge}
-              onRestarted={() => {
-                client.clearCachedConnection()
-              }}
-            />
-          </div>
-        </header>
+      <div className="flex h-screen w-screen overflow-hidden bg-[var(--color-canvas)] text-[var(--color-ink)] font-sans">
+        {/* Left Rail */}
+        <LeftRail
+          providers={providers}
+          onNewChat={handleNewChat}
+          onProviderClick={handleProviderClick}
+          ipc={ipcBridge}
+          onRestartSidecar={handleRestartSidecar}
+        />
 
-        {showProviders ? (
-          <ProviderManager
+        {/* Main Chat Workspace */}
+        <main className="h-full flex-1 flex flex-col min-w-0 ml-[232px] transition-normal">
+          <ChatPanel
             client={client}
-            ipc={ipcBridge}
-            onProvidersUpdated={setProviders}
+            providers={providers}
+            onOpenProviders={() => setIsWorkbenchOpen(true)}
           />
-        ) : null}
+        </main>
 
-        <ChatPanel client={client} providers={providers} />
-      </main>
+        {/* Providers Workbench Modal */}
+        <ProvidersWorkbench
+          client={client}
+          ipc={ipcBridge}
+          providers={providers}
+          plugins={plugins}
+          onProvidersUpdated={setProviders}
+          onPluginsUpdated={setPlugins}
+          isOpen={isWorkbenchOpen}
+          onClose={() => {
+            setIsWorkbenchOpen(false)
+            setWorkbenchProviderId(null)
+          }}
+          initialProviderId={workbenchProviderId ?? undefined}
+        />
+      </div>
     </ErrorBoundary>
   )
 }

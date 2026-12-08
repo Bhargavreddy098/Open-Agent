@@ -1,3 +1,5 @@
+import { Banner } from "@astryxdesign/core/Banner"
+import { Button } from "@astryxdesign/core/Button"
 import React from "react"
 
 export interface ErrorBoundaryProps {
@@ -41,21 +43,20 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   override render(): React.ReactNode {
     if (this.state.hasError) {
       return (
-        <div
-          role="alert"
-          className="m-6 rounded-[var(--radius-card)] border border-[var(--color-danger)] bg-[var(--color-surface-elevated)] p-6 text-[var(--color-ink)]"
-        >
-          <h2 className="text-base font-semibold text-[var(--color-danger)]">
-            Something went wrong
-          </h2>
-          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">{this.state.errorMessage}</p>
-          <button
-            type="button"
-            onClick={this.handleReset}
-            className="mt-4 rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-white hover:bg-[var(--color-accent-hover)]"
-          >
-            Try again
-          </button>
+        <div role="alert" className="m-6">
+          <Banner
+            status="error"
+            title="Something went wrong"
+            description={this.state.errorMessage}
+            endContent={
+              <Button
+                variant="primary"
+                size="sm"
+                label="Try again"
+                onClick={this.handleReset}
+              />
+            }
+          />
         </div>
       )
     }

@@ -19,6 +19,7 @@ export interface ChatStreamRequest {
   readonly system?: string
   readonly provider?: string
   readonly model?: string
+  readonly messages?: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }>
 }
 
 export interface StreamChatOptions {

@@ -99,11 +99,42 @@ export const ensureDomGlobals = (): void => {
     "KeyboardEvent",
     "MouseEvent",
     "MutationObserver",
+    "HTMLDialogElement",
     "requestAnimationFrame",
     "cancelAnimationFrame",
   ]) {
     if (winRecord[explicitKey] !== undefined) {
       globals[explicitKey] = winRecord[explicitKey]
+    }
+  }
+  if (globals.CSS === undefined) {
+    globals.CSS = {
+      escape: (value: string): string =>
+        value.replace(/([^\w-])/g, (ch) => `\\${ch}`),
+    }
+  }
+  const dialogProto = (
+    win.HTMLDialogElement as unknown as {
+      prototype?: {
+        showModal?: () => void
+        close?: () => void
+      }
+    }
+  )?.prototype
+  if (dialogProto) {
+    if (typeof dialogProto.showModal !== "function") {
+      dialogProto.showModal = function (this: { setAttribute(name: string, val: string): void }): void {
+        this.setAttribute("open", "")
+      }
+    }
+    if (typeof dialogProto.close !== "function") {
+      dialogProto.close = function (this: {
+        removeAttribute(name: string): void
+        dispatchEvent(event: unknown): void
+      }): void {
+        this.removeAttribute("open")
+        this.dispatchEvent(new win.Event("close"))
+      }
     }
   }
   globals.getComputedStyle = win.getComputedStyle.bind(win)

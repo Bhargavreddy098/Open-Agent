@@ -1,3 +1,11 @@
+import { Badge } from "@astryxdesign/core/Badge"
+import { Button } from "@astryxdesign/core/Button"
+import { Card } from "@astryxdesign/core/Card"
+import { Divider } from "@astryxdesign/core/Divider"
+import { IconButton } from "@astryxdesign/core/IconButton"
+import { Kbd } from "@astryxdesign/core/Kbd"
+import { Text } from "@astryxdesign/core/Text"
+import { TextArea } from "@astryxdesign/core/TextArea"
 import { useEffect, useReducer, useRef, useState } from "react"
 import type { SidecarClient } from "../transport/sidecar-client.ts"
 import type {
@@ -7,10 +15,13 @@ import type {
   ProviderSummary,
   SidecarSseError,
 } from "../types/sidecar.ts"
+import { ChatView } from "./ChatView.tsx"
+import { ModelProviderPicker } from "./ModelProviderPicker.tsx"
 
 export interface ChatPanelProps {
   readonly client: SidecarClient
   readonly providers?: ReadonlyArray<ProviderSummary>
+  readonly onOpenProviders?: () => void
 }
 
 type ChatAction =
@@ -19,6 +30,8 @@ type ChatAction =
   | { readonly type: "finish"; readonly assistantId: string }
   | { readonly type: "cancel"; readonly assistantId: string }
   | { readonly type: "error"; readonly assistantId: string; readonly error: SidecarSseError }
+  | { readonly type: "clear" }
+  | { readonly type: "setUsage"; readonly inputTokens: number; readonly outputTokens: number; readonly totalTokens: number }
 
 const INITIAL_STATE: ChatStreamState = {
   status: "idle",
@@ -84,20 +97,29 @@ const chatReducer = (state: ChatStreamState, action: ChatAction): ChatStreamStat
           kind: action.error.kind,
           message: action.error.message,
           isRetryable: action.error.isRetryable,
+          code: action.error.code ?? "",
+          status: action.error.status ?? 0,
         },
       }
+    case "clear":
+      return INITIAL_STATE
+    case "setUsage":
+      return state
   }
 }
 
 /**
  * Interactive prompt composer and incremental SSE streaming transcript view.
+ * Supports multi-turn conversation context by sending full message history.
  */
-export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX.Element {
+export function ChatPanel({ client, providers = [], onOpenProviders }: ChatPanelProps): React.JSX.Element {
   const [prompt, setPrompt] = useState("")
   const [selectedProvider, setSelectedProvider] = useState("")
   const [selectedModel, setSelectedModel] = useState("")
-  const [availableModels, setAvailableModels] = useState<ReadonlyArray<DiscoveredModelRecord>>([])
+  const [, setAvailableModels] = useState<ReadonlyArray<DiscoveredModelRecord>>([])
   const [state, dispatch] = useReducer(chatReducer, INITIAL_STATE)
+  const [isPickerOpen, setIsPickerOpen] = useState(false)
+  const [tokenUsage, setTokenUsage] = useState<{ input: number; output: number; total: number } | null>(null)
   const activeAbortRef = useRef<AbortController | null>(null)
   const messageCounterRef = useRef(0)
 
@@ -151,7 +173,14 @@ export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX
   }, [client, selectedProvider])
 
   useEffect(() => {
+    const onNewChatEvent = (): void => {
+      activeAbortRef.current?.abort()
+      dispatch({ type: "clear" })
+      setTokenUsage(null)
+    }
+    window.addEventListener("openagent:new-chat", onNewChatEvent)
     return () => {
+      window.removeEventListener("openagent:new-chat", onNewChatEvent)
       activeAbortRef.current?.abort()
       activeAbortRef.current = null
     }
@@ -181,13 +210,20 @@ export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX
 
     setPrompt("")
     dispatch({ type: "start", userId, assistantId, prompt: trimmed })
+    setTokenUsage(null)
 
     let sawStreamError = false
 
     try {
+      // Build messages array for multi-turn context
+      const messages = state.messages
+        .filter((m) => !m.isStreaming)
+        .map((m) => ({ role: m.role, content: m.content }))
+
       await client.streamChat(
         {
           prompt: trimmed,
+          messages: messages.length > 0 ? messages : [],
           ...(selectedProvider ? { provider: selectedProvider } : {}),
           ...(selectedModel ? { model: selectedModel } : {}),
         },
@@ -196,6 +232,16 @@ export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX
           onEvent: (streamEvent) => {
             if (streamEvent.type === "text-delta" && typeof streamEvent.text === "string") {
               dispatch({ type: "delta", assistantId, text: streamEvent.text })
+            } else if (streamEvent.type === "finish") {
+              if (streamEvent.usage && typeof streamEvent.usage === "object") {
+                const usage = streamEvent.usage as { readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number }
+                setTokenUsage({
+                  input: usage.inputTokens ?? 0,
+                  output: usage.outputTokens ?? 0,
+                  total: usage.totalTokens ?? 0,
+                })
+              }
+              dispatch({ type: "finish", assistantId })
             } else if (streamEvent.type === "error") {
               sawStreamError = true
               const errPayload = (
@@ -208,8 +254,6 @@ export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX
                     }
               ) as SidecarSseError
               dispatch({ type: "error", assistantId, error: errPayload })
-            } else if (streamEvent.type === "finish") {
-              dispatch({ type: "finish", assistantId })
             }
           },
         },
@@ -241,115 +285,196 @@ export function ChatPanel({ client, providers = [] }: ChatPanelProps): React.JSX
     }
   }
 
-  return (
-    <section className="flex flex-1 flex-col gap-4">
-      {connectedProviders.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className="flex items-center gap-1.5">
-            <span className="text-[var(--color-ink-muted)]">Provider:</span>
-            <select
-              aria-label="Chat Provider"
-              value={selectedProvider}
-              onChange={(e) => setSelectedProvider(e.target.value)}
-              className="rounded border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs"
-            >
-              {connectedProviders.map((p) => (
-                <option key={p.providerId} value={p.providerId}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5">
-            <span className="text-[var(--color-ink-muted)]">Model:</span>
-            <select
-              aria-label="Chat Model"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="rounded border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2 py-1 text-xs"
-            >
-              {availableModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name ?? m.id}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      ) : null}
+  const handleSelectProvider = (providerId: string): void => {
+    setSelectedProvider(providerId)
+  }
 
-      <div className="flex-1 space-y-3 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4">
-        {state.messages.length === 0 ? (
-          <p className="text-sm text-[var(--color-ink-muted)]">
-            Send a message to stream a response from the local OpenAgent sidecar.
-          </p>
-        ) : (
-          state.messages.map((message) => (
-            <div
-              key={message.id}
-              className={`rounded-lg p-3 text-sm ${
-                message.role === "user"
-                  ? "ml-auto max-w-[80%] bg-[var(--color-accent)]/20 text-[var(--color-ink)]"
-                  : "mr-auto max-w-[85%] bg-[var(--color-surface-muted)] text-[var(--color-ink)]"
-              }`}
-            >
-              <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-ink-muted)]">
-                {message.role}
-              </div>
-              <div className="whitespace-pre-wrap">{message.content}</div>
+  const handleSelectModel = (modelId: string): void => {
+    setSelectedModel(modelId)
+  }
+
+  const handleRefreshModels = async (providerId: string): Promise<void> => {
+    try {
+      const catalog = await client.listProviderModels(providerId, true)
+      setAvailableModels(catalog.models)
+    } catch (err: unknown) {
+      void err
+    }
+  }
+
+  return (
+    <section className="flex flex-1 flex-col min-w-0">
+      {/* Top Header */}
+      <header className="h-11 shrink-0 flex items-center justify-between gap-3 border-b border-[var(--color-border)] px-4 bg-[var(--color-surface)]">
+        <div className="flex items-center gap-3">
+          <IconButton
+            variant="ghost"
+            size="sm"
+            label="Toggle sidebar"
+            onClick={() => {}}
+            icon={
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M4 5h8M4 8h8M4 11h8" />
+              </svg>
+            }
+          />
+          {connectedProviders.length > 0 && (
+            <div className="flex items-center gap-2">
+              <Badge variant="neutral" label={selectedProvider} />
+              <Text type="supporting" size="xsm" color="secondary">/</Text>
+              <Badge variant="neutral" label={selectedModel || "—"} />
             </div>
-          ))
-        )}
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {tokenUsage && (
+            <Badge variant="info" label={`${tokenUsage.total} tokens`} />
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            label="Providers & Plugins (⌘,)"
+            onClick={() => (onOpenProviders ? onOpenProviders() : setIsPickerOpen(true))}
+          >
+            <Kbd keys="⌘," />
+          </Button>
+        </div>
+      </header>
+
+      {/* Message Viewport */}
+      <ChatView
+        state={state}
+        isEmpty={state.messages.length === 0}
+        activeModel={selectedModel}
+        onCopyCode={() => {}}
+      />
+
+      {/* Composer */}
+      <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3">
+        <form
+          onSubmit={(e) => {
+            void handleSubmit(e)
+          }}
+          className="max-w-3xl mx-auto"
+        >
+          <Card padding={0} variant="muted">
+            <div
+              className="flex items-start gap-3 p-3"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !isBusy && prompt.trim()) {
+                  e.preventDefault()
+                  void handleSubmit(e as unknown as React.FormEvent<HTMLFormElement>)
+                }
+              }}
+            >
+              <div className="flex-1 min-w-0">
+                <TextArea
+                  label="Prompt"
+                  isLabelHidden
+                  rows={1}
+                  width="100%"
+                  value={prompt}
+                  onChange={setPrompt}
+                  placeholder={connectedProviders.length === 0 ? "Connect a provider to start (⌘,)" : "Ask OpenAgent..."}
+                />
+              </div>
+              {isBusy ? (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  label="Stop streaming (Esc)"
+                  onClick={handleCancel}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Kbd keys="Esc" />
+                    <span>Stop</span>
+                  </span>
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  label="Send (Enter)"
+                  isDisabled={prompt.trim().length === 0}
+                >
+                  Send
+                </Button>
+              )}
+            </div>
+
+            <Divider />
+
+            {/* Composer Footer */}
+            <div className="px-3 py-2 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  label="Select model & provider (⌘/)"
+                  onClick={() => setIsPickerOpen(true)}
+                  icon={
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <circle cx="7" cy="7" r="5" />
+                      <path d="M7 3v4M7 10v.01" />
+                    </svg>
+                  }
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Text type="code" size="xsm">
+                      {selectedModel || "Select model"}
+                    </Text>
+                    <Kbd keys="⌘/" />
+                  </span>
+                </Button>
+                {selectedProvider && (
+                  <IconButton
+                    variant="secondary"
+                    size="sm"
+                    label="Refresh models"
+                    onClick={() => {
+                      void handleRefreshModels(selectedProvider)
+                    }}
+                    icon={
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <path d="M6 1a5 5 0 1 0 0 10 5 5 0 0 0 0-10z" strokeLinecap="round" />
+                        <path d="M6 1v3" strokeLinecap="round" />
+                      </svg>
+                    }
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-ink-subtle)]">
+                <Kbd keys="Enter" />
+                <Text type="supporting" size="xsm" color="secondary">Send</Text>
+                <Kbd keys="Shift+Enter" />
+                <Text type="supporting" size="xsm" color="secondary">Newline</Text>
+                {isBusy && (
+                  <>
+                    <Kbd keys="Esc" />
+                    <Text type="supporting" size="xsm" color="secondary">Stop</Text>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+        </form>
       </div>
 
-      {state.error !== null ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-[var(--color-danger)] bg-[var(--color-danger)]/10 px-4 py-2 text-sm text-[var(--color-danger)]"
-        >
-          {state.error.message}
-        </div>
-      ) : null}
-
-      <form
-        onSubmit={(e) => {
-          void handleSubmit(e)
+      {/* Model/Provider Picker Popover */}
+      <ModelProviderPicker
+        client={client}
+        providers={providers}
+        selectedProvider={selectedProvider}
+        selectedModel={selectedModel}
+        onSelectProvider={handleSelectProvider}
+        onSelectModel={handleSelectModel}
+        onRefreshModels={(providerId) => {
+          void handleRefreshModels(providerId)
         }}
-        className="flex items-end gap-3"
-      >
-        <div className="flex-1">
-          <label htmlFor="chat-prompt" className="sr-only">
-            Prompt
-          </label>
-          <textarea
-            id="chat-prompt"
-            aria-label="Prompt"
-            rows={2}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ask OpenAgent..."
-            className="w-full resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-3 text-sm text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] focus:border-[var(--color-accent)] focus:outline-none"
-          />
-        </div>
-
-        {isBusy ? (
-          <button
-            type="button"
-            onClick={handleCancel}
-            className="rounded-lg border border-[var(--color-danger)] bg-[var(--color-danger)]/20 px-4 py-2.5 text-sm font-medium text-[var(--color-danger)] hover:bg-[var(--color-danger)]/30"
-          >
-            Cancel
-          </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={prompt.trim().length === 0}
-            className="rounded-lg bg-[var(--color-accent)] px-4 py-2.5 text-sm font-medium text-white hover:bg-[var(--color-accent-hover)] disabled:opacity-50"
-          >
-            Send
-          </button>
-        )}
-      </form>
+        isOpen={isPickerOpen}
+        onClose={() => setIsPickerOpen(false)}
+      />
     </section>
   )
 }

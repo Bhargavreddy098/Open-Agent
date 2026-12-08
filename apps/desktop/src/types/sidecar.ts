@@ -73,6 +73,8 @@ export interface ChatStreamState {
     readonly kind?: string
     readonly message: string
     readonly isRetryable?: boolean
+    readonly code?: string
+    readonly status?: number
   } | null
 }
 
