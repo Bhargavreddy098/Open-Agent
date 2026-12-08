@@ -1,13 +1,24 @@
 import { Stack } from "@astryxdesign/core/Stack"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  buildProviderRoster,
+  resolveEffectiveChatTarget,
+  useChatSession,
+  type ChatModelSelection,
+} from "./chat-session.ts"
 import { ChatPanel } from "./components/ChatPanel.tsx"
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx"
-import { SettingsView } from "./components/SettingsView.tsx"
+import { SettingsView, type SettingsTab } from "./components/SettingsView.tsx"
 import { Sidebar } from "./components/Sidebar.tsx"
+import { isMacPlatform } from "./design-tokens.ts"
 import { useModelCatalogs } from "./model-catalogs.ts"
+import { useProviderAliases } from "./provider-aliases.ts"
 import { createSidecarClient } from "./transport/sidecar-client.ts"
 import { createTauriIpcBridge, type SidecarIpcBridge } from "./transport/tauri-ipc.ts"
 import type { DiscoveredModelCatalog, ProviderSummary, SidecarStatus } from "./types/sidecar.ts"
+
+export type Surface = "chat" | "settings"
+export type { SettingsTab, ChatModelSelection }
 
 export interface AppProps {
   readonly ipc?: SidecarIpcBridge
@@ -15,21 +26,18 @@ export interface AppProps {
   readonly defaultProvidersOpen?: boolean
 }
 
-export interface ChatModelSelection {
-  readonly provider: string
-  readonly model: string
-}
-
 export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps): React.JSX.Element {
+  const [surface, setSurface] = useState<Surface>(defaultProvidersOpen ? "settings" : "chat")
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("models")
+  const [selectedProviderId, setSelectedProviderId] = useState<string | undefined>()
   const [providers, setProviders] = useState<ReadonlyArray<ProviderSummary>>([])
-  const [isRailOpen, setIsRailOpen] = useState(true)
-  const [chatReset, setChatReset] = useState(0)
-  const [chatSelection, setChatSelection] = useState<ChatModelSelection | undefined>()
+  const [hasLoadedProviders, setHasLoadedProviders] = useState(false)
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+  const [selection, setSelection] = useState<ChatModelSelection | undefined>()
   const [status, setStatus] = useState<SidecarStatus>({ state: "starting", restartCount: 0 })
   const [restartError, setRestartError] = useState<string>()
   const [isRestarting, setIsRestarting] = useState(false)
   const [restartVersion, setRestartVersion] = useState(0)
-  const [isSettingsOpen, setIsSettingsOpen] = useState(defaultProvidersOpen)
 
   const ipcBridge = useMemo(() => ipc ?? createTauriIpcBridge(), [ipc])
   const client = useMemo(
@@ -40,8 +48,23 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
       }),
     [ipcBridge, fetchImpl],
   )
-  const { catalogs, loadCatalog, clearCatalog } = useModelCatalogs(client)
+  const { catalogs, loadCatalog, clearCatalog, clearAllCatalogs } = useModelCatalogs(client)
+  const { aliases, commitAlias } = useProviderAliases()
+  const session = useChatSession({ client: () => client })
+  const isRestartingRef = useRef(false)
+  const prevSurfaceRef = useRef<Surface>(surface)
   const isPreview = ipcBridge.isBrowserPreview === true
+
+  useEffect(() => {
+    const wasSettings = prevSurfaceRef.current === "settings"
+    prevSurfaceRef.current = surface
+    if (wasSettings && surface === "chat") {
+      const target =
+        document.querySelector<HTMLButtonElement>('[data-settings-trigger="true"]') ??
+        document.querySelector<HTMLTextAreaElement>("main textarea")
+      target?.focus()
+    }
+  }, [surface])
 
   useEffect(() => {
     if (isPreview || isRestarting) return
@@ -76,8 +99,10 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
         const next = await client.listProviders()
         if (isCurrent()) {
           setProviders(next)
+          setHasLoadedProviders(true)
         }
       } catch (error: unknown) {
+        if (isCurrent()) setHasLoadedProviders(true)
         void error
       }
     },
@@ -102,63 +127,123 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
     }
   }, [providers, catalogs, loadCatalog, status.state, isRestarting, isPreview])
 
+  const roster = useMemo(
+    () => buildProviderRoster(providers, catalogs, aliases, { includeBuiltinDefaults: true }),
+    [providers, catalogs, aliases],
+  )
+
+  const effectiveTarget = useMemo(
+    () => resolveEffectiveChatTarget(roster, selection, catalogs),
+    [roster, selection, catalogs],
+  )
+
+  // Reconcile explicit selection when a previously selected provider disconnects or disappears
+  useEffect(() => {
+    if (!selection) return
+    const selectedEntry = roster.find((entry) => entry.providerId === selection.provider)
+    if (selectedEntry && selectedEntry.status !== "connected" && effectiveTarget) {
+      setSelection({
+        provider: effectiveTarget.provider.providerId,
+        model: effectiveTarget.model,
+      })
+    } else if (selectedEntry && selectedEntry.status !== "connected" && !effectiveTarget) {
+      setSelection(undefined)
+    }
+  }, [effectiveTarget, roster, selection])
+
   const handleModelsImported = useCallback(
     (providerId: string, catalog: DiscoveredModelCatalog): void => {
       const firstModel = catalog.models[0]?.id
       if (!firstModel) return
-      setChatSelection((previous) => previous ?? { provider: providerId, model: firstModel })
+      if (!effectiveTarget) {
+        setSelection({ provider: providerId, model: firstModel })
+      }
     },
-    [],
+    [effectiveTarget],
   )
 
   const handleUseModelInChat = useCallback((providerId: string, modelId: string): void => {
-    setChatSelection({ provider: providerId, model: modelId })
-    setIsSettingsOpen(false)
+    setSelection({ provider: providerId, model: modelId })
+    setSurface("chat")
   }, [])
 
+  const openModelSettings = useCallback((): void => {
+    setSettingsTab("models")
+    setSurface("settings")
+  }, [])
+
+  const handlePluginRegistryChange = useCallback(
+    async (removedPluginId?: string): Promise<void> => {
+      if (removedPluginId) {
+        clearCatalog(removedPluginId)
+      }
+      await reloadProviders()
+    },
+    [clearCatalog, reloadProviders],
+  )
+
   const restartSidecar = async (): Promise<void> => {
+    if (isPreview || isRestartingRef.current) return
+    isRestartingRef.current = true
     setIsRestarting(true)
     setRestartError(undefined)
+    session.stop("restart")
     try {
       await ipcBridge.restartSidecar()
       client.clearCachedConnection()
-      for (const provider of providers) clearCatalog(provider.providerId)
+      clearAllCatalogs()
       setRestartVersion((version) => version + 1)
+      await reloadProviders()
     } catch (error: unknown) {
       setRestartError(error instanceof Error ? error.message : "Could not restart the sidecar")
     } finally {
+      isRestartingRef.current = false
       setIsRestarting(false)
     }
   }
 
   useEffect(() => {
-    const isMac =
-      typeof navigator !== "undefined" && navigator.platform.toUpperCase().indexOf("MAC") >= 0
     const onKeyDown = (event: KeyboardEvent): void => {
-      const modifier = isMac ? event.metaKey : event.ctrlKey
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      const modifier = isMacPlatform() ? event.metaKey : event.ctrlKey
       if (modifier && event.key === ",") {
         event.preventDefault()
-        setIsSettingsOpen((open) => !open)
-      } else if (event.key === "Escape" && isSettingsOpen) {
+        setSurface((current) => (current === "chat" ? "settings" : "chat"))
+      } else if (event.key === "Escape" && surface === "settings") {
+        const hasOpenModal = Array.from(
+          document.querySelectorAll('dialog, [role="alertdialog"], [role="dialog"]'),
+        ).some((element) =>
+          element instanceof HTMLDialogElement
+            ? element.open
+            : !element.hasAttribute("hidden") && element.getAttribute("aria-hidden") !== "true",
+        )
+        if (hasOpenModal) return
         event.preventDefault()
-        setIsSettingsOpen(false)
+        setSurface("chat")
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [isSettingsOpen])
+  }, [surface])
 
   return (
     <ErrorBoundary>
-      {isSettingsOpen ? (
+      {surface === "settings" ? (
         <SettingsView
+          activeTab={settingsTab}
+          onTabChange={setSettingsTab}
+          selectedProviderId={selectedProviderId}
+          onSelectProvider={setSelectedProviderId}
+          roster={roster}
+          hasLoadedProviders={hasLoadedProviders}
+          onCommitAlias={commitAlias}
           client={client}
           ipc={ipcBridge}
-          providers={providers}
           catalogs={catalogs}
           loadCatalog={loadCatalog}
           clearCatalog={clearCatalog}
           reloadProviders={reloadProviders}
+          onPluginRegistryChange={handlePluginRegistryChange}
           onModelsImported={handleModelsImported}
           onUseModelInChat={handleUseModelInChat}
           sidecarStatus={status}
@@ -166,7 +251,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
           isRestarting={isRestarting}
           restartError={restartError}
           onRestartSidecar={restartSidecar}
-          onClose={() => setIsSettingsOpen(false)}
+          onClose={() => setSurface("chat")}
         />
       ) : (
         <Stack
@@ -175,31 +260,33 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
           height="100dvh"
           className="overflow-hidden bg-canvas text-ink"
         >
-          {isRailOpen && (
+          {isSidebarOpen && (
             <Sidebar
-              onNewChat={() => setChatReset((version) => version + 1)}
-              onSettings={() => setIsSettingsOpen(true)}
+              onNewChat={() => {
+                session.reset()
+                setSurface("chat")
+              }}
+              onSettings={() => setSurface("settings")}
               sidecarStatus={status}
               isPreview={isPreview}
               isRestarting={isRestarting}
             />
           )}
           <ChatPanel
-            client={client}
-            ipc={ipcBridge}
-            providers={providers}
+            session={session}
+            target={effectiveTarget}
+            roster={roster}
             catalogs={catalogs}
             loadCatalog={loadCatalog}
-            selection={chatSelection}
             onSelectModel={(nextProvider, nextModel) =>
-              setChatSelection({ provider: nextProvider, model: nextModel })
+              setSelection({ provider: nextProvider, model: nextModel })
             }
-            isWorkbenchOpen={false}
-            isRailOpen={isRailOpen}
-            onToggleRail={() => setIsRailOpen((open) => !open)}
-            onOpenProviders={() => setIsSettingsOpen(true)}
-            resetVersion={chatReset}
-            isReady={!isPreview && status.state === "running" && !isRestarting}
+            isRailOpen={isSidebarOpen}
+            onToggleRail={() => setIsSidebarOpen((open) => !open)}
+            onOpenModelSettings={openModelSettings}
+            ipc={ipcBridge}
+            isPreview={isPreview}
+            isRuntimeReady={!isPreview && status.state === "running" && !isRestarting}
           />
         </Stack>
       )}

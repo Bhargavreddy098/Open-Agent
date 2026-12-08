@@ -81,6 +81,7 @@ export const ensureDomGlobals = (): void => {
     "document",
     "navigator",
     "location",
+    "localStorage",
     "HTMLElement",
     "HTMLInputElement",
     "HTMLTextAreaElement",

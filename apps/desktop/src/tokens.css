@@ -12,29 +12,38 @@
   --color-border-control: var(--color-border-control);
   --color-ink: var(--color-text-primary);
   --color-secondary: var(--color-text-secondary);
+  --color-metadata: var(--color-text-disabled);
   --color-muted-ink: var(--color-text-secondary);
   --color-tertiary: var(--color-text-disabled);
   --color-tertiary-ink: var(--color-text-disabled);
   --color-accent: var(--color-accent);
+  --color-signal: var(--openagent-vermilion);
   --color-error: var(--color-text-error);
   --color-error-muted: var(--color-error-muted);
   --color-error-line: var(--color-border-red);
-  --color-prompt: var(--openagent-prompt);
   --font-mono: var(--font-family-code);
-  --shadow-composer: var(--openagent-composer-shadow);
-  --radius-composer: var(--radius-composer);
-  --container-transcript: 47.5rem;
+  --radius-swiss: 2px;
+  --container-transcript: 48rem;
   --container-settings-form: 40rem;
   --spacing-rail: 14.5rem;
   --spacing-settings: 13.75rem;
   --spacing-providers: 13.75rem;
+  --spacing-topbar: 3rem;
 }
 
 @layer base {
-  html { color-scheme: light; }
-  body { margin: 0; background: var(--color-background-surface); color: var(--color-text-primary); }
+  html {
+    color-scheme: light;
+    font-family: var(--font-family-body);
+  }
+  body {
+    margin: 0;
+    background: var(--color-background-surface);
+    color: var(--color-text-primary);
+    font-family: var(--font-family-body);
+  }
 
-  /* Sleek thin light scrollbars */
+  /* Crisp square hairline scrollbars */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-border-control) transparent;
@@ -50,24 +59,22 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background: var(--color-border-control);
-    border-radius: 9999px;
-    border: 2px solid transparent;
-    background-clip: content-box;
+    background: var(--color-border-emphasized);
+    border-radius: 0;
   }
 
   *::-webkit-scrollbar-thumb:hover {
     background: var(--color-text-disabled);
-    background-clip: content-box;
   }
 
   *::-webkit-scrollbar-corner {
     background: transparent;
   }
 
-  /* Focus visible for keyboard navigation */
+  /* Crisp 2px ink focus outline without shadow */
   *:focus-visible {
-    outline: none;
-    box-shadow: var(--shadow-focus);
+    outline: 2px solid var(--color-text-primary);
+    outline-offset: 2px;
+    box-shadow: none;
   }
 }

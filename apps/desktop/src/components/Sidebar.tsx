@@ -5,9 +5,9 @@ import { Kbd } from "@astryxdesign/core/Kbd"
 import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
+import { settingsShortcutLabel } from "../design-tokens.ts"
 import type { SidecarStatus } from "../types/sidecar.ts"
-import { TerminalGlyph } from "./ChatView.tsx"
-import { PlusIcon } from "./Icons.tsx"
+import { PlusIcon, TerminalGlyph } from "./Icons.tsx"
 
 interface SidebarProps {
   readonly onNewChat: () => void
@@ -17,12 +17,13 @@ interface SidebarProps {
   readonly isRestarting: boolean
 }
 
-const SIDECAR_STATUS_MAP = {
+export const SIDECAR_STATUS_MAP = {
   starting: { label: "Starting", variant: "warning" as const },
   running: { label: "Ready", variant: "success" as const },
   restarting: { label: "Restarting", variant: "warning" as const },
-  stopped: { label: "Offline", variant: "neutral" as const },
+  stopped: { label: "Stopped", variant: "neutral" as const },
   error: { label: "Error", variant: "error" as const },
+  preview: { label: "Browser preview", variant: "neutral" as const },
 } as const
 
 export function Sidebar({
@@ -32,10 +33,13 @@ export function Sidebar({
   isPreview,
   isRestarting,
 }: SidebarProps): React.JSX.Element {
-  const state = isPreview ? "stopped" : isRestarting ? "restarting" : sidecarStatus.state
-  const statusConfig = SIDECAR_STATUS_MAP[state]
-  const isMac =
-    typeof navigator !== "undefined" && navigator.platform.toUpperCase().indexOf("MAC") >= 0
+  const displayState = isPreview
+    ? "preview"
+    : isRestarting
+      ? "restarting"
+      : sidecarStatus.state
+  const statusConfig = SIDECAR_STATUS_MAP[displayState]
+  const shortcut = settingsShortcutLabel()
 
   return (
     <Stack
@@ -49,7 +53,7 @@ export function Sidebar({
         direction="horizontal"
         align="center"
         gap={2}
-        className="h-12 shrink-0 border-b border-line px-4"
+        className="h-topbar shrink-0 border-b border-line px-4"
       >
         <Icon icon={TerminalGlyph} size="sm" />
         <Text type="label" weight="semibold">
@@ -63,7 +67,6 @@ export function Sidebar({
           size="sm"
           width="100%"
           label="New Chat"
-          tooltip="Start a new in-memory conversation"
           icon={<Icon icon={PlusIcon} size="sm" />}
           onClick={onNewChat}
         />
@@ -73,7 +76,7 @@ export function Sidebar({
             Session
           </Text>
           <Text type="supporting" size="sm" color="secondary">
-            In-memory session · Not saved to disk
+            In-memory session · Cleared when closed
           </Text>
         </Stack>
       </Stack>
@@ -82,6 +85,7 @@ export function Sidebar({
 
       <Stack padding={3} gap={2} className="shrink-0">
         <Button
+          data-settings-trigger="true"
           variant="secondary"
           size="sm"
           width="100%"
@@ -89,18 +93,18 @@ export function Sidebar({
           icon={<Icon icon="wrench" size="sm" />}
           endContent={
             <StatusDot
-              {...statusConfig}
-              aria-hidden="true"
-              isPulsing={state === "starting" || state === "restarting"}
+              variant={statusConfig.variant}
+              label={statusConfig.label}
+              isPulsing={displayState === "starting" || displayState === "restarting"}
             />
           }
           onClick={onSettings}
         />
         <Stack direction="horizontal" align="center" justify="between" paddingInline={1}>
           <Text type="supporting" size="xsm" color="secondary">
-            Shortcut
+            Settings
           </Text>
-          <Kbd keys={isMac ? "⌘," : "Ctrl+,"} />
+          <Kbd keys={shortcut} />
         </Stack>
       </Stack>
     </Stack>

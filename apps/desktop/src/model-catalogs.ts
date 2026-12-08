@@ -1,6 +1,8 @@
 import { useCallback, useRef, useState } from "react"
 import type { SidecarClient } from "./transport/sidecar-client.ts"
-import type { DiscoveredModelCatalog } from "./types/sidecar.ts"
+import type { DiscoveredModelCatalog, ModelDiscoverySource } from "./types/sidecar.ts"
+
+export type ProvenanceLabel = "Live" | "Cached" | "Static fallback"
 
 export type Catalogs = Readonly<Partial<Record<string, {
   readonly catalog?: DiscoveredModelCatalog
@@ -13,11 +15,15 @@ export type LoadCatalog = (
   refresh?: boolean,
 ) => Promise<DiscoveredModelCatalog | undefined>
 
-export const CATALOG_LABELS = {
+export const CATALOG_LABELS: Readonly<Record<ModelDiscoverySource, ProvenanceLabel>> = {
   remote: "Live",
-  cache: "Cached · 5 min",
+  cache: "Cached",
   "static-fallback": "Static fallback",
-} as const
+}
+
+export function provenanceLabel(source: ModelDiscoverySource): ProvenanceLabel {
+  return CATALOG_LABELS[source]
+}
 
 export function useModelCatalogs(client: SidecarClient) {
   const [catalogs, setCatalogs] = useState<Catalogs>({})
@@ -29,7 +35,17 @@ export function useModelCatalogs(client: SidecarClient) {
     requests.current.set(providerId, request)
     setCatalogs((prev) => ({ ...prev, [providerId]: { ...prev[providerId], isLoading: true } }))
     try {
-      const catalog = await client.listProviderModels(providerId, refresh)
+      const rawCatalog = await client.listProviderModels(providerId, refresh)
+      const seenIds = new Set<string>()
+      const uniqueModels = rawCatalog.models.filter((model) => {
+        if (seenIds.has(model.id)) return false
+        seenIds.add(model.id)
+        return true
+      })
+      const catalog: DiscoveredModelCatalog = {
+        ...rawCatalog,
+        models: uniqueModels,
+      }
       if (requests.current.get(providerId) === request) {
         setCatalogs((prev) => ({ ...prev, [providerId]: { catalog, isLoading: false } }))
       }
@@ -60,5 +76,10 @@ export function useModelCatalogs(client: SidecarClient) {
     })
   }, [])
 
-  return { catalogs, loadCatalog, clearCatalog }
+  const clearAllCatalogs = useCallback(() => {
+    requests.current.clear()
+    setCatalogs({})
+  }, [])
+
+  return { catalogs, loadCatalog, clearCatalog, clearAllCatalogs }
 }

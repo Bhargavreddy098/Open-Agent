@@ -4,7 +4,7 @@ ensureDomGlobals()
 
 await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
-const { fireEvent, render, waitFor, within } = await import("@testing-library/react")
+const { act, fireEvent, render, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
 const { ErrorBoundary } = await import("../src/components/ErrorBoundary.tsx")
 const { Theme } = await import("@astryxdesign/core/theme")
@@ -63,7 +63,7 @@ const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
 
-const provider: ProviderSummary = {
+const connectedProvider: ProviderSummary = {
   providerId: "openai",
   name: "OpenAI",
   source: "builtin",
@@ -73,50 +73,52 @@ const provider: ProviderSummary = {
   defaultModel: "gpt-4o",
 }
 
-const nonChatResponse = (input: Parameters<typeof globalThis.fetch>[0]): Response | undefined => {
-  const path = new URL(String(input)).pathname
-  if (path === "/v1/providers") return Response.json({ providers: [provider] })
-  if (path === "/v1/providers/openai/models") return Response.json({
-    providerId: "openai", models: [], fetchedAt: Date.now(), source: "static-fallback",
-  })
-  return undefined
+const disconnectedProvider: ProviderSummary = {
+  providerId: "anthropic",
+  name: "Anthropic",
+  source: "builtin",
+  authMode: "none",
+  supportedAuthModes: ["apiKey"],
+  status: "disconnected",
 }
 
 describe("Desktop React streaming foundation", () => {
-  test("loads sidecar status badge, streams incremental SSE deltas, and handles Restart Sidecar", async () => {
-    let conn: SidecarConnection = {
-      baseUrl: "http://127.0.0.1:50001",
-      token: "token-1",
-    }
-    let currentStatus: SidecarStatus = {
-      state: "running",
-      port: 50001,
-      restartCount: 0,
-      lastError: null,
-    }
-
+  test("uses composer model picker (never lists disconnected providers), Enter/Shift+Enter, isComposing guard, incremental SSE, and usage", async () => {
+    const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50001", token: "token-1" }
+    const status: SidecarStatus = { state: "running", port: 50001, restartCount: 0, lastError: null }
     const ipc: SidecarIpcBridge = {
       getSidecarConnection: async () => conn,
-      getSidecarStatus: async () => currentStatus,
-      restartSidecar: async () => {
-        conn = { baseUrl: "http://127.0.0.1:50002", token: "token-2" }
-        currentStatus = { state: "running", port: 50002, restartCount: 0, lastError: null }
-        return conn
-      },
+      getSidecarStatus: async () => status,
+      restartSidecar: async () => conn,
       openExternalUrl: async () => {},
     }
 
-    const seenAuthHeaders: Array<string | null> = []
+    const seenPayloads: Array<Record<string, unknown>> = []
     const fetchMock = createFetchStub(async (input, init) => {
-      const response = nonChatResponse(input)
-      if (response) return response
-      const headers = new Headers(init?.headers)
-      seenAuthHeaders.push(headers.get("authorization"))
-      return createMockSseResponse([
-        'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"Hello "}\n\n',
-        'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"world!\\n\\n```ts\\nconst working = true\\n```"}\n\n',
-        'event: finish\ndata: {"type":"finish","finish":{"reason":"stop"},"usage":{"inputTokens":4,"outputTokens":2}}\n\n',
-      ])
+      const path = new URL(String(input)).pathname
+      if (path === "/v1/providers") {
+        return Response.json({ providers: [connectedProvider, disconnectedProvider] })
+      }
+      if (path === "/v1/providers/openai/models") {
+        return Response.json({
+          providerId: "openai",
+          models: [
+            { id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" },
+            { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "openai", kind: "language" },
+          ],
+          fetchedAt: Date.now(),
+          source: "remote",
+        })
+      }
+      if (path === "/v1/chat/stream") {
+        seenPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+        return createMockSseResponse([
+          'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"Hello "}\n\n',
+          'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"world!\\n\\n```ts\\nconst working = true\\n```"}\n\n',
+          'event: finish\ndata: {"type":"finish","finish":{"reason":"stop"},"usage":{"inputTokens":4,"outputTokens":2}}\n\n',
+        ])
+      }
+      return new Response(null, { status: 404 })
     })
 
     const view = render(
@@ -125,42 +127,52 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
-    // Sidecar status is now in the Settings button in the sidebar footer
-    const settingsButton = await view.findByRole("button", { name: /Settings/i })
-    expect(settingsButton).toBeTruthy()
+    // Wait for provider + target readiness, then open upward searchable model picker (disconnected providers excluded)
+    const topBar = view.container.querySelector("header")!
+    await within(topBar).findByText("OpenAI / gpt-4o")
+    const pickerButton = await view.findByRole("button", { name: /select model/i })
+    fireEvent.click(pickerButton)
+    const pickerDialog = await view.findByRole("dialog", { name: /select model and provider/i })
+    expect(within(pickerDialog).getByText("OpenAI")).toBeTruthy()
+    expect(within(pickerDialog).queryByText("Anthropic")).toBeNull()
 
-    // Clicking the Settings button opens the Settings view
-    fireEvent.click(settingsButton)
-    const settingsView = await view.findByRole("dialog", { name: "Settings" })
-    expect(within(settingsView).getByText("Sidecar")).toBeTruthy()
+    const search = within(pickerDialog).getByRole("searchbox")
+    fireEvent.change(search, { target: { value: "mini" } })
+    fireEvent.click(within(pickerDialog).getByRole("button", { name: /gpt-4o-mini/i }))
+    await waitFor(() =>
+      expect(Boolean(view.queryByRole("dialog", { name: /select model and provider/i }))).toBe(false),
+    )
 
-    // Find the Restart Sidecar button in the Sidecar tab
-    const sidecarTab = within(settingsView).getByRole("tab", { name: /Sidecar/i })
-    fireEvent.click(sidecarTab)
-
-    const restartBtn = await view.findByRole("button", { name: /Restart Sidecar/i })
-    fireEvent.click(restartBtn)
-
-    await waitFor(() => {
-      expect(view.getByText(/50002/)).toBeTruthy()
-    })
-
-    // Close settings and go back to chat
-    fireEvent.click(view.getByRole("button", { name: /Back to Chat/i }))
+    // Non-interactive top-bar chip reflects the active target
+    expect(within(topBar).getByText("OpenAI / gpt-4o-mini")).toBeTruthy()
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Hello" } })
+
+    // Shift+Enter inserts newline without submitting
     fireEvent.keyDown(prompt, { key: "Enter", shiftKey: true })
-    expect(seenAuthHeaders).toEqual([])
+    expect(seenPayloads).toEqual([])
+
+    // IME composition guards Enter and Ctrl+, shortcuts
+    fireEvent.keyDown(prompt, { key: "Enter", isComposing: true })
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true, isComposing: true })
+    expect(seenPayloads).toEqual([])
+    expect(view.queryByRole("region", { name: "Settings" })).toBeNull()
+
+    // Enter submits
     fireEvent.keyDown(prompt, { key: "Enter" })
     expect(await view.findByText("Hello world!")).toBeTruthy()
     expect(view.container.querySelector("pre code")?.textContent).toContain("const working = true")
     expect(view.getByRole("button", { name: /copy/i })).toBeTruthy()
     expect(view.getByText("6 tokens")).toBeTruthy()
-    expect(seenAuthHeaders).toEqual(["Bearer token-2"])
+    expect(seenPayloads[0]).toEqual({
+      provider: "openai",
+      model: "gpt-4o-mini",
+      prompt: "Hello",
+    })
   })
 
-  test("refreshes connection once on stale 401 and displays mid-stream SSE errors", async () => {
+  test("refreshes connection once on stale 401 and renders structured error banner inside assistant message", async () => {
     let fetchAttempt = 0
     const connections: Array<SidecarConnection> = [
       { baseUrl: "http://127.0.0.1:50100", token: "stale-token" },
@@ -186,8 +198,11 @@ describe("Desktop React streaming foundation", () => {
 
     const fetchUrls: Array<string> = []
     const fetchMock = createFetchStub(async (input) => {
-      const response = nonChatResponse(input)
-      if (response) return response
+      const path = new URL(String(input)).pathname
+      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
+      if (path === "/v1/providers/openai/models") {
+        return Response.json({ providerId: "openai", models: [], fetchedAt: Date.now(), source: "static-fallback" })
+      }
       fetchAttempt += 1
       fetchUrls.push(String(input))
       if (fetchAttempt === 1) {
@@ -207,45 +222,32 @@ describe("Desktop React streaming foundation", () => {
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
-    await waitFor(() => {
-      // Look for the Settings button in the sidebar
-      expect(view.getByRole("button", { name: /Settings/i })).toBeTruthy()
-    })
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Hello" } })
-    // Use the Send button inside the composer - it's the one with aria-label="Send"
-    const sendButton = view.getByLabelText("Send")
-    fireEvent.click(sendButton)
+    fireEvent.click(view.getByLabelText("Send"))
     expect(await view.findByText("Rate limit reached")).toBeTruthy()
+    expect(view.getByText("Partial")).toBeTruthy()
     expect(view.getByText(/Provider throttled.*HTTP 429.*Retry available/)).toBeTruthy()
     expect(fetchUrls.map((url) => new URL(url).port)).toEqual(["50100", "50101"])
   })
 
-  test("aborts in-flight stream on Cancel click and on component unmount", async () => {
+  test("aborts in-flight stream on Stop, Esc, New Chat, unmount, and discards stale chunks", async () => {
     let abortSignalsTriggered = 0
     const ipc: SidecarIpcBridge = {
-      getSidecarConnection: async () => ({
-        baseUrl: "http://127.0.0.1:50200",
-        token: "tok",
-      }),
-      getSidecarStatus: async () => ({
-        state: "running",
-        port: 50200,
-        restartCount: 0,
-        lastError: null,
-      }),
-      restartSidecar: async () => ({
-        baseUrl: "http://127.0.0.1:50200",
-        token: "tok",
-      }),
+      getSidecarConnection: async () => ({ baseUrl: "http://127.0.0.1:50200", token: "tok" }),
+      getSidecarStatus: async () => ({ state: "running", port: 50200, restartCount: 0, lastError: null }),
+      restartSidecar: async () => ({ baseUrl: "http://127.0.0.1:50200", token: "tok" }),
       openExternalUrl: async () => {},
     }
 
     const activeStreams: Array<ReturnType<typeof createControlledSseResponse>> = []
     const fetchMock = createFetchStub(async (input, init) => {
-      const response = nonChatResponse(input)
-      if (response) return response
+      const path = new URL(String(input)).pathname
+      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
+      if (path === "/v1/providers/openai/models") {
+        return Response.json({ providerId: "openai", models: [], fetchedAt: Date.now(), source: "static-fallback" })
+      }
       init?.signal?.addEventListener(
         "abort",
         () => {
@@ -253,9 +255,7 @@ describe("Desktop React streaming foundation", () => {
         },
         { once: true },
       )
-      const streamHandle = createControlledSseResponse({
-        onCancelOrAbort: () => {},
-      })
+      const streamHandle = createControlledSseResponse({ onCancelOrAbort: () => {} })
       activeStreams.push(streamHandle)
       streamHandle.pushChunk('event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"Working..."}\n\n')
       return streamHandle.response
@@ -266,68 +266,77 @@ describe("Desktop React streaming foundation", () => {
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
-    await waitFor(() => {
-      // Find the Settings button in the sidebar (not the Settings view)
-      const sidebar = view.getByLabelText(/Navigation/i)
-      within(sidebar).getByRole("button", { name: /Settings/i })
-    })
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
-    fireEvent.change(prompt, { target: { value: "Test cancellation" } })
-    // Click the Send button inside the composer (aria-label="Send")
-    const sendButton = view.getByLabelText("Send")
-    fireEvent.click(sendButton)
+    fireEvent.change(prompt, { target: { value: "Stop via Esc" } })
+    fireEvent.click(view.getByLabelText("Send"))
     expect(await view.findByText("Working...")).toBeTruthy()
-    fireEvent.keyDown(prompt, { key: "Escape" })
+
+    // Stop via Esc discards late chunks
+    fireEvent.keyDown(window, { key: "Escape" })
     await waitFor(() => expect(abortSignalsTriggered).toBe(1))
+    act(() => {
+      try {
+        activeStreams[0]?.pushChunk('event: text-delta\ndata: {"type":"text-delta","id":"t0","text":" STALE"}\n\n')
+      } catch (error: unknown) {
+        expect(error).toBeInstanceOf(Error)
+      }
+    })
+    expect(view.queryByText(/STALE/)).toBeNull()
     await view.findByLabelText("Send")
 
-    fireEvent.change(prompt, { target: { value: "Test reset" } })
+    // Stop via Stop button
+    fireEvent.change(prompt, { target: { value: "Stop via button" } })
     fireEvent.click(view.getByLabelText("Send"))
     await waitFor(() => expect(activeStreams).toHaveLength(2))
-    fireEvent.click(view.getByRole("button", { name: "New Chat" }))
+    fireEvent.click(await view.findByRole("button", { name: "Stop" }))
     await waitFor(() => expect(abortSignalsTriggered).toBe(2))
-    expect(view.queryByText("Test reset")).toBeNull()
-    expect(view.queryByText("Test cancellation")).toBeNull()
 
-    fireEvent.change(prompt, { target: { value: "Test teardown" } })
+    // Reset via New Chat preserves active selection while clearing transcript
+    fireEvent.change(prompt, { target: { value: "Test reset" } })
     fireEvent.click(view.getByLabelText("Send"))
     await waitFor(() => expect(activeStreams).toHaveLength(3))
+    fireEvent.click(view.getByRole("button", { name: "New Chat" }))
+    await waitFor(() => expect(abortSignalsTriggered).toBe(3))
+    expect(view.queryByText("Test reset")).toBeNull()
+    expect(view.queryByText("Stop via Esc")).toBeNull()
+
+    // Unmount aborts
+    fireEvent.change(prompt, { target: { value: "Test teardown" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    await waitFor(() => expect(activeStreams).toHaveLength(4))
     view.unmount()
-    expect(abortSignalsTriggered).toBe(3)
+    expect(abortSignalsTriggered).toBe(4)
   })
 
-  test("opens the browser preview status without attempting IPC or HTTP", async () => {
+  test("disables composer and routes empty state to Settings Models when no target is ready, and shows zero-call preview notice", async () => {
     let fetches = 0
-    const view = render(
+    const previewView = render(
       <Theme theme={themes[defaultThemeSlug]} mode="light">
-        <App fetchImpl={createFetchStub(async () => {
-          fetches += 1
-          return new Response(null, { status: 500 })
-        })} />
+        <App
+          fetchImpl={createFetchStub(async () => {
+            fetches += 1
+            return new Response(null, { status: 500 })
+          })}
+        />
       </Theme>,
     )
-    // In browser preview, the sidebar shows "Settings" with an offline status
-    const sidebar = view.getByLabelText(/Navigation/i)
-    const settingsButton = within(sidebar).getByRole("button", { name: /Settings/i })
-    fireEvent.click(settingsButton)
-    // Click the Sidecar tab to see the browser preview message
-    const settingsView = await view.findByRole("dialog", { name: "Settings" })
-    const sidecarTab = within(settingsView).getByRole("tab", { name: /Sidecar/i })
-    fireEvent.click(sidecarTab)
-    // Use getByText for the banner text
-    expect(view.getByText("Browser Preview")).toBeTruthy()
-    expect(view.getByText(/Tauri native runtime is unavailable/i)).toBeTruthy()
-    expect(view.queryByRole("button", { name: "Restart Sidecar" })).toBeNull()
+
+    expect(previewView.getByText("Browser preview")).toBeTruthy()
+    const previewPrompt = previewView.getByLabelText(/prompt/i) as HTMLTextAreaElement
+    expect(previewPrompt.getAttribute("aria-disabled")).toBe("true")
+    expect(previewPrompt.readOnly).toBe(true)
+    const setupButton = previewView.getByRole("button", { name: /set up a provider/i })
+    fireEvent.click(setupButton)
+    const settingsRegion = await previewView.findByRole("region", { name: "Settings" })
+    expect(within(settingsRegion).getByRole("tab", { name: "Models" }).getAttribute("aria-selected")).toBe("true")
     expect(fetches).toBe(0)
   })
 
-  test("ErrorBoundary catches render failures and supports reset", () => {
+  test("ErrorBoundary catches render failures and supports recovery", () => {
     let shouldThrow = true
     const FlakyChild = (): React.JSX.Element => {
-      if (shouldThrow) {
-        throw new Error("Simulated UI explosion")
-      }
+      if (shouldThrow) throw new Error("Simulated UI explosion")
       return <div>Recovered view</div>
     }
 
@@ -350,5 +359,95 @@ describe("Desktop React streaming foundation", () => {
     } finally {
       console.error = consoleErr
     }
+  })
+
+  test("aborts active stream before Restart Sidecar, preserves partial transcript with restart banner, and streams on new port (US6)", async () => {
+    let conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50250", token: "tok-before" }
+    let status: SidecarStatus = { state: "running", port: 50250, restartCount: 0, lastError: null }
+    let abortCount = 0
+    const seenAuthHeaders: Array<string | null> = []
+    let chatCall = 0
+    let activeStream!: ReturnType<typeof createControlledSseResponse>
+
+    const ipc: SidecarIpcBridge = {
+      getSidecarConnection: async () => conn,
+      getSidecarStatus: async () => status,
+      restartSidecar: async () => {
+        expect(abortCount).toBe(1)
+        conn = { baseUrl: "http://127.0.0.1:50251", token: "tok-after" }
+        status = { state: "running", port: 50251, restartCount: 1, lastError: null }
+        return conn
+      },
+      openExternalUrl: async () => {},
+    }
+
+    const fetchMock = createFetchStub(async (input, init) => {
+      const path = new URL(String(input)).pathname
+      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
+      if (path === "/v1/providers/openai/models") {
+        return Response.json({
+          providerId: "openai",
+          models: [{ id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" }],
+          fetchedAt: Date.now(),
+          source: "remote",
+        })
+      }
+      if (path === "/v1/chat/stream") {
+        chatCall += 1
+        seenAuthHeaders.push(new Headers(init?.headers).get("authorization"))
+        if (chatCall === 1) {
+          init?.signal?.addEventListener("abort", () => {
+            abortCount += 1
+          })
+          activeStream = createControlledSseResponse({ onCancelOrAbort: () => {} })
+          activeStream.pushChunk(
+            'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"Partial before restart"}\n\n',
+          )
+          return activeStream.response
+        }
+        return createMockSseResponse([
+          'event: text-delta\ndata: {"type":"text-delta","id":"t1","text":"Recovered reply"}\n\n',
+          'event: finish\ndata: {"type":"finish","finish":{"reason":"stop"}}\n\n',
+        ])
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <App ipc={ipc} fetchImpl={fetchMock} />
+      </Theme>,
+    )
+
+    const topBar = view.container.querySelector("header")!
+    await within(topBar).findByText("OpenAI / gpt-4o")
+    const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
+    fireEvent.change(prompt, { target: { value: "Mid-stream restart" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    await waitFor(() =>
+      expect(view.getByRole("article", { name: "OpenAgent" }).textContent).toContain(
+        "Partial before restart",
+      ),
+    )
+
+    // Open Settings -> Sidecar tab and click Restart Sidecar
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true })
+    const settingsRegion = await view.findByRole("region", { name: "Settings" })
+    fireEvent.click(within(settingsRegion).getByRole("tab", { name: "Sidecar" }))
+    fireEvent.click(await within(settingsRegion).findByRole("button", { name: /restart sidecar/i }))
+    await waitFor(() => expect(within(settingsRegion).getByText("127.0.0.1:50251")).toBeTruthy())
+    expect(abortCount).toBe(1)
+
+    // Return to Chat: partial reply & restart interruption banner preserved, ready to stream again
+    fireEvent.click(within(settingsRegion).getByRole("button", { name: /back to chat/i }))
+    expect(await view.findByText("Partial before restart")).toBeTruthy()
+    expect(view.getByText(/Response stopped while the local runtime restarted/)).toBeTruthy()
+    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+
+    fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "After restart" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    expect(await view.findByText("Recovered reply")).toBeTruthy()
+    expect(seenAuthHeaders).toEqual(["Bearer tok-before", "Bearer tok-after"])
+    view.unmount()
   })
 })

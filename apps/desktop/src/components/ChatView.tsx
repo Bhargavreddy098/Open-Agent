@@ -8,29 +8,30 @@ import { Spinner } from "@astryxdesign/core/Spinner"
 import { Stack } from "@astryxdesign/core/Stack"
 import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef, useState } from "react"
+import type { EffectiveChatTarget } from "../chat-session.ts"
+import { escapeShortcutLabel } from "../design-tokens.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
 import type { ChatMessage } from "../types/sidecar.ts"
+import { TerminalGlyph } from "./Icons.tsx"
 
 interface ChatViewProps {
   readonly messages: ReadonlyArray<ChatMessage>
-  readonly model: string | undefined
-  readonly hasProvider: boolean
+  readonly target: EffectiveChatTarget | undefined
+  readonly isPreview: boolean
   readonly ipc: SidecarIpcBridge
-  readonly onOpenProviders: () => void
+  readonly onOpenModelSettings: () => void
 }
 
 export function ChatView({
   messages,
-  model,
-  hasProvider,
+  target,
+  isPreview,
   ipc,
-  onOpenProviders,
+  onOpenModelSettings,
 }: ChatViewProps): React.JSX.Element {
   const viewport = useRef<HTMLElement>(null)
   const followStream = useRef(true)
   const [linkError, setLinkError] = useState<string>()
-  const isMac =
-    typeof navigator !== "undefined" && navigator.platform.toUpperCase().indexOf("MAC") >= 0
 
   useEffect(() => {
     const element = viewport.current
@@ -38,13 +39,19 @@ export function ChatView({
       followStream.current = true
       setLinkError(undefined)
     }
-    if (element && followStream.current) element.scrollTop = element.scrollHeight
+    if (element && followStream.current) {
+      element.scrollTop = element.scrollHeight
+    }
   }, [messages])
 
   const openLink = async (href: string): Promise<void> => {
     try {
+      const parsed = new URL(href)
+      if (parsed.protocol !== "https:") {
+        throw new Error("Only https:// links can be opened externally")
+      }
       if (!ipc.openExternalUrl) return
-      await ipc.openExternalUrl(href)
+      await ipc.openExternalUrl(parsed.toString())
       setLinkError(undefined)
     } catch (error: unknown) {
       setLinkError(error instanceof Error ? error.message : "Could not open the link")
@@ -70,18 +77,27 @@ export function ChatView({
           gap={3}
           className="mx-auto w-full max-w-transcript flex-1 px-6 py-8 text-center"
         >
-          <div className="flex size-11 items-center justify-center rounded-lg border border-line bg-pane">
+          {isPreview && (
+            <Banner
+              status="info"
+              title="Browser preview"
+              description="Native desktop controls and live provider requests are disabled outside Tauri."
+              elevation="none"
+            />
+          )}
+
+          <div className="flex size-10 items-center justify-center rounded-[2px] border border-line bg-pane">
             <Icon icon={TerminalGlyph} size="md" />
           </div>
+
           <Heading level={2}>Start a chat</Heading>
-          {hasProvider ? (
+
+          {target ? (
             <>
-              {model && (
-                <Text type="code" size="sm" color="secondary">
-                  {model}
-                </Text>
-              )}
-              <Stack direction="horizontal" justify="center" wrap="wrap" gap={3}>
+              <Text type="code" size="sm" color="secondary">
+                {target.provider.displayName} / {target.model}
+              </Text>
+              <Stack direction="horizontal" justify="center" wrap="wrap" gap={4}>
                 <Text type="supporting" size="sm" color="secondary">
                   <Kbd keys="Enter" /> Send
                 </Text>
@@ -89,21 +105,21 @@ export function ChatView({
                   <Kbd keys="Shift+Enter" /> New line
                 </Text>
                 <Text type="supporting" size="sm" color="secondary">
-                  <Kbd keys={isMac ? "⎋" : "Esc"} /> Stop
+                  <Kbd keys={escapeShortcutLabel()} /> Stop
                 </Text>
               </Stack>
             </>
           ) : (
             <Stack gap={3} align="center" paddingBlockStart={1}>
               <Text type="supporting" size="sm" color="secondary">
-                Connect a provider and fetch models to begin.
+                Connect a provider and select a model in Settings before sending prompts.
               </Text>
               <Button
-                label="Open Model Settings"
+                label="Set up a provider"
                 variant="primary"
                 size="sm"
                 endContent={<Icon icon="chevronRight" size="sm" />}
-                onClick={onOpenProviders}
+                onClick={onOpenModelSettings}
               />
             </Stack>
           )}
@@ -117,7 +133,7 @@ export function ChatView({
                 as="article"
                 aria-label="You"
                 padding={3}
-                className="max-w-full self-end rounded-xl border border-line bg-tint px-4 py-3"
+                className="max-w-full self-end rounded-[2px] border border-line bg-pane px-4 py-3"
               >
                 <Text className="whitespace-pre-wrap wrap-anywhere text-[14px] leading-relaxed text-ink">
                   {message.content}
@@ -142,7 +158,7 @@ export function ChatView({
                     </Markdown>
                   )}
                   {message.isStreaming && (
-                    <Stack direction="horizontal" gap={2} align="center">
+                    <Stack direction="horizontal" gap={2} align="center" aria-live="polite">
                       <Spinner size="sm" />
                       <Text type="supporting" size="sm" color="secondary">
                         {message.content ? "Streaming reply" : "Waiting for reply"}
@@ -153,16 +169,19 @@ export function ChatView({
                     <div role="alert">
                       <Banner
                         status="error"
+                        elevation="none"
                         title={
                           message.error.status === 429 || message.error.kind === "rate-limit"
                             ? "Rate limit reached"
-                            : "Reply interrupted"
+                            : message.error.kind === "restart"
+                              ? "Runtime restarted"
+                              : "Reply interrupted"
                         }
                         description={[
                           message.error.message,
-                          message.error.code ?? message.error.kind,
-                          message.error.status ? "HTTP " + message.error.status : "",
-                          message.error.isRetryable ? "Retry available" : "Not retryable",
+                          message.error.code ? `Code ${message.error.code}` : "",
+                          message.error.status ? `HTTP ${message.error.status}` : "",
+                          message.error.isRetryable ? "Retry available" : "",
                         ]
                           .filter(Boolean)
                           .join(" · ")}
@@ -173,29 +192,9 @@ export function ChatView({
               )
             ),
           )}
-          {linkError && (
-            <Banner status="warning" title="Could not open the link" description={linkError} />
-          )}
+          {linkError && <Banner status="error" elevation="none" title={linkError} />}
         </Stack>
       )}
     </Stack>
-  )
-}
-
-export function TerminalGlyph(): React.JSX.Element {
-  return (
-    <svg
-      viewBox="0 0 20 20"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="m4 6 4 4-4 4m7 0h5" />
-    </svg>
   )
 }
