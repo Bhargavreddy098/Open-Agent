@@ -64,18 +64,7 @@ export interface ChatMessage {
   readonly role: "user" | "assistant"
   readonly content: string
   readonly isStreaming?: boolean
-}
-
-export interface ChatStreamState {
-  readonly status: "idle" | "connecting" | "streaming" | "error"
-  readonly messages: ReadonlyArray<ChatMessage>
-  readonly error: {
-    readonly kind?: string
-    readonly message: string
-    readonly isRetryable?: boolean
-    readonly code?: string
-    readonly status?: number
-  } | null
+  readonly error?: SidecarSseError
 }
 
 export type ProviderConnectionStatus =

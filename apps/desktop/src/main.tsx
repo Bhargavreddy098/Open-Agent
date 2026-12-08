@@ -11,7 +11,7 @@ const rootElement = document.getElementById("root")
 if (rootElement !== null) {
   createRoot(rootElement).render(
     <React.StrictMode>
-      <Theme theme={themes[defaultThemeSlug]} mode="dark">
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
         <App />
       </Theme>
     </React.StrictMode>,

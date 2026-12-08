@@ -1,0 +1,100 @@
+import { defineTheme } from "@astryxdesign/core/theme"
+import { neutralTheme } from "@astryxdesign/theme-neutral"
+
+export const openagentTheme = defineTheme({
+  name: "openagent",
+  extends: neutralTheme,
+  localTokens: {
+    "--openagent-prompt": "#F4F4F6",
+    "--openagent-composer-shadow": "0 2px 8px rgba(0,0,0,0.04)",
+    "--openagent-rail-width": "232px",
+    "--openagent-settings-sidebar-width": "232px",
+    "--openagent-provider-column-width": "240px",
+    "--radius-composer": "0.75rem",
+  },
+  tokens: {
+    "--font-family-body": 'Inter, "Segoe UI", system-ui, sans-serif',
+    "--font-family-heading": 'Inter, "Segoe UI", system-ui, sans-serif',
+    "--font-family-code": '"JetBrains Mono", Consolas, ui-monospace, monospace',
+    "--color-background-body": "#FFFFFF",
+    "--color-background-surface": "#FFFFFF",
+    "--color-background-card": "#FFFFFF",
+    "--color-background-popover": "#FFFFFF",
+    "--color-background-muted": "#F8F8FA",
+    "--color-background-gray": "#EFEFF3",
+    "--color-neutral": "#EFEFF3",
+    "--color-overlay": "rgba(0,0,0,0.20)",
+    "--color-overlay-hover": "#EFEFF3",
+    "--color-text-primary": "#111113",
+    "--color-text-secondary": "#52525B",
+    "--color-text-disabled": "#8E8E98",
+    "--color-accent": "#18181B",
+    "--color-accent-muted": "#EFEFF3",
+    "--color-on-accent": "#FFFFFF",
+    "--color-border": "#E6E6EA",
+    "--color-border-emphasized": "#DCDCE2",
+    "--color-border-control": "#D4D4DC",
+    "--color-success": "#065F46",
+    "--color-success-muted": "#ECFDF5",
+    "--color-text-success": "#065F46",
+    "--color-on-success-muted": "#065F46",
+    "--color-warning": "#92400E",
+    "--color-on-warning": "#FFFFFF",
+    "--color-warning-muted": "#FFFBEB",
+    "--color-text-warning": "#92400E",
+    "--color-on-warning-muted": "#92400E",
+    "--color-error": "#B91C1C",
+    "--color-error-muted": "#FEF2F2",
+    "--color-text-error": "#991B1B",
+    "--color-on-error-muted": "#991B1B",
+    "--color-border-red": "#FECACA",
+    "--color-border-blue": "#BFDBFE",
+    "--color-info": "#1D4ED8",
+    "--color-info-muted": "#EFF6FF",
+    "--color-text-info": "#1D4ED8",
+    "--color-on-info-muted": "#1D4ED8",
+    "--radius-element": "0.375rem",
+    "--radius-chat": "0.625rem",
+    "--shadow-low": "0 1px 2px rgba(0,0,0,0.03)",
+    "--shadow-med": "0 1px 3px rgba(0,0,0,0.04)",
+    "--shadow-high": "0 8px 24px rgba(0,0,0,0.08)",
+  },
+  components: {
+    button: {
+      "variant:primary": { ":hover": { backgroundColor: "#27272A" } },
+      "variant:secondary": {
+        backgroundColor: "#FFFFFF",
+        borderColor: "#DCDCE2",
+        color: "#111113",
+        boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+        ":hover": { backgroundColor: "#F2F2F5" },
+      },
+    },
+    dialog: {
+      base: { borderColor: "var(--color-border)" },
+    },
+    "code-block": {
+      base: { "--color-syntax-background": "var(--color-background-muted)" },
+    },
+    input: {
+      base: {
+        backgroundColor: "#FFFFFF",
+        borderColor: "#D4D4DC",
+        color: "#111113",
+        ":focus": {
+          borderColor: "#18181B",
+          boxShadow: "0 0 0 3px rgba(24,24,27,0.06)",
+        },
+      },
+    },
+    popover: {
+      base: {
+        backgroundColor: "#FFFFFF",
+        borderColor: "#DCDCE2",
+        boxShadow: "0 8px 24px rgba(0,0,0,0.08)",
+      },
+    },
+  },
+})
+
+export const colorModes = ["light"] as const

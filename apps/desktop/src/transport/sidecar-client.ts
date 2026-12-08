@@ -14,13 +14,14 @@ import type {
 } from "../types/sidecar.ts"
 import type { SidecarIpcBridge } from "./tauri-ipc.ts"
 
-export interface ChatStreamRequest {
-  readonly prompt: string
+export type ChatStreamRequest = {
   readonly system?: string
   readonly provider?: string
   readonly model?: string
-  readonly messages?: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }>
-}
+} & (
+  | { readonly prompt: string; readonly messages?: never }
+  | { readonly prompt?: never; readonly messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }> }
+)
 
 export interface StreamChatOptions {
   readonly signal: AbortSignal

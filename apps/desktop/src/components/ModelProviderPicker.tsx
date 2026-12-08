@@ -1,241 +1,120 @@
 import { Badge } from "@astryxdesign/core/Badge"
 import { Button } from "@astryxdesign/core/Button"
-import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog"
-import { Divider } from "@astryxdesign/core/Divider"
+import { Icon } from "@astryxdesign/core/Icon"
+import { IconButton } from "@astryxdesign/core/IconButton"
 import { Kbd } from "@astryxdesign/core/Kbd"
 import { List, ListItem } from "@astryxdesign/core/List"
+import { Popover } from "@astryxdesign/core/Popover"
+import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
-import { useEffect, useState } from "react"
-import type { SidecarClient } from "../transport/sidecar-client.ts"
-import type { DiscoveredModelRecord, ProviderSummary } from "../types/sidecar.ts"
+import { useState } from "react"
+import { CATALOG_LABELS, type Catalogs, type LoadCatalog } from "../model-catalogs.ts"
+import type { ProviderSummary } from "../types/sidecar.ts"
 
 interface ModelProviderPickerProps {
-  readonly client: SidecarClient
   readonly providers: ReadonlyArray<ProviderSummary>
+  readonly catalogs: Catalogs
+  readonly loadCatalog: LoadCatalog
   readonly selectedProvider: string
-  readonly selectedModel: string
-  readonly onSelectProvider: (providerId: string) => void
-  readonly onSelectModel: (modelId: string) => void
-  readonly onRefreshModels: (providerId: string) => void
+  readonly selectedModel: string | undefined
   readonly isOpen: boolean
-  readonly onClose: () => void
-}
-
-interface GroupedModels {
-  provider: ProviderSummary
-  models: ReadonlyArray<DiscoveredModelRecord>
-  isLoading: boolean
-  catalogSource?: "remote" | "cache" | "static-fallback"
-  catalogWarning?: string | undefined
-}
-
-const SOURCE_BADGE_LABELS: Record<
-  "remote" | "cache" | "static-fallback",
-  { label: string; variant: "success" | "warning" }
-> = {
-  remote: { label: "Live", variant: "success" },
-  cache: { label: "Cached", variant: "warning" },
-  "static-fallback": { label: "Static Fallback", variant: "warning" },
+  readonly onOpenChange: (open: boolean) => void
+  readonly onSelect: (providerId: string, modelId: string) => void
 }
 
 export function ModelProviderPicker({
-  client,
-  providers,
-  selectedProvider,
-  selectedModel,
-  onSelectProvider,
-  onSelectModel,
-  onRefreshModels,
-  isOpen,
-  onClose,
+  providers, catalogs, loadCatalog, selectedProvider, selectedModel, isOpen, onOpenChange, onSelect,
 }: ModelProviderPickerProps): React.JSX.Element {
-  const [groups, setGroups] = useState<ReadonlyArray<GroupedModels>>([])
-  const [searchQuery, setSearchQuery] = useState("")
-  const [focusedIndex, setFocusedIndex] = useState(0)
-
-  useEffect(() => {
-    if (!isOpen) return
-
-    const loadAllModels = async (): Promise<void> => {
-      const connectedProviders = providers.filter((p) => p.status === "connected")
-      const newGroups: GroupedModels[] = []
-
-      for (const provider of connectedProviders) {
-        try {
-          const catalog = await client.listProviderModels(provider.providerId)
-          newGroups.push({
-            provider,
-            models: catalog.models,
-            isLoading: false,
-            catalogSource: catalog.source,
-            catalogWarning: catalog.warning,
-          })
-        } catch (err: unknown) {
-          void err
-          newGroups.push({
-            provider,
-            models: [],
-            isLoading: false,
-            catalogSource: "static-fallback",
-            catalogWarning: "Failed to load models",
-          })
-        }
-      }
-
-      setGroups(newGroups)
-      setFocusedIndex(0)
-    }
-
-    void loadAllModels()
-  }, [isOpen, client, providers])
-
-  const allModels = groups.flatMap((g) =>
-    g.models.map((m) => ({
-      provider: g.provider,
-      model: m,
-      catalogSource: g.catalogSource,
-      catalogWarning: g.catalogWarning,
-    })),
-  )
-
-  const filteredModels = searchQuery
-    ? allModels.filter(
-        (item) =>
-          item.model.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (item.model.name?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
-          item.provider.name.toLowerCase().includes(searchQuery.toLowerCase()),
-      )
-    : allModels
-
-  useEffect(() => {
-    if (!isOpen) return
-
-    const handleKeyDown = (e: KeyboardEvent): void => {
-      const maxIndex = Math.max(0, filteredModels.length - 1)
-
-      if (e.key === "ArrowDown") {
-        e.preventDefault()
-        setFocusedIndex((prev) => Math.min(prev + 1, maxIndex))
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault()
-        setFocusedIndex((prev) => Math.max(prev - 1, 0))
-      } else if (e.key === "Enter") {
-        e.preventDefault()
-        const item = filteredModels[focusedIndex]
-        if (item) {
-          onSelectProvider(item.provider.providerId)
-          onSelectModel(item.model.id)
-          onClose()
-        }
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown)
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown)
-    }
-  }, [isOpen, filteredModels, focusedIndex, onClose, onSelectProvider, onSelectModel])
+  const [query, setQuery] = useState("")
+  const search = query.trim().toLowerCase()
+  const groups = providers.map((provider) => {
+    const entry = catalogs[provider.providerId]
+    const ids = entry?.catalog?.models.map(({ id }) => id)
+      ?? (provider.defaultModel ? [provider.defaultModel] : [])
+    const models = ids.filter((id) => (provider.name + " " + provider.providerId + " " + id).toLowerCase().includes(search))
+    return { provider, entry, models }
+  }).filter(({ models }) => !search || models.length > 0)
 
   return (
-    <Dialog
+    <Popover
+      label="Select model and provider"
+      placement="above"
+      width="min(380px, 90vw)"
+      padding={2}
       isOpen={isOpen}
       onOpenChange={(open) => {
-        if (!open) onClose()
+        if (!open) setQuery("")
+        onOpenChange(open)
       }}
-      width={520}
-      maxHeight="500px"
-    >
-      <DialogHeader
-        title="Select model and provider"
-        endContent={<Kbd keys="Esc" />}
-        onOpenChange={(open) => {
-          if (!open) onClose()
-        }}
-      />
-
-      <div className="space-y-3 pt-3">
-        <TextInput
-          label="Search models"
-          isLabelHidden
-          value={searchQuery}
-          onChange={(val) => {
-            setSearchQuery(val)
-            setFocusedIndex(0)
-          }}
-          placeholder="Search models... (⌘/ to focus)"
-          width="100%"
-          hasAutoFocus
-          startIcon={
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <circle cx="8" cy="8" r="6" />
-              <path d="M11 11l4 4" />
-            </svg>
-          }
-        />
-
-        <div className="max-h-[340px] overflow-y-auto">
-          {filteredModels.length === 0 ? (
-            <div className="p-6 text-center">
-              <Text type="supporting" size="sm" color="secondary">
-                {searchQuery ? "No matching models" : "No models available. Connect a provider first."}
-              </Text>
-            </div>
-          ) : (
-            <List density="compact" edge="flush">
-              {filteredModels.map((item) => {
-                const isSelected =
-                  selectedProvider === item.provider.providerId && selectedModel === item.model.id
-                const sourceMeta = item.catalogSource ? SOURCE_BADGE_LABELS[item.catalogSource] : null
-                return (
-                  <ListItem
-                    key={`${item.provider.providerId}:${item.model.id}`}
-                    itemKey={`${item.provider.providerId}:${item.model.id}`}
-                    isSelected={isSelected}
-                    label={
-                      <span className="flex items-center gap-2">
-                        <Text weight="medium">{item.model.name ?? item.model.id}</Text>
-                        <Text type="code" size="xsm" color="secondary">
-                          {item.model.id}
-                        </Text>
-                      </span>
-                    }
-                    description={
-                      <span className="flex items-center gap-1.5">
-                        <Text type="supporting" size="xsm" color="secondary">
-                          {item.provider.name}
-                        </Text>
-                        {sourceMeta && <Badge variant={sourceMeta.variant} label={sourceMeta.label} />}
-                      </span>
-                    }
-                    startContent={<StatusDot variant="success" label="Connected" />}
-                    endContent={isSelected ? <Badge variant="success" label="Active" /> : undefined}
-                    onClick={() => {
-                      onSelectProvider(item.provider.providerId)
-                      onSelectModel(item.model.id)
-                      onClose()
-                    }}
-                  />
-                )
-              })}
-            </List>
-          )}
-        </div>
-
-        {selectedProvider && (
-          <>
-            <Divider />
-            <Button
-              variant="secondary"
-              size="sm"
-              width="100%"
-              label="Refresh Models"
-              onClick={() => onRefreshModels(selectedProvider)}
-            />
-          </>
-        )}
-      </div>
-    </Dialog>
+      content={
+        <Stack gap={2}>
+          <TextInput
+            type="search" label="Search models or providers" placeholder="Search models or providers"
+            size="sm" startIcon="search" isLabelHidden hasAutoFocus value={query} onChange={setQuery}
+            onEnter={() => {
+              const [group] = groups
+              const first = group?.models[0]
+              if (first && groups.reduce((count, item) => count + item.models.length, 0) === 1) {
+                onSelect(group.provider.providerId, first)
+                setQuery("")
+              }
+            }}
+          />
+          <Stack gap={2} className="max-h-72 overflow-y-auto overscroll-contain">
+            {!groups.length && <Text size="sm" color="secondary" className="p-2">No matching models</Text>}
+            {groups.map(({ provider, entry, models }) => (
+              <Stack key={provider.providerId} gap={1} className="border-t border-line pt-1">
+                <Stack direction="horizontal" align="center" justify="between" gap={2} className="pl-2">
+                  <Text type="label" size="sm" weight="semibold">{provider.name}</Text>
+                  <Stack direction="horizontal" align="center" gap={2}>
+                    {entry?.catalog && (
+                      <Badge
+                        variant={entry.catalog.source === "remote" ? "success" : "warning"}
+                        label={CATALOG_LABELS[entry.catalog.source]}
+                      />
+                    )}
+                    <IconButton size="sm" variant="ghost" label={"Refresh models for " + provider.name}
+                      isLoading={entry?.isLoading ?? false} icon={<Icon icon={RefreshGlyph} size="sm" />}
+                      onClick={() => void loadCatalog(provider.providerId, true)} />
+                  </Stack>
+                </Stack>
+                {entry?.error && <Text size="sm" color="secondary" className="px-2">{entry.error}</Text>}
+                {!models.length && <Text size="sm" color="secondary" className="px-2">
+                  {entry?.isLoading ? "Loading models…" : "No models returned"}
+                </Text>}
+                <List density="compact" edge="flush">
+                  {models.map((id) => (
+                    <ListItem key={id} itemKey={id} label={id}
+                      isSelected={selectedProvider === provider.providerId && selectedModel === id}
+                      className="font-mono!"
+                      endContent={selectedProvider === provider.providerId && selectedModel === id
+                        ? <StatusDot variant="success" label="Active model" /> : undefined}
+                      onClick={() => {
+                        onSelect(provider.providerId, id)
+                        setQuery("")
+                      }}
+                    />
+                  ))}
+                </List>
+              </Stack>
+            ))}
+          </Stack>
+        </Stack>
+      }>
+      <Button label="Select model & provider" size="sm" variant="ghost"
+        endContent={<Icon icon="chevronDown" size="xsm" />}>
+        <Text type="code" size="xsm" maxLines={1}>{selectedModel ?? "Select model"}</Text>
+        <Kbd keys="⌘/" />
+      </Button>
+    </Popover>
   )
+}
+
+function RefreshGlyph(): React.JSX.Element {
+  return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M13 6a5.2 5.2 0 0 0-9.1-2.3L2 6m0-3v3h3m-2 4a5.2 5.2 0 0 0 9.1 2.3L14 10m0 3v-3h-3" />
+  </svg>
 }

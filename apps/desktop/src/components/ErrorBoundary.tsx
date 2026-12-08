@@ -1,5 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner"
 import { Button } from "@astryxdesign/core/Button"
+import { Stack } from "@astryxdesign/core/Stack"
 import React from "react"
 
 export interface ErrorBoundaryProps {
@@ -43,7 +44,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   override render(): React.ReactNode {
     if (this.state.hasError) {
       return (
-        <div role="alert" className="m-6">
+        <Stack role="alert" className="m-6">
           <Banner
             status="error"
             title="Something went wrong"
@@ -57,7 +58,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               />
             }
           />
-        </div>
+        </Stack>
       )
     }
 

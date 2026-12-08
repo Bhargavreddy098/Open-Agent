@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import type { SidecarConnection, SidecarStatus, TypedIpcError } from "../types/sidecar.ts"
 
 export interface SidecarIpcBridge {
+  readonly isBrowserPreview?: boolean
   getSidecarConnection(): Promise<SidecarConnection>
   getSidecarStatus(): Promise<SidecarStatus>
   restartSidecar(): Promise<SidecarConnection>
@@ -36,33 +37,28 @@ const toIpcCommandError = (error: unknown, command: string): IpcCommandError => 
 /**
  * Creates the production Tauri v2 invoke()-backed IPC bridge.
  */
-export const createTauriIpcBridge = (): SidecarIpcBridge => ({
-  async getSidecarConnection(): Promise<SidecarConnection> {
-    try {
-      return await invoke<SidecarConnection>("get_sidecar_connection")
-    } catch (error: unknown) {
-      throw toIpcCommandError(error, "get_sidecar_connection")
+export const createTauriIpcBridge = (): SidecarIpcBridge => {
+  const runtime = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+    ? window.__TAURI_INTERNALS__
+    : undefined
+  const isBrowserPreview = !runtime || typeof runtime !== "object" ||
+    !("invoke" in runtime) || typeof runtime.invoke !== "function"
+
+  const invokeCommand: typeof invoke = async (command, args, options) => {
+    if (isBrowserPreview) {
+      throw new IpcCommandError("BROWSER_PREVIEW", "Browser Preview (Tauri runtime unavailable)")
     }
-  },
-  async getSidecarStatus(): Promise<SidecarStatus> {
     try {
-      return await invoke<SidecarStatus>("get_sidecar_status")
+      return await invoke(command, args, options)
     } catch (error: unknown) {
-      throw toIpcCommandError(error, "get_sidecar_status")
+      throw toIpcCommandError(error, command)
     }
-  },
-  async restartSidecar(): Promise<SidecarConnection> {
-    try {
-      return await invoke<SidecarConnection>("restart_sidecar")
-    } catch (error: unknown) {
-      throw toIpcCommandError(error, "restart_sidecar")
-    }
-  },
-  async openExternalUrl(url: string): Promise<void> {
-    try {
-      await invoke<void>("open_external_url", { url })
-    } catch (error: unknown) {
-      throw toIpcCommandError(error, "open_external_url")
-    }
-  },
-})
+  }
+  return {
+    isBrowserPreview,
+    getSidecarConnection: () => invokeCommand<SidecarConnection>("get_sidecar_connection"),
+    getSidecarStatus: () => invokeCommand<SidecarStatus>("get_sidecar_status"),
+    restartSidecar: () => invokeCommand<SidecarConnection>("restart_sidecar"),
+    openExternalUrl: (url) => invokeCommand<void>("open_external_url", { url }),
+  }
+}

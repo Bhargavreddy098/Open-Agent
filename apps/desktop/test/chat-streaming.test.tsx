@@ -10,7 +10,7 @@ const { ErrorBoundary } = await import("../src/components/ErrorBoundary.tsx")
 const { Theme } = await import("@astryxdesign/core/theme")
 const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
 import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
-import type { SidecarConnection, SidecarStatus } from "../src/types/sidecar.ts"
+import type { ProviderSummary, SidecarConnection, SidecarStatus } from "../src/types/sidecar.ts"
 
 const encoder = new TextEncoder()
 
@@ -63,6 +63,25 @@ const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
 
+const provider: ProviderSummary = {
+  providerId: "openai",
+  name: "OpenAI",
+  source: "builtin",
+  authMode: "apiKey",
+  supportedAuthModes: ["apiKey"],
+  status: "connected",
+  defaultModel: "gpt-4o",
+}
+
+const nonChatResponse = (input: Parameters<typeof globalThis.fetch>[0]): Response | undefined => {
+  const path = new URL(String(input)).pathname
+  if (path === "/v1/providers") return Response.json({ providers: [provider] })
+  if (path === "/v1/providers/openai/models") return Response.json({
+    providerId: "openai", models: [], fetchedAt: Date.now(), source: "static-fallback",
+  })
+  return undefined
+}
+
 describe("Desktop React streaming foundation", () => {
   test("loads sidecar status badge, streams incremental SSE deltas, and handles Restart Sidecar", async () => {
     let conn: SidecarConnection = {
@@ -88,46 +107,57 @@ describe("Desktop React streaming foundation", () => {
     }
 
     const seenAuthHeaders: Array<string | null> = []
-    const fetchMock = createFetchStub(async (_input, init) => {
+    const fetchMock = createFetchStub(async (input, init) => {
+      const response = nonChatResponse(input)
+      if (response) return response
       const headers = new Headers(init?.headers)
       seenAuthHeaders.push(headers.get("authorization"))
       return createMockSseResponse([
         'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"Hello "}\n\n',
-        'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"world!"}\n\n',
-        'event: finish\ndata: {"type":"finish","finish":{"reason":"stop"}}\n\n',
+        'event: text-delta\ndata: {"type":"text-delta","id":"t0","text":"world!\\n\\n```ts\\nconst working = true\\n```"}\n\n',
+        'event: finish\ndata: {"type":"finish","finish":{"reason":"stop"},"usage":{"inputTokens":4,"outputTokens":2}}\n\n',
       ])
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="dark">
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    // Sidecar status is in the left rail footer
-    const sidecarButton = await waitFor(() => {
-      const btn = view.getByRole("button", { name: /Sidecar · Ready/i })
-      expect(view.getByText(/50001/)).toBeTruthy()
-      return btn
-    })
+    // Sidecar status is now in the Settings button in the sidebar footer
+    const settingsButton = await view.findByRole("button", { name: /Settings/i })
+    expect(settingsButton).toBeTruthy()
 
-    // Clicking the sidecar footer opens the Astryx SidecarStatusPopover Dialog and Restart Sidecar rotates the port
-    fireEvent.click(sidecarButton)
-    const restartBtn = await waitFor(() =>
-      view.getByRole("button", { name: /Restart Sidecar/i }),
-    )
+    // Clicking the Settings button opens the Settings view
+    fireEvent.click(settingsButton)
+    const settingsView = await view.findByRole("dialog", { name: "Settings" })
+    expect(within(settingsView).getByText("Sidecar")).toBeTruthy()
+
+    // Find the Restart Sidecar button in the Sidecar tab
+    const sidecarTab = within(settingsView).getByRole("tab", { name: /Sidecar/i })
+    fireEvent.click(sidecarTab)
+
+    const restartBtn = await view.findByRole("button", { name: /Restart Sidecar/i })
     fireEvent.click(restartBtn)
+
     await waitFor(() => {
       expect(view.getByText(/50002/)).toBeTruthy()
     })
 
-    // Prompt composer renders empty-provider state until a provider is connected
-    const promptInput = view.getByLabelText(/prompt/i) as HTMLTextAreaElement
-    expect(promptInput).toBeTruthy()
-    expect(promptInput.placeholder).toContain("Connect a provider")
+    // Close settings and go back to chat
+    fireEvent.click(view.getByRole("button", { name: /Back to Chat/i }))
 
-    // Verify the Send button exists
-    expect(view.getByRole("button", { name: /send/i })).toBeTruthy()
+    const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
+    fireEvent.change(prompt, { target: { value: "Hello" } })
+    fireEvent.keyDown(prompt, { key: "Enter", shiftKey: true })
+    expect(seenAuthHeaders).toEqual([])
+    fireEvent.keyDown(prompt, { key: "Enter" })
+    expect(await view.findByText("Hello world!")).toBeTruthy()
+    expect(view.container.querySelector("pre code")?.textContent).toContain("const working = true")
+    expect(view.getByRole("button", { name: /copy/i })).toBeTruthy()
+    expect(view.getByText("6 tokens")).toBeTruthy()
+    expect(seenAuthHeaders).toEqual(["Bearer token-2"])
   })
 
   test("refreshes connection once on stale 401 and displays mid-stream SSE errors", async () => {
@@ -156,6 +186,8 @@ describe("Desktop React streaming foundation", () => {
 
     const fetchUrls: Array<string> = []
     const fetchMock = createFetchStub(async (input) => {
+      const response = nonChatResponse(input)
+      if (response) return response
       fetchAttempt += 1
       fetchUrls.push(String(input))
       if (fetchAttempt === 1) {
@@ -171,17 +203,23 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="dark">
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
     await waitFor(() => {
-      expect(view.getByRole("button", { name: /Sidecar · Ready/i })).toBeTruthy()
+      // Look for the Settings button in the sidebar
+      expect(view.getByRole("button", { name: /Settings/i })).toBeTruthy()
     })
 
-    // Without providers connected, the chat input shows "Connect a provider" placeholder
-    const promptInput = view.getByLabelText(/prompt/i) as HTMLTextAreaElement
-    expect(promptInput.placeholder).toContain("Connect a provider")
+    const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
+    fireEvent.change(prompt, { target: { value: "Hello" } })
+    // Use the Send button inside the composer - it's the one with aria-label="Send"
+    const sendButton = view.getByLabelText("Send")
+    fireEvent.click(sendButton)
+    expect(await view.findByText("Rate limit reached")).toBeTruthy()
+    expect(view.getByText(/Provider throttled.*HTTP 429.*Retry available/)).toBeTruthy()
+    expect(fetchUrls.map((url) => new URL(url).port)).toEqual(["50100", "50101"])
   })
 
   test("aborts in-flight stream on Cancel click and on component unmount", async () => {
@@ -205,7 +243,9 @@ describe("Desktop React streaming foundation", () => {
     }
 
     const activeStreams: Array<ReturnType<typeof createControlledSseResponse>> = []
-    const fetchMock = createFetchStub(async (_input, init) => {
+    const fetchMock = createFetchStub(async (input, init) => {
+      const response = nonChatResponse(input)
+      if (response) return response
       init?.signal?.addEventListener(
         "abort",
         () => {
@@ -222,17 +262,64 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="dark">
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
     await waitFor(() => {
-      expect(view.getByRole("button", { name: /Sidecar · Ready/i })).toBeTruthy()
+      // Find the Settings button in the sidebar (not the Settings view)
+      const sidebar = view.getByLabelText(/Navigation/i)
+      within(sidebar).getByRole("button", { name: /Settings/i })
     })
 
-    // Without providers, we can't test streaming, but we can verify the UI renders
-    const promptInput = view.getByLabelText(/prompt/i) as HTMLTextAreaElement
-    expect(promptInput).toBeTruthy()
+    const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
+    fireEvent.change(prompt, { target: { value: "Test cancellation" } })
+    // Click the Send button inside the composer (aria-label="Send")
+    const sendButton = view.getByLabelText("Send")
+    fireEvent.click(sendButton)
+    expect(await view.findByText("Working...")).toBeTruthy()
+    fireEvent.keyDown(prompt, { key: "Escape" })
+    await waitFor(() => expect(abortSignalsTriggered).toBe(1))
+    await view.findByLabelText("Send")
+
+    fireEvent.change(prompt, { target: { value: "Test reset" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    await waitFor(() => expect(activeStreams).toHaveLength(2))
+    fireEvent.click(view.getByRole("button", { name: "New Chat" }))
+    await waitFor(() => expect(abortSignalsTriggered).toBe(2))
+    expect(view.queryByText("Test reset")).toBeNull()
+    expect(view.queryByText("Test cancellation")).toBeNull()
+
+    fireEvent.change(prompt, { target: { value: "Test teardown" } })
+    fireEvent.click(view.getByLabelText("Send"))
+    await waitFor(() => expect(activeStreams).toHaveLength(3))
+    view.unmount()
+    expect(abortSignalsTriggered).toBe(3)
+  })
+
+  test("opens the browser preview status without attempting IPC or HTTP", async () => {
+    let fetches = 0
+    const view = render(
+      <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <App fetchImpl={createFetchStub(async () => {
+          fetches += 1
+          return new Response(null, { status: 500 })
+        })} />
+      </Theme>,
+    )
+    // In browser preview, the sidebar shows "Settings" with an offline status
+    const sidebar = view.getByLabelText(/Navigation/i)
+    const settingsButton = within(sidebar).getByRole("button", { name: /Settings/i })
+    fireEvent.click(settingsButton)
+    // Click the Sidecar tab to see the browser preview message
+    const settingsView = await view.findByRole("dialog", { name: "Settings" })
+    const sidecarTab = within(settingsView).getByRole("tab", { name: /Sidecar/i })
+    fireEvent.click(sidecarTab)
+    // Use getByText for the banner text
+    expect(view.getByText("Browser Preview")).toBeTruthy()
+    expect(view.getByText(/Tauri native runtime is unavailable/i)).toBeTruthy()
+    expect(view.queryByRole("button", { name: "Restart Sidecar" })).toBeNull()
+    expect(fetches).toBe(0)
   })
 
   test("ErrorBoundary catches render failures and supports reset", () => {
@@ -248,7 +335,7 @@ describe("Desktop React streaming foundation", () => {
     console.error = () => {}
     try {
       const view = render(
-        <Theme theme={themes[defaultThemeSlug]} mode="dark">
+        <Theme theme={themes[defaultThemeSlug]} mode="light">
           <ErrorBoundary>
             <FlakyChild />
           </ErrorBoundary>
