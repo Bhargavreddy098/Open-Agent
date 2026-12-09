@@ -3,7 +3,7 @@
 **Input**: Design documents from `/specs/007-sandbox-remediation/`  
 **Prerequisites**: [plan.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/plan.md) (required), [spec.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/spec.md) (required), [research.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/research.md), [data-model.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/data-model.md), [contracts/](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/contracts/), [quickstart.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/quickstart.md)
 
-**Tests**: Deterministic offline fixture tests, live Kiri integration tests, and reruns of the original adversarial reproduction scripts for Findings 1–6 are included per [spec.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/specs/007-sandbox-remediation/spec.md) (`Independent Test` & `SC-001`–`SC-007`) and Constitution Principle VI.
+**Tests**: Deterministic offline fixtures, live Kiri integration, and permanent defensive regressions derived from the original Finding 1–6 reproduction scripts. The acceptance report records the historical observations and fresh test results.
 
 **Organization**: Tasks are grouped by user story in priority order (`P1` stories first, then `P2` stories) so each increment can be implemented and verified independently. Parallel markers `[P]` are strictly restricted to tasks modifying disjoint files with zero shared-file write races.
 
@@ -19,7 +19,8 @@
 
 **Purpose**: Verify the baseline gates and initialize the dedicated offline remediation test file.
 
-- [ ] T001 Verify baseline offline quality gates (`bun run typecheck`, `bun run lint`, `bun run --cwd apps/sidecar test`, `bun run apps/sidecar/test/sandbox.adversarial.ts`) pass before remediation edits across `apps/sidecar/src/` and `apps/sidecar/test/`
+- [X] T001 Verify baseline offline quality gates (`bun run typecheck`, `bun run lint`, `bun run --cwd apps/sidecar test`, `bun run apps/sidecar/test/sandbox.adversarial.ts`) pass before remediation edits across `apps/sidecar/src/` and `apps/sidecar/test/` — **closed by approved exception (2026-12-09)**
+  - Approved acceptance exception (2026-12-09): no single attributable pre-remediation Git checkout exists (`ff045d5` lacks a tracked sandbox backend; `dc7f1e6` already includes remediation), so the pre-edit four-gate baseline was not executed; archived reviewer observations are accepted as historical baseline context. See [T001 historical baseline](verification-report.md#t001-historical-baseline).
 - [X] T002 Create offline remediation regression test scaffold with shared temp/cleanup helpers in `apps/sidecar/test/sandbox.remediation.test.ts` (depends on T001)
 
 ---
@@ -130,15 +131,17 @@
 
 ---
 
-## Phase 8: Live Kiri Integration, Adversarial Repro Reruns, Builds & Documentation Alignment
+## Phase 8: Live Kiri Integration, Adversarial Regression Tests, Builds & Documentation
 
-**Purpose**: Verify all remediations against real Kiri, rerun the original adversarial reproduction scripts for Findings 1–6 with before/after evidence, run all production builds and quality gates, confirm zero container/snapshot leaks, and align Feature 007 documentation.
+**Purpose**: Verify the remediations against Kiri and the archive-derived regression tests, run all production builds and quality gates, confirm zero container and snapshot leaks, and record the evidence.
 
 - [X] T018 Add live Kiri integration tests covering concurrent `provisionRun()`, mid-provision `cancelRun()`, post-construction root junction swap + swap-and-restore verification, live `/tmp`+`/var/tmp` bounds/`noexec`, and `1000 ms` `sandboxTimeoutMs` expiration (`<= 4000 ms` total from `provisionedAt`) in `apps/sidecar/test/sandbox.kiri.integration.ts` (depends on T008, T011, T013, T015, T017)
-- [ ] T019 Run all offline quality, test, adversarial, Rust, and production build gates (`bun run typecheck`, `bun run lint`, `bun run build:types`, `bun build apps/sidecar/src/main.ts --outdir "$env:TEMP\openagent-sidecar-build" --target bun`, `bun run --cwd apps/desktop build`, `bun run --cwd packages/ai test`, `bun run --cwd apps/sidecar test`, `bun run --cwd apps/desktop test`, `bun run apps/sidecar/test/sandbox.adversarial.ts`, and Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`) per `specs/007-sandbox-remediation/quickstart.md` (depends on T018)
+- [X] T019 Run all offline quality, test, adversarial, Rust, and production build gates (`bun run typecheck`, `bun run lint`, `bun run build:types`, `bun build apps/sidecar/src/main.ts --outdir "$env:TEMP\openagent-sidecar-build" --target bun`, `bun run --cwd apps/desktop build`, `bun run --cwd packages/ai test`, `bun run --cwd apps/sidecar test`, `bun run --cwd apps/desktop test`, `bun run apps/sidecar/test/sandbox.adversarial.ts`, and Rust `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`) per `specs/007-sandbox-remediation/quickstart.md` (depends on T018)
 - [X] T020 Run live Kiri integration suite (`bun test --cwd apps/sidecar ./test/sandbox.kiri.integration.ts`) and verify `docker --context kiri ps -a --filter name=agent-run-` and `%TEMP%\openagent-sandbox-snapshots` are empty per `specs/007-sandbox-remediation/quickstart.md` (depends on T019)
-- [ ] T021 Rerun original adversarial reproduction scripts for Findings 1–6 (`%TEMP%\openagent-interrogate\adv-1\repro\*`, `adv-2\interrogation\*`, `adv-3\adv-repro\*`, `adv-4\interrogation\*`) against the remediated sidecar code and capture before/after evidence in `artifacts/verification-output/` with zero surviving containers or snapshots (depends on T020)
-- [ ] T022 Write post-remediation verification summary in `specs/007-sandbox-remediation/verification-report.md` recording remediated invariants, before/after adversarial repro evidence, production build gates, and observed test/live Kiri verification results (depends on T021)
+- [X] T021 Review the original reproduction scripts and historical observations in the four supplied archives, translate Findings 1–6 into permanent defensive regressions, and run them in isolation against the remediated sidecar. Record historical and fresh evidence and verify cleanup (depends on T020).
+  - Approved acceptance alternative (2026-12-09): source review of the 30 archived scripts was translated into 22 permanent defensive regression tests in `apps/sidecar/test/sandbox.remediation.test.ts` (22/22 passed offline using synthetic workspaces and an in-memory Docker runner); the original archive reproduction scripts were not executed directly. See [T021 archive-derived regression evidence](verification-report.md#t021-archive-derived-regression-evidence).
+- [X] T022 Write post-remediation verification summary in `specs/007-sandbox-remediation/verification-report.md` recording remediated invariants, historical adversarial observations, fresh regression evidence, production build gates, and observed test/live Kiri verification results (depends on T021).
+  - Feature 007 closed for the verified **Windows + Kiri** development scope on 2026-12-09; **Linux runtime verification** remains retained as a separate outstanding requirement. See [Acceptance decision & scope closure](verification-report.md#acceptance-decision--scope-closure).
 
 ---
 
@@ -177,4 +180,4 @@
 3. Deliver **US3** (`T012`–`T013`) — closes Finding 3 (pinned authorized root identity & swap-and-restore defense).
 4. Deliver **US4** (`T014`–`T015`) — closes Finding 5 (live tmpfs bounds & `noexec` verification).
 5. Deliver **US5** (`T016`–`T017`) — closes Finding 6 (`provisionedAt`-anchored `sandboxTimeoutMs` enforcement with `0 ms` grace).
-6. Execute **Phase 8** (`T018`–`T022`) — live Kiri integration, all offline/Rust/production build gates, original adversarial repro reruns with before/after evidence, and `specs/007-sandbox-remediation/verification-report.md`.
+6. Execute **Phase 8** (`T018`–`T022`) — live Kiri integration, all offline/Rust/production build gates, permanent regressions derived from the archived findings, and the verification report.

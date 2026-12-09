@@ -1,18 +1,12 @@
-
-Sync Impact Report:
-- Version change: 1.0.0 -> 1.1.0
-- Modified principles:
-  - I. AI SDK Execution Environment — OpenCode-Inspired Architecture (unchanged)
-  - II. AI SDK Core Invariants (@openagent/ai) (unchanged)
-  - III. Modern ES6+, TypeScript & Async Error Handling Standards (unchanged)
-  - IV. Native React, Astryx Design System & Tailwind CSS Standards (mandated Astryx `@astryxdesign/core` + `@astryxdesign/theme-*` as sole UI component system for `apps/desktop`, per-component `@astryxdesign/core/<ComponentName>` imports, `<Theme>` + CSS entry setup, `astryx swizzle` exception gate, banned hand-rolled HTML controls and competing UI libraries, restricted Tailwind to layout glue and light `className` overrides)
-  - V. Rust (Tauri v2) Desktop Shell Standards (unchanged)
-  - VI. Fixture-First Testing & Vertical-Slice Discipline (unchanged)
-- Added sections: None
-- Removed sections: None
-- Follow-up TODOs:
-  - Execute Astryx UI migration pass on existing `apps/desktop/src/` components when requested.
-
+<!--
+Sync Impact Report
+- Version change: 1.1.0 -> 1.2.0
+- Modified principles: None. Principles I–VI are retained.
+- Added sections: Principle VII and Feature Compliance Gates.
+- Updated: Governance compliance scope includes Principle VII.
+- Removed sections: None.
+- Follow-up: Prior Astryx migration remains conditional on a separate request.
+-->
 
 # OpenAgent Constitution
 
@@ -77,6 +71,47 @@ Verification MUST remain fast, offline-deterministic in CI, and strictly scoped 
 - **Live Cassettes**: Live provider behavior MUST be isolated in recorded cassette tests (`*.recorded.test.ts`), separate from CI unit suites.
 - **Vertical Slices**: Features MUST be delivered incrementally in vertical slices; speculative providers, modalities, or abstractions MUST NOT be scaffolded ahead of the active feature spec. Every slice MUST keep typecheck, lint, unit tests, and Rust build green.
 
+### VII. Architecture-Driven Feature Development
+
+Every feature, including backend-only work, MUST assess frontend impact by tracing affected
+contracts, user-visible state, latency and failures. A finding of no impact MUST identify
+the boundaries examined. Features with frontend impact MUST document all five RADIO dimensions:
+
+- **Requirements** MUST identify workflows, failure cases and measurable success criteria.
+- **Architecture** MUST define module responsibilities and dependency direction. Each piece
+  of mutable state MUST have one authoritative owner. Actions MUST flow to that owner and
+  updates MUST flow back to consumers through typed contracts. Presentation, transport and
+  execution responsibilities MUST respect Principles I–V.
+- **Data Model** MUST identify entities, identifiers, state transitions and persistence needs.
+- **Interface Design** MUST specify interaction states and typed commands, events and errors
+  at affected boundaries, including how consumers recover from failure.
+- **Optimizations** MUST identify relevant workloads and performance budgets. Teams SHOULD
+  use measurements to select optimizations and MAY retain a design that meets its budget.
+
+Every feature MUST evaluate streaming, agent lifecycle management, event-driven architecture
+(including delivery and ordering), concurrency, cancellation, tool execution, human approvals,
+session restoration and resource management. Each feature MUST also evaluate performance,
+security, accessibility, reliability and observability. Applicable requirements MUST state a
+measurable pass condition, such as a latency bound under a named workload, keyboard completion
+of a workflow, or a redacted diagnostic event for a failed run.
+
+The project MUST maintain a shared frontend system design coverage matrix in version-controlled
+architecture documentation. Every feature MUST classify each architecture concern in the matrix
+and justify its classification:
+
+- **Applicable** requires a measurable acceptance criterion and an automated test.
+- **Already Satisfied** requires a reference to the existing guarantee and a check demonstrating
+  that it covers the feature.
+- **Not Applicable** requires a scope or boundary fact explaining why the concern cannot arise.
+- **Deferred** requires a reason, an accountable owner and a review trigger. Deferral MUST apply
+  only to future scope and MUST NOT waive an existing guarantee or current acceptance criterion.
+
+Architecture decisions MUST record the chosen approach, alternatives considered, trade-offs
+and reasons for rejecting alternatives. Features MUST reuse or evolve existing foundations
+where they meet current requirements. Any new pattern or abstraction MUST identify the current
+requirement and explain why a simpler change to the existing design is insufficient.
+Speculative abstractions and duplicate infrastructure are prohibited.
+
 ## Architectural Boundaries & Security Constraints
 
 - **Process Topology**:
@@ -94,12 +129,30 @@ Verification MUST remain fast, offline-deterministic in CI, and strictly scoped 
   4. Rust shell verification (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`).
 - **Incremental Delivery**: Specifications, plans, and task lists MUST decompose work into end-to-end vertical slices and pass a Constitution Check before implementation begins.
 
+### Feature Compliance Gates
+
+Each gate MUST pass before work advances. Changes to scope or contracts MUST reopen affected
+gates. Feature records MAY link to shared evidence.
+
+1. **Specification.** The spec MUST record the frontend impact assessment, classify each
+   concern in the matrix and define measurable criteria for applicable guarantees.
+2. **Planning.** The plan MUST complete RADIO for features with frontend impact, document
+   architecture decisions and identify the owners, contracts and tests for each guarantee.
+3. **Task generation.** The task list MUST map each applicable criterion to implementation,
+   automated verification and documentation work within its vertical slice.
+4. **Implementation.** Each slice MUST implement its approved contracts and tests, update
+   affected architecture documentation and matrix entries, and resolve design deviations
+   through the affected gates.
+5. **Verification.** The reviewer MUST check functional acceptance criteria, confirm passing
+   automated tests and pre-merge checks, and link results in the matrix. Feature completion
+   requires both functional correctness and verified architectural compliance.
+
 ## Governance
 
-This Constitution supersedes all other local coding conventions and architectural shortcuts. Any feature specification, implementation plan, task breakdown, or pull request MUST demonstrate compliance with Principles I–VI.
+This Constitution supersedes all other local coding conventions and architectural shortcuts. Any feature specification, implementation plan, task breakdown, or pull request MUST demonstrate compliance with Principles I–VII.
 
 - **Amendment Procedure**: Amendments require a documented rationale, explicit review of affected architectural boundaries and package contracts, and an accompanying update to any impacted Spec Kit templates or plans.
 - **Versioning Policy**: Constitution revisions follow semantic versioning (`MAJOR.MINOR.PATCH`): `MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or materially expanded guidance, and `PATCH` for non-semantic clarifications or wording fixes.
 - **Compliance Review**: All PRs and design reviews MUST verify process isolation, `@openagent/ai` package purity, credential redaction, typed error handling, least-privilege Tauri capabilities, and green fixture-first test/Rust gates. Any justified exception MUST be recorded explicitly in the feature plan's Complexity Tracking table before implementation.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-08
+**Version**: 1.2.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-09

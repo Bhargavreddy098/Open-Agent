@@ -129,3 +129,11 @@
 - [Assumption about scope boundaries, e.g., "Mobile support is out of scope for v1"]
 - [Assumption about data/environment, e.g., "Existing authentication system will be reused"]
 - [Dependency on existing system/service, e.g., "Requires access to the existing user profile API"]
+
+## Frontend architecture impact
+
+Identify affected consumers, contracts, visible state, latency and failure behavior. For a
+backend-only change trace the boundaries examined. Record the full feature ID and link its
+rows in `docs/architecture-coverage.md`. Classify and justify every catalog ID. Give each
+applicable guarantee a measurable SC and planned automated check. Identify evidence for
+reuse and an owner and review trigger for future deferrals.

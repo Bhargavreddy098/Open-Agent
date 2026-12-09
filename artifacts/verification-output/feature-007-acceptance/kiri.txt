@@ -1,0 +1,11 @@
+Revision: a2722248738f7847e7d3a3058ea8bfa71448801e02d1d4010e6b5ca7658da2fa
+Client:
+permission denied while trying to connect to the docker API at npipe:////./pipe/kiri
+ Version:           29.9.2
+ API version:       1.56
+ Go version:        go1.26.10
+ Git commit:        a82e528
+ Built:             Tue Oct 20 19:44:07 2026
+ OS/Arch:           windows/amd64
+ Context:           kiri
+docker version exit 1

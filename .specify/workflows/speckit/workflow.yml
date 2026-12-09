@@ -40,6 +40,13 @@ inputs:
     type: string
     default: ""
 
+  speckit_review_tasks_verdict:
+    type: string
+    default: ""
+  speckit_verify_feature_verdict:
+    type: string
+    default: ""
+
 steps:
   - id: specify
     command: speckit.specify
@@ -50,7 +57,7 @@ steps:
   - id: review-spec
     type: gate
     verdict_input: speckit_review_spec_verdict
-    message: "Review the generated spec before planning."
+    message: "Check frontend impact, all matrix classifications and measurable criteria before planning."
     options: [approve, reject]
     on_reject: abort
 
@@ -63,7 +70,7 @@ steps:
   - id: review-plan
     type: gate
     verdict_input: speckit_review_plan_verdict
-    message: "Review the plan before generating tasks."
+    message: "Check applicable RADIO dimensions, decisions, ownership, contracts and test strategy."
     options: [approve, reject]
     on_reject: abort
 
@@ -73,8 +80,28 @@ steps:
     input:
       args: "{{ inputs.spec }}"
 
+  - id: analyze
+    command: speckit.analyze
+    integration: "{{ inputs.integration }}"
+    input:
+      args: "Apply the project AGENTS.md architecture analysis rules to the active spec, plan, tasks and shared matrix."
+
+  - id: review-tasks
+    type: gate
+    verdict_input: speckit_review_tasks_verdict
+    message: "Approve only after analysis confirms criterion-to-task coverage, consistent contracts, justified classifications and automated tests."
+    options: [approve, reject]
+    on_reject: abort
+
   - id: implement
     command: speckit.implement
     integration: "{{ inputs.integration }}"
     input:
       args: "{{ inputs.spec }}"
+
+  - id: verify-feature
+    type: gate
+    verdict_input: speckit_verify_feature_verdict
+    message: "Approve only after checking functional acceptance, implementation against approved decisions, updated architecture docs, passing matrix evidence for this revision and constitutional pre-merge results."
+    options: [approve, reject]
+    on_reject: abort

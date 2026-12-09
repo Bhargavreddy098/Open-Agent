@@ -6,8 +6,8 @@
 ## Prerequisites
 
 - Bun `>= 1.x` installed and workspace dependencies installed (`bun install`).
-- For live container integration and live repro reruns: Kiri `>= 0.3.2` / Docker CLI with active `kiri` context (`docker --context kiri version` succeeds).
-- Original interrogation repro workspaces remain available in `%TEMP%\openagent-interrogate\adv-1` through `adv-4`.
+- Kiri `>= 0.3.2` and Docker CLI with an active `kiri` context for live integration (`docker --context kiri version` succeeds).
+- The original interrogation archives supply historical observations. The permanent regression suite runs with synthetic fixtures and an in-memory Docker runner.
 
 ## 1. Run Offline Quality Gates, Production Builds & Sandbox Suites
 
@@ -59,15 +59,12 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
    - Lifetime starts at `provisionedAt` (provisioning completion) with `deadlineAt = provisionedAt + sandboxTimeoutMs` and `0 ms` execution grace at/after `deadlineAt`.
    - Under a `1000 ms` `sandboxTimeoutMs` policy, idle and actively-executing sandboxes complete termination, disposal, and run invalidation leaving `0` surviving containers within `<= 500 ms` after `deadlineAt` (`<= 1500 ms` total) offline and within `<= 3000 ms` after `deadlineAt` (`<= 4000 ms` total) on live Kiri.
 
-## 3. Run Live Kiri Suite & Rerun Original Interrogation Repro Scripts
+## 3. Run the Archive-Derived Regressions and Live Kiri Suite
 
 ```powershell
-# Live Kiri integration suite (existing 6 + new remediation tests)
+# Use dedicated temporary directories for the offline and live runs.
+bun test --cwd apps/sidecar ./test/sandbox.remediation.test.ts
 bun test --cwd apps/sidecar ./test/sandbox.kiri.integration.ts
-
-# Rerun original adversarial repro scripts for Findings 1-6 against remediated sidecar code
-# (adv-1/repro/*, adv-2/interrogation/*, adv-3/adv-repro/*, adv-4/interrogation/*)
-# Save post-fix transcripts to artifacts/verification-output/ and compare against pre-fix baselines in %TEMP%\openagent-interrogate\adv-1..adv-4
 
 # Confirm zero leftover containers or snapshot directories
 docker --context kiri ps -a --filter name=agent-run-
@@ -75,5 +72,5 @@ docker --context kiri ps -a --filter name=agent-run-
 
 **Expected outcomes**:
 - All live Kiri integration tests pass (`0` failures).
-- Every Finding 1–6 reproduction script from `%TEMP%\openagent-interrogate\adv-1..adv-4` demonstrates remediation (0 duplicate containers, 0 post-cancel survivors, retryable leak tracking, root-swap blocked, tmpfs bounds enforced/verified, `1000 ms` overall lifetime enforced) and before/after evidence is captured in `artifacts/verification-output/` and `specs/007-sandbox-remediation/verification-report.md`.
-- `docker --context kiri ps -a --filter name=agent-run-` is empty and `%TEMP%\openagent-sandbox-snapshots` contains `0` leftover snapshots.
+- The permanent regressions for Findings 1–6 pass. The [verification report](verification-report.md#t021-archive-derived-regression-evidence) maps the fresh assertions to the historical observations from all four archives.
+- `docker --context kiri ps -a --filter name=agent-run-` is empty, and the live run's temporary `openagent-sandbox-snapshots` directory contains zero snapshots.

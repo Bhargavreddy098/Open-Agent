@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { mkdtempSync, mkdirSync, promises as fs, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, promises as fs, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DockerSandboxBackend } from "../src/docker-sandbox-backend.ts"
@@ -30,8 +30,37 @@ const createSandbox = async () => {
   return { base, root, docker, backend, manager }
 }
 
+test("duplicate provision leaves exactly one registered sandbox and no survivors after disposal", async () => {
+  const { base, root, docker, manager } = await createSandbox()
+  const runId = "one-sandbox"
+  const [first, second] = await Promise.allSettled([
+    manager.provisionRun(runId, root),
+    manager.provisionRun(runId, root),
+  ])
+  try {
+    expect(first.status).toBe("fulfilled")
+    expect(second).toMatchObject({
+      status: "rejected",
+      reason: { code: SandboxErrorCode.PolicyViolation },
+    })
+    expect(docker.calls.filter(({ args }) => args[2] === "run" && args.includes("-d"))).toHaveLength(1)
+    expect(docker.containers.size).toBe(1)
+    expect(readdirSync(join(base, "snapshots"))).toHaveLength(1)
+    if (first.status === "fulfilled") {
+      expect(await manager.getRunStatus(runId)).toMatchObject({
+        containerId: first.value.identity.containerId,
+      })
+    }
+  } finally {
+    await manager.disposeRun(runId)
+  }
+  expect(docker.containers.size).toBe(0)
+  expect(readdirSync(join(base, "snapshots"))).toEqual([])
+  expect(manager.getLeakedContainers()).toEqual([])
+})
+
 test.each(["cancelRun", "disposeRun"] as const)("%s waits for an in-flight provision and prevents a second registration", async (remove) => {
-  const { root, docker, backend, manager } = await createSandbox()
+  const { base, root, docker, backend, manager } = await createSandbox()
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const provision = backend.provision.bind(backend)
@@ -52,6 +81,7 @@ test.each(["cancelRun", "disposeRun"] as const)("%s waits for an in-flight provi
   const duplicate = manager.provisionRun("cancel-pending", root)
   const duplicateResult = Promise.allSettled([duplicate])
   const cleanup = manager[remove]("cancel-pending")
+  const cleanupResult = Promise.allSettled([cleanup])
   try {
     expect(docker.containers.size).toBe(1)
     expect((await manager.getRunStatus("cancel-pending")).status).toBe("failed")
@@ -59,6 +89,8 @@ test.each(["cancelRun", "disposeRun"] as const)("%s waits for an in-flight provi
       status: "rejected",
       reason: { code: SandboxErrorCode.PolicyViolation },
     })
+    const stillWaiting = Symbol("cleanup pending")
+    expect(await Promise.race([cleanupResult, Bun.sleep(0).then(() => stillWaiting)])).toBe(stillWaiting)
   } finally {
     release.resolve()
     await Promise.allSettled([pending, duplicate, cleanup])
@@ -69,6 +101,8 @@ test.each(["cancelRun", "disposeRun"] as const)("%s waits for an in-flight provi
   })
   await cleanup
   expect(docker.containers.size).toBe(0)
+  expect(readdirSync(join(base, "snapshots"))).toEqual([])
+  expect(manager.getLeakedContainers()).toEqual([])
   await expect(manager.executeInRun("cancel-pending", ["true"])).rejects.toMatchObject({
     code: SandboxErrorCode.Disposed,
   })
@@ -82,13 +116,17 @@ test("workspace configuration requires a physical directory", async () => {
     .toThrow(/physical directory/)
 })
 
-test("failed provisioning preserves its snapshot until the leaked container is reaped", async () => {
+test("ambiguous inspection after failed provisioning preserves the leak and its snapshot until reaped", async () => {
   const { base, root, docker, manager } = await createSandbox()
   docker.failRemove = true
-  docker.execOverride = (_container, command) =>
-    command[1] === "/proc/self/status" ? errorResult("Runtime status unavailable") : undefined
+  docker.execOverride = (_container, command) => {
+    if (command[1] !== "/proc/self/status") return undefined
+    docker.inspectError = errorResult("daemon temporarily unavailable")
+    return errorResult("Runtime status unavailable")
+  }
   await expect(manager.provisionRun("failed-policy-check", root)).rejects.toMatchObject({
     code: SandboxErrorCode.PolicyViolation,
+    message: expect.stringMatching(/leaked container.*permission denied.*daemon temporarily unavailable/),
   })
   const [leak] = manager.getLeakedContainers()
   expect(leak).toBeDefined()
@@ -96,19 +134,24 @@ test("failed provisioning preserves its snapshot until the leaked container is r
   expect(readdirSync(join(base, "snapshots"))).toHaveLength(1)
   expect((await manager.getRunStatus("failed-policy-check")).status).toBe("failed")
   docker.failRemove = false
+  docker.inspectError = undefined
   await manager.reapLeakedContainers()
+  expect(manager.getLeakedContainers()).toEqual([])
   expect(docker.containers.size).toBe(0)
   expect(readdirSync(join(base, "snapshots"))).toEqual([])
 })
 
 test("reconfiguration requires a new backend when the workspace directory identity changes", async () => {
-  const { root, docker, manager } = await createSandbox()
+  const { base, root, docker, manager } = await createSandbox()
   renameSync(root, `${root}-old`)
   mkdirSync(root)
+  const callsBeforeProvision = docker.calls.length
   await expect(manager.provisionRun("reconfigured", root)).rejects.toMatchObject({
     code: SandboxErrorCode.PolicyViolation,
   })
   expect(docker.containers.size).toBe(0)
+  expect(docker.calls).toHaveLength(callsBeforeProvision)
+  expect(existsSync(join(base, "snapshots"))).toBe(false)
 })
 
 test("a directory link configured after construction cannot become the workspace root", async () => {
@@ -187,7 +230,7 @@ test.each([
   ["/var/tmp", ",size=32m"],
   ["/var/tmp", ",noexec"],
 ])("rejects an engine reporting an incomplete %s tmpfs policy (%s)", async (mount, option) => {
-  const { root, docker, manager } = await createSandbox()
+  const { base, root, docker, manager } = await createSandbox()
   docker.tmpfsPatch = (spec) => spec.startsWith(`${mount}:`) ? spec.replace(option, "") : spec
   await expect(manager.provisionRun("tmpfs-policy", root)).rejects.toMatchObject({
     code: SandboxErrorCode.PolicyViolation,
@@ -195,15 +238,21 @@ test.each([
   expect(docker.containers.size).toBe(0)
   const probes = await manager.verifyAllCapabilities()
   expect(probes.find((probe) => probe.detail.startsWith("Could not verify bounded writable"))?.enforced).toBe(false)
+  expect(docker.containers.size).toBe(0)
+  expect(readdirSync(join(base, "snapshots"))).toEqual([])
 })
 
 test.each(["cancelRun", "disposeRun"] as const)("%s keeps ownership until Docker confirms removal", async (remove) => {
-  const { root, docker, manager } = await createSandbox()
+  const { base, root, docker, manager } = await createSandbox()
   const { identity } = await manager.provisionRun("retry-cleanup", root)
   docker.failRemove = true
   await expect(manager[remove]("retry-cleanup")).rejects.toThrow("permission denied")
   expect(manager.getLeakedContainers()).toEqual([identity.containerId])
   expect((await manager.getRunStatus("retry-cleanup")).status).toBe("failed")
+  await expect(manager.disposeRun("retry-cleanup")).rejects.toThrow("permission denied")
+  expect(docker.containers.has(identity.containerId)).toBe(true)
+  expect(readdirSync(join(base, "snapshots"))).toHaveLength(1)
+  expect(manager.getLeakedContainers()).toEqual([identity.containerId])
   docker.failRemove = false
   docker.inspectError = errorResult("daemon temporarily unavailable")
   await expect(manager.disposeRun("retry-cleanup")).rejects.toThrow("daemon temporarily unavailable")
@@ -212,16 +261,23 @@ test.each(["cancelRun", "disposeRun"] as const)("%s keeps ownership until Docker
   await manager.disposeRun("retry-cleanup")
   expect(manager.getLeakedContainers()).toEqual([])
   expect((await manager.getRunStatus("retry-cleanup")).status).toBe("disposed")
+  expect(docker.containers.size).toBe(0)
+  expect(readdirSync(join(base, "snapshots"))).toEqual([])
 })
 
 test("the sandbox expires while idle and stays expired after removal", async () => {
-  const { root, docker, manager } = await createSandbox()
+  const { base, root, docker, manager } = await createSandbox()
   await manager.provisionRun("idle", root)
   const end = Date.now() + 1500
-  while (docker.containers.size > 0 && Date.now() < end) {
+  let status = await manager.getRunStatus("idle")
+  while (status.status !== "disposed" && Date.now() < end) {
     await Bun.sleep(10)
+    status = await manager.getRunStatus("idle")
   }
+  expect(status.status).toBe("disposed")
+  expect(Date.now()).toBeLessThanOrEqual(end)
   expect(docker.containers.size).toBe(0)
+  expect(readdirSync(join(base, "snapshots"))).toEqual([])
   await expect(manager.executeInRun("idle", ["true"])).rejects.toMatchObject({
     code: SandboxErrorCode.TimeoutExceeded,
   })
