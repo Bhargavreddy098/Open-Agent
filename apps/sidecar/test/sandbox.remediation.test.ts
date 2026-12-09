@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { mkdtempSync, mkdirSync, promises as fs, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs"
+import { mkdtempSync, mkdirSync, promises as fs, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DockerSandboxBackend } from "../src/docker-sandbox-backend.ts"
@@ -111,15 +111,26 @@ test("reconfiguration requires a new backend when the workspace directory identi
   expect(docker.containers.size).toBe(0)
 })
 
+test("a directory link configured after construction cannot become the workspace root", async () => {
+  const { base, root, docker, manager } = await createSandbox()
+  const replacement = join(base, "replacement")
+  mkdirSync(replacement)
+  renameSync(root, `${root}-original`)
+  symlinkSync(replacement, root, process.platform === "win32" ? "junction" : "dir")
+  await expect(manager.provisionRun("replaced-with-link", root)).rejects.toMatchObject({
+    code: SandboxErrorCode.PolicyViolation,
+  })
+  expect(docker.containers.size).toBe(0)
+})
+
 test("snapshot staging discards the copy if the workspace directory changes during traversal", async () => {
   const { base, root, docker, manager } = await createSandbox()
-  const snapshotFs: { readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]> } = fs
-  const readdir = snapshotFs.readdir.bind(snapshotFs)
-  const scan = spyOn(snapshotFs, "readdir")
-  scan.mockImplementation(async (directory, options) => {
-    const entries = await readdir(directory, options)
-    if (directory === root) utimesSync(root, 1, 1)
-    return entries
+  writeFileSync(join(root, "entry.txt"), "workspace fixture")
+  const write = fs.writeFile.bind(fs)
+  const scan = spyOn(fs, "writeFile")
+  scan.mockImplementation(async (file, content, options) => {
+    await write(file, content, options)
+    if (typeof file === "string" && file.endsWith("entry.txt")) utimesSync(root, 1, 1)
   })
   try {
     await expect(manager.provisionRun("changed-directory", root)).rejects.toMatchObject({
@@ -130,6 +141,30 @@ test("snapshot staging discards the copy if the workspace directory changes duri
   } finally {
     scan.mockRestore()
   }
+})
+
+test.skipIf(process.platform !== "win32")("Windows holds the workspace name until snapshot copying finishes", async () => {
+  const { root, manager } = await createSandbox()
+  mkdirSync(join(root, "fixture-directory"))
+  const stagingFs: { mkdir(path: string, options?: { mode?: number }): Promise<string | undefined> } = fs
+  const mkdir = stagingFs.mkdir.bind(stagingFs)
+  const scan = spyOn(stagingFs, "mkdir")
+  let checked = false
+  scan.mockImplementation(async (directory, options) => {
+    if (typeof directory === "string" && directory.endsWith("fixture-directory")) {
+      expect(() => renameSync(root, `${root}-renamed`)).toThrow()
+      checked = true
+    }
+    return mkdir(directory, options)
+  })
+  try {
+    await manager.provisionRun("locked-root", root)
+    expect(checked).toBe(true)
+  } finally {
+    scan.mockRestore()
+    await manager.disposeRun("locked-root")
+  }
+  renameSync(root, `${root}-renamed`)
 })
 
 test("a physical workspace is copied and both live tmpfs mounts are verified", async () => {

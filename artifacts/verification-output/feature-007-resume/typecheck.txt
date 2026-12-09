@@ -1,0 +1,5 @@
+$ bun run --cwd packages/ai typecheck && bun run --cwd apps/sidecar typecheck && bun run --cwd apps/desktop typecheck
+$ tsc --noEmit
+$ tsc --noEmit
+$ tsc --noEmit
+Exit: 0

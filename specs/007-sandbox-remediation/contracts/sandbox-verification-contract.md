@@ -10,20 +10,22 @@
 - `options.authorizedWorkspaceRoot` MUST be an absolute path without unsafe characters (`\0`, `,`, UNC/device prefixes, drive-relative paths).
 - At construction, the backend synchronously inspects the configured path using `lstatSync(resolvedRoot, { bigint: true })` and `realpathSync(resolvedRoot)`:
   - Rejects with `SandboxErrorCode.PolicyViolation` if the path does not exist, is not a directory, or `isSymbolicLink()` is `true` (rejecting symlinks and Windows junctions/reparse points).
-  - Records `pinnedRoot = { configuredPath, canonicalRoot, dev, ino }`.
+  - Records `pinnedRoot = { configuredPath, canonicalRoot, dev, ino }` and retains the matching directory handle so the filesystem cannot reuse its identity during the backend's lifetime.
 
 ### Continuous Snapshot & Swap-and-Restore Re-Verification (`assertPinnedAuthorizedRoot()`)
 
 - Invoked:
   1. At the start of `provision()` before calling `authorizeWorkspaceDirectory()` / `stageWorkspaceSnapshot()`.
   2. Immediately before `copySnapshotTree()` inside `stageWorkspaceSnapshot()`.
-  3. Immediately before opening every directory and every file inside `copySnapshotTree()`, plus immediately after copying each file — paired with opening files via `O_RDONLY | O_NOFOLLOW` (when supported) and verifying the opened file descriptor's `(dev, ino)` matches the prior `lstat` `(dev, ino)` before copying bytes.
+  3. Before opening each workspace directory and file, and after copying each file.
   4. Immediately after `copySnapshotTree()` finishes (alongside target re-authorization) before `docker run`.
-- Verifies atomically against `pinnedRoot`:
+- Checks the current pathname against `pinnedRoot` to detect replacement:
   - `lstat(pinnedRoot.configuredPath, { bigint: true })` succeeds, `isDirectory() === true`, and `isSymbolicLink() === false`.
   - `realpath(pinnedRoot.configuredPath)` (stripped of `\\?\`) matches `pinnedRoot.canonicalRoot` under `normalizeForContainment`.
   - `stat.dev === pinnedRoot.dev` and `stat.ino === pinnedRoot.ino`.
-- Any failure (including a mid-copy swap-and-restore race) throws `SandboxErrorCode.PolicyViolation` (`"Authorized workspace root identity changed or became a symlink/junction"`), purges any partial snapshot, and creates zero containers.
+- Source authorization comes from file and directory handles. Staging opens a directory handle matching the pin, keeps ancestor directory handles open, enumerates by handle, and opens each single child name relative to its verified parent. It reads bytes from that opened child handle. A pathname check alone cannot authorize a read.
+- Windows opens descendant handles with reparse traversal disabled and with delete sharing disabled during staging. Linux uses anchored directory descriptors through `/proc/self/fd` and `O_NOFOLLOW` for child opens. Filesystems or platforms that cannot supply these primitives fail closed.
+- Any verification failure throws `SandboxErrorCode.PolicyViolation`, purges the partial snapshot, and creates zero containers.
 
 ### Standalone `authorizeWorkspaceDirectory(requestedWorkspacePath, authorizedRootPath)`
 

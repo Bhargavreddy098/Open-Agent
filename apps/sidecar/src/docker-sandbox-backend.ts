@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { constants, existsSync, lstatSync, realpathSync, promises as fs, type BigIntStats } from "node:fs"
+import { existsSync, lstatSync, realpathSync, promises as fs } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -21,6 +21,7 @@ import {
   type SandboxExecutionResult,
   type SandboxSecurityPolicy,
 } from "./sandbox-backend.ts"
+import { openSnapshotRoot, type SnapshotSource } from "./snapshot-source.ts"
 
 const CONTEXT_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
@@ -42,6 +43,8 @@ interface PinnedAuthorizedRoot {
   readonly dev: bigint
   readonly ino: bigint
 }
+
+const pinnedRootHandles = new FinalizationRegistry<SnapshotSource>((source) => source.close())
 
 interface TmpfsMountSpec {
   readonly mountPoint: string
@@ -330,6 +333,10 @@ export const authorizeWorkspaceDirectory = async (
     ? path.resolve(requestedWorkspacePath)
     : path.resolve(canonicalRoot, requestedWorkspacePath)
 
+  if (!isContainedPath(canonicalRoot, candidatePath)) {
+    throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace path escapes the authorized root", context)
+  }
+
   let canonicalTarget: string
   try {
     canonicalTarget = stripWindowsExtendedPrefix(await fs.realpath(candidatePath))
@@ -349,7 +356,10 @@ export const authorizeWorkspaceDirectory = async (
     )
   }
 
-  await assertNoSymlinkComponents(canonicalRoot, canonicalTarget, context)
+  await assertNoSymlinkComponents(canonicalRoot, candidatePath, context)
+  if (normalizeForContainment(canonicalTarget) !== normalizeForContainment(candidatePath)) {
+    throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace path resolves through a link", context)
+  }
   return { canonicalRoot, canonicalTarget }
 }
 
@@ -587,6 +597,7 @@ export class DockerSandboxBackend extends SandboxBackend {
   private readonly dockerContext: string
   private readonly containerImage: string
   private readonly pinnedRoot: PinnedAuthorizedRoot
+  private readonly rootHandle: SnapshotSource
   private readonly stagingRoot: string | undefined
   private readonly runner: DockerCliRunner
   private readonly maxSnapshotEntries: number
@@ -644,6 +655,9 @@ export class DockerSandboxBackend extends SandboxBackend {
         ...(options.dockerConfigDir !== undefined ? { configDir: options.dockerConfigDir } : {}),
       })
     }
+    // Keep the identity allocated for the lifetime of the backend.
+    this.rootHandle = this.openPinnedRoot(true)
+    pinnedRootHandles.register(this, this.rootHandle)
   }
 
   getDockerContext(): string {
@@ -921,6 +935,27 @@ export class DockerSandboxBackend extends SandboxBackend {
     }
   }
 
+  private openPinnedRoot(pin = false): SnapshotSource {
+    const pinned = this.pinnedRoot
+    try {
+      const source = openSnapshotRoot(pinned.configuredPath, pin)
+      try {
+        const stat = source.stat()
+        if (stat.dev !== pinned.dev || stat.ino !== pinned.ino) throw new Error("root identity changed")
+        return source
+      } catch (error: unknown) {
+        source.close()
+        throw error
+      }
+    } catch (error: unknown) {
+      throw new SandboxError(
+        SandboxErrorCode.PolicyViolation,
+        `Authorized workspace root could not be opened: ${String(error)}`,
+        "DockerSandboxBackend.authorizedRoot",
+      )
+    }
+  }
+
   /**
    * Copy the authorized workspace into a host-owned snapshot directory. The container
    * only ever mounts this snapshot, so a directory swap in the authorized root cannot
@@ -1007,120 +1042,85 @@ export class DockerSandboxBackend extends SandboxBackend {
     return stripWindowsExtendedPrefix(await fs.realpath(base))
   }
 
-  private async copySnapshotTree(
-    sourceDir: string,
-    targetDir: string,
-  ): Promise<void> {
+  private async copySnapshotTree(sourceDir: string, targetDir: string): Promise<void> {
+    const context = "DockerSandboxBackend.copySnapshotTree"
     let entries = 0
     let bytes = 0
-
-    const assertDirectoryUnchanged = async (source: string, expected: BigIntStats): Promise<void> => {
+    const assertUnchanged = (source: SnapshotSource, before: ReturnType<SnapshotSource["stat"]>) => {
       this.assertPinnedAuthorizedRoot()
-      const current = await fs.lstat(source, { bigint: true })
-      if (!current.isDirectory() || current.dev !== expected.dev || current.ino !== expected.ino
-        || current.ctimeNs !== expected.ctimeNs || current.mtimeNs !== expected.mtimeNs) {
-        throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot directory changed", "DockerSandboxBackend.copySnapshotTree")
+      const after = source.stat()
+      if (after.modified !== before.modified || after.changed !== before.changed || after.size !== before.size) {
+        throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot entry changed", context)
       }
-    }
-    const walk = async (source: string, target: string, directory: BigIntStats, depth: number): Promise<void> => {
-      if (depth > MAX_SNAPSHOT_DEPTH) {
-        throw new SandboxError(
-          SandboxErrorCode.PolicyViolation,
-          `Workspace snapshot exceeds maximum depth of ${MAX_SNAPSHOT_DEPTH}`,
-          "DockerSandboxBackend.copySnapshotTree",
-        )
-      }
-      const canonicalDirectory = stripWindowsExtendedPrefix(await fs.realpath(source))
-      if (normalizeForContainment(canonicalDirectory) !== normalizeForContainment(source)) {
-        throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot directory changed", "DockerSandboxBackend.copySnapshotTree")
-      }
-      await assertDirectoryUnchanged(source, directory)
-      const dirents = await fs.readdir(source, { withFileTypes: true })
-      await assertDirectoryUnchanged(source, directory)
-      for (const dirent of dirents) {
-        entries += 1
-        if (entries > this.maxSnapshotEntries) {
-          throw new SandboxError(
-            SandboxErrorCode.PolicyViolation,
-            `Workspace snapshot exceeds ${this.maxSnapshotEntries} entries`,
-            "DockerSandboxBackend.copySnapshotTree",
-          )
-        }
-        const sourcePath = path.join(source, dirent.name)
-        const targetPath = path.join(target, dirent.name)
-        this.assertPinnedAuthorizedRoot()
-        const stat = await fs.lstat(sourcePath, { bigint: true })
-        if (stat.isSymbolicLink()) {
-          throw new SandboxError(
-            SandboxErrorCode.PolicyViolation,
-            `Symbolic link or reparse point rejected in workspace snapshot: ${dirent.name}`,
-            "DockerSandboxBackend.copySnapshotTree",
-          )
-        }
-        if (stat.isDirectory()) {
-          await fs.mkdir(targetPath, { recursive: true, mode: 0o755 })
-          await walk(sourcePath, targetPath, stat, depth + 1)
-          continue
-        }
-        if (!stat.isFile()) {
-          throw new SandboxError(
-            SandboxErrorCode.PolicyViolation,
-            `Unsupported filesystem entry in workspace snapshot: ${dirent.name}`,
-            "DockerSandboxBackend.copySnapshotTree",
-          )
-        }
-        // Re-verify containment immediately before reading each file.
-        const resolvedSource = stripWindowsExtendedPrefix(await fs.realpath(sourcePath))
-        if (normalizeForContainment(sourcePath) !== normalizeForContainment(resolvedSource)) {
-          throw new SandboxError(
-            SandboxErrorCode.PolicyViolation,
-            "Workspace entry escaped the authorized root during snapshot",
-            "DockerSandboxBackend.copySnapshotTree",
-          )
-        }
-        if (stat.size > BigInt(this.maxSnapshotBytes - bytes)) {
-          throw new SandboxError(
-            SandboxErrorCode.PolicyViolation,
-            `Workspace snapshot exceeds ${this.maxSnapshotBytes} bytes`,
-            "DockerSandboxBackend.copySnapshotTree",
-          )
-        }
-        this.assertPinnedAuthorizedRoot()
-        const file = await fs.open(sourcePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-        try {
-          const opened = await file.stat({ bigint: true })
-          if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
-            throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot file identity changed", "DockerSandboxBackend.copySnapshotTree")
-          }
-          this.assertPinnedAuthorizedRoot()
-          // An extra byte detects file growth without exceeding the snapshot budget.
-          const content = Buffer.alloc(Number(stat.size) + 1)
-          let bytesRead = 0
-          while (bytesRead < content.length) {
-            const chunk = await file.read(content, bytesRead, content.length - bytesRead, bytesRead)
-            if (chunk.bytesRead === 0) break
-            bytesRead += chunk.bytesRead
-          }
-          if (bytesRead !== Number(stat.size)) {
-            throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot file size changed", "DockerSandboxBackend.copySnapshotTree")
-          }
-          const current = await fs.lstat(sourcePath, { bigint: true })
-          if (!current.isFile() || current.dev !== opened.dev || current.ino !== opened.ino) {
-            throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot file identity changed", "DockerSandboxBackend.copySnapshotTree")
-          }
-          this.assertPinnedAuthorizedRoot()
-          await fs.writeFile(targetPath, content.subarray(0, bytesRead), { mode: 0o644, flag: "wx" })
-          bytes += bytesRead
-          this.assertPinnedAuthorizedRoot()
-        } finally {
-          await file.close()
-        }
-      }
-      await assertDirectoryUnchanged(source, directory)
     }
 
-    const directory = await fs.lstat(sourceDir, { bigint: true })
-    await walk(sourceDir, targetDir, directory, 0)
+    const walk = async (directory: SnapshotSource, target: string, depth: number): Promise<void> => {
+      if (depth > MAX_SNAPSHOT_DEPTH) {
+        throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot exceeds maximum depth", context)
+      }
+      const initial = directory.stat()
+      for (const entry of directory.children()) {
+        if (++entries > this.maxSnapshotEntries) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot exceeds the entry limit", context)
+        }
+        this.assertPinnedAuthorizedRoot()
+        const child = directory.open(entry.name, entry.directory)
+        try {
+          const stat = child.stat()
+          if (stat.dev !== initial.dev || (entry.ino !== undefined && stat.ino !== entry.ino)) {
+            throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot entry identity changed", context)
+          }
+          const destination = path.join(target, entry.name)
+          if (entry.directory) {
+            await fs.mkdir(destination, { mode: 0o755 })
+            await walk(child, destination, depth + 1)
+            continue
+          }
+          if (stat.size > BigInt(this.maxSnapshotBytes - bytes)) {
+            throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot exceeds the byte limit", context)
+          }
+          // The extra byte detects a file growing past its verified size.
+          const content = Buffer.alloc(Number(stat.size) + 1)
+          let length = 0
+          while (length < content.length) {
+            const count = child.read(content, length)
+            if (count === 0) break
+            length += count
+          }
+          if (length !== Number(stat.size)) {
+            throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot file size changed", context)
+          }
+          assertUnchanged(child, stat)
+          await fs.writeFile(destination, content.subarray(0, length), { mode: 0o644, flag: "wx" })
+          assertUnchanged(child, stat)
+          bytes += length
+        } finally {
+          child.close()
+        }
+      }
+      assertUnchanged(directory, initial)
+    }
+
+    const relative = path.relative(this.pinnedRoot.canonicalRoot, sourceDir)
+    const held: SnapshotSource[] = []
+    try {
+      let directory = this.openPinnedRoot()
+      held.push(directory)
+      for (const name of relative.split(path.sep).filter(Boolean)) {
+        this.assertPinnedAuthorizedRoot()
+        const parent = directory
+        directory = parent.open(name, true)
+        held.push(directory)
+        if (directory.stat().dev !== parent.stat().dev) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace target crosses a filesystem", context)
+        }
+      }
+      const ancestorStats = held.map((source) => ({ source, stat: source.stat() }))
+      await walk(directory, targetDir, 0)
+      for (const { source, stat } of ancestorStats) assertUnchanged(source, stat)
+    } finally {
+      for (const source of held.reverse()) source.close()
+    }
   }
 
   private async purgeSnapshot(rootDir: string): Promise<void> {

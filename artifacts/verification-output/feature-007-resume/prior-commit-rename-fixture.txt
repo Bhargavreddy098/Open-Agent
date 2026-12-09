@@ -1,0 +1,31 @@
+Previous commit: dc7f1e6
+bun test v1.4.5 (a7733435c)
+
+..\..\..\AppData\Local\Temp\openagent-prior-fixture-233a621b-6dcc-4012-833a-ea75647d036c\test\sandbox.remediation.test.ts:
+942 |       this.assertPinnedAuthorizedRoot()
+943 |       try {
+944 |         await this.copySnapshotTree(canonicalTarget, workspaceDir)
+945 |       } catch (err: unknown) {
+946 |         if (err instanceof SandboxError) throw err
+947 |         throw new SandboxError(
+                    ^
+SandboxError: Workspace snapshot could not be verified: Error: expect(received).toThrow()
+
+Received function did not throw
+Received value: undefined
+
+ leakedContainerId: undefined,
+    context: "DockerSandboxBackend.stageWorkspaceSnapshot",
+       code: "POLICY_VIOLATION"
+
+      at stageWorkspaceSnapshot (C:\Users\bharg\AppData\Local\Temp\openagent-prior-fixture-233a621b-6dcc-4012-833a-ea75647d036c\src\docker-sandbox-backend.ts:947:15)
+      at async provision (C:\Users\bharg\AppData\Local\Temp\openagent-prior-fixture-233a621b-6dcc-4012-833a-ea75647d036c\src\docker-sandbox-backend.ts:825:33)
+      at async provisionReservedRun (C:\Users\bharg\AppData\Local\Temp\openagent-prior-fixture-233a621b-6dcc-4012-833a-ea75647d036c\src\sandbox-manager.ts:105:41)
+(fail) Windows holds the workspace name until snapshot copying finishes [36.95ms]
+
+ 0 pass
+ 20 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [572.00ms]
+Exit: 1

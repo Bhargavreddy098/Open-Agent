@@ -1,0 +1,50 @@
+$ bun test
+bun test v1.4.5 (a7733435c)
+
+test\agent-run.test.tsx:
+(pass) Agent run desktop UI & transport integration > switches to Agent mode, streams multi-turn tool calls across turn-finish, separates turn text, and finishes on run-finish [2361.08ms]
+(pass) Agent run desktop UI & transport integration > aborts active agent stream and calls POST /v1/agent/runs/:runId/cancel on Stop, Esc, New Chat, and unmount [983.38ms]
+(pass) Agent run desktop UI & transport integration > renders max_turns, timeout, cancelled, and error terminal states cleanly and returns session to idle [1905.70ms]
+(pass) Agent run desktop UI & transport integration > preserves default Chat mode (/v1/chat/stream) and switches cleanly back from Agent mode [732.10ms]
+(pass) Agent run desktop UI & transport integration > handles abrupt EOF before run-finish and 401 refresh on runAgent / cancelAgentRun [17.86ms]
+(pass) Agent run desktop UI & transport integration > finalizes in-flight running tool calls on Stop/timeout and preserves distinct rows when tool call IDs repeat across turns [539.85ms]
+
+test\chat-session.test.tsx:
+(pass) App-owned chat session (US1) > enforces send guards, multi-turn payload, delta ordering, reasoning exclusion, and finish-only usage [10.20ms]
+(pass) App-owned chat session (US1) > preserves draft, transcript, usage, and continues in-flight stream while Settings is open [1578.25ms]
+(pass) App-owned chat session (US1) > surfaces STREAM_INTERRUPTED on missing finish, abrupt EOF, and post-response network disconnect while keeping intentional abort and event:error clean [34.27ms]
+(pass) App-owned chat session (US1) > records immutable AssistantMessageMetadata at request start across turns [3.96ms]
+
+test\chat-streaming.test.tsx:
+(pass) Desktop React streaming foundation > uses composer model picker (never lists disconnected providers), Enter/Shift+Enter, isComposing guard, incremental SSE, and usage [692.42ms]
+(pass) Desktop React streaming foundation > refreshes connection once on stale 401 and renders structured error banner inside assistant message [323.77ms]
+(pass) Desktop React streaming foundation > aborts in-flight stream on Stop, Esc, New Chat, unmount, and discards stale chunks [948.76ms]
+(pass) Desktop React streaming foundation > disables composer and routes empty state to Settings Models when no target is ready, and shows zero-call preview notice [277.10ms]
+(pass) Desktop React streaming foundation > ErrorBoundary catches render failures and supports recovery [24.33ms]
+(pass) Desktop React streaming foundation > aborts active stream before Restart Sidecar, preserves partial transcript with restart banner, and streams on new port (US6) [1221.04ms]
+(pass) Desktop React streaming foundation > disables model picker while streaming and renders immutable per-message provenance captions across model switches [637.30ms]
+
+test\provider-ui.test.tsx:
+(pass) Desktop React Provider Management & Chat Selector UI > auto-selects first connected or first roster provider, persists aliases cleanly with corrupt fallback, hides/clears API key, prevents selection stealing, Use in Chat works, and disconnects safely [2849.01ms]
+(pass) Desktop React Provider Management & Chat Selector UI > filters supported auth modes, validates HTTPS PKCE launches, preserves prior connections on cancel, supports Device Code cancel, and displays zero tokens (US3) [1771.18ms]
+(pass) Desktop React Provider Management & Chat Selector UI > enforces provenance tags (Live/Cached/Static fallback), forced refresh, fallback warnings, empty catalogs, and disconnect clearing (US4) [1093.44ms]
+(pass) Desktop React Provider Management & Chat Selector UI > manages declarative plugins via Table with inline validation, duplicate rejection, confirmation, and roster sync (US5) [1573.89ms]
+(pass) Desktop React Provider Management & Chat Selector UI > renders Sidecar diagnostics table, serializes restart, handles error/stopped states, and enforces zero-call browser preview (US6) [804.57ms]
+(pass) Desktop React Provider Management & Chat Selector UI > tracks per-provider OAuth and Device Code auth sessions at App level across Back to Chat and provider switching [2004.01ms]
+(pass) Desktop React Provider Management & Chat Selector UI > surfaces explicit ProviderLoadStatus error with Retry UX in both Chat empty state and Settings Models [440.39ms]
+(pass) Desktop React Provider Management & Chat Selector UI > shares single-flight catalog promises, supersedes on forced refresh, and ignores stale resolutions/rejections after disconnect, removal, or restart [6.33ms]
+(pass) Desktop React Provider Management & Chat Selector UI > keeps provider alias updates pure outside state updaters and surfaces a non-blocking warning on storage failure [473.28ms]
+(pass) Desktop React Provider Management & Chat Selector UI > preserves App-owned manual provider selection in Settings across Back to Chat and reopen [559.80ms]
+
+test\workbench-layout.test.tsx:
+(pass) Swiss workbench layout & token contract > exports exact calibrated widths, spacing, radii, zero shadows, and palette [0.28ms]
+(pass) Swiss workbench layout & token contract > locks daylight-only Astryx theme with zero shadows and sharp radii [0.22ms]
+(pass) Swiss workbench layout & token contract > provides deterministic OS-aware settings shortcut labels [0.10ms]
+(pass) Swiss workbench layout & token contract > renders exclusive Chat workspace with 232px sidebar, 48px top bar, <=768px column, non-interactive chip, and zero truncation [679.34ms]
+(pass) Swiss workbench layout & token contract > renders Settings workbench 220/640 columns with Provider dropdown, Vermilion active rule, controlled tabs, OS-aware keycaps, and toggles cleanly at both viewports [1193.33ms]
+
+ 32 pass
+ 0 fail
+ 478 expect() calls
+Ran 32 tests across 5 files. [36.66s]
+Exit: 0

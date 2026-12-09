@@ -1,6 +1,6 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -95,7 +95,7 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
     const runId = `${runPrefix}-replaced`
     await localManager.initialize()
     renameSync(workspace, `${workspace}-old`)
-    mkdirSync(workspace)
+    symlinkSync(authorizedRoot, workspace, process.platform === "win32" ? "junction" : "dir")
     try {
       await expect(localManager.provisionRun(runId, workspace)).rejects.toMatchObject({
         code: SandboxErrorCode.PolicyViolation,
@@ -103,6 +103,34 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
     } finally {
       await localManager.disposeRun(runId)
     }
+  }, 60_000)
+
+  test.skipIf(process.platform !== "win32")("remediation pins the live snapshot source while staging", async () => {
+    const workspace = join(authorizedRoot, "held-workspace")
+    mkdirSync(workspace)
+    writeFileSync(join(workspace, "held.txt"), "opened workspace")
+    const runId = `${runPrefix}-held`
+    createdRunIds.push(runId)
+    await manager.initialize()
+    const write = fs.writeFile.bind(fs)
+    const scan = spyOn(fs, "writeFile")
+    let checked = false
+    scan.mockImplementation(async (file, content, options) => {
+      await write(file, content, options)
+      if (typeof file === "string" && file.endsWith("held.txt")) {
+        expect(() => renameSync(workspace, `${workspace}-renamed`)).toThrow()
+        checked = true
+      }
+    })
+    try {
+      await manager.provisionRun(runId, workspace)
+      expect(checked).toBe(true)
+    } finally {
+      scan.mockRestore()
+    }
+    const result = await manager.executeInRun(runId, ["/bin/cat", "/workspace/held.txt"])
+    expect(result.stdout).toBe("opened workspace")
+    await manager.disposeRun(runId)
   }, 60_000)
 
   test("remediation expires a live idle sandbox within the lifetime budget", async () => {

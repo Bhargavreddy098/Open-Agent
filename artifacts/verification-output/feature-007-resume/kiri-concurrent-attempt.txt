@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test\sandbox.kiri.integration.ts:
+(pass) Feature 007 Real Kiri Integration Verification > remediation verifies both temporary mounts and allows a single provision per run [17430.23ms]
+ 95 |     const runId = `${runPrefix}-replaced`
+ 96 |     await localManager.initialize()
+ 97 |     renameSync(workspace, `${workspace}-old`)
+ 98 |     symlinkSync(authorizedRoot, workspace, process.platform === "win32" ? "junction" : "dir")
+ 99 |     try {
+100 |       await expect(localManager.provisionRun(runId, workspace)).rejects.toMatchObject({
+                                                                              ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "POLICY_VIOLATION",
+- }
++ [SandboxError: Sandbox engine unavailable]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (C:\Users\bharg\OneDrive\Desktop\openagent\apps\sidecar\test\sandbox.kiri.integration.ts:100:73)
+(fail) Feature 007 Real Kiri Integration Verification > remediation requires a new backend when the workspace directory is replaced [5056.98ms]
+(pass) Feature 007 Real Kiri Integration Verification > remediation pins the live snapshot source while staging [9764.81ms]
+(pass) Feature 007 Real Kiri Integration Verification > remediation expires a live idle sandbox within the lifetime budget [4239.12ms]
+(pass) Feature 007 Real Kiri Integration Verification > remediation waits for verified provisioning to unwind on cancellation [2688.00ms]
+(pass) Feature 007 Real Kiri Integration Verification > 1. Kiri engine is available and enforces all 10 runtime capability probes [2735.60ms]
+(pass) Feature 007 Real Kiri Integration Verification > 2. provisioned container enforces UID/GID, caps, no-new-privs, seccomp, cgroups, network, ro root/workspace, and rw /tmp persistence [6483.87ms]
+(pass) Feature 007 Real Kiri Integration Verification > 3. independent runs are isolated and unauthorized junction/traversal mounts are rejected [5775.16ms]
+(pass) Feature 007 Real Kiri Integration Verification > 4. timeout and cancellation terminate and remove the Kiri container and prevent reuse [4875.26ms]
+(pass) Feature 007 Real Kiri Integration Verification > 5. fails closed without host fallback when configured Docker context is unavailable [217.39ms]
+(pass) Feature 007 Real Kiri Integration Verification > 6. a live directory swap after provisioning cannot retarget the container mount [1773.43ms]
+
+ 10 pass
+ 1 fail
+ 70 expect() calls
+Ran 11 tests across 1 file. [61.38s]
+Exit: 1
+Container listing exit: 0
+Sandbox containers: 0
+Snapshot entries: 0
