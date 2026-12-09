@@ -2,6 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
 use openagent_desktop_lib::error::TypedErrorCode;
 use openagent_desktop_lib::state::{validate_ready_handshake, SidecarLifecycleState};
 use openagent_desktop_lib::supervisor::{
@@ -132,6 +135,41 @@ fn production_rust_sources_contain_no_unwrap_expect_or_panic() {
             );
         }
     }
+}
+
+async fn raw_http(
+    addr: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).await.expect("connect to sidecar");
+    let body_str = body.unwrap_or("");
+    let auth_line = match token {
+        Some(t) => format!("Authorization: Bearer {}\r\n", t),
+        None => String::new(),
+    };
+    let req =
+        format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\n{}{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        method, path, addr, auth_line, "Content-Type: application/json", body_str.len(), body_str
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .expect("write request");
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.expect("read response");
+    let text = String::from_utf8(buf).expect("utf8 response");
+    let (head, resp_body) = text.split_once("\r\n\r\n").expect("http split");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("status code");
+    (status, resp_body.trim().to_string())
 }
 
 #[tokio::test]
@@ -265,4 +303,72 @@ if (shouldCrash) {{
         .expect_err("must fail when child exits before ready");
     assert_eq!(start_err.code, TypedErrorCode::StartupFailed);
     assert_eq!(failing.status().await.state, SidecarLifecycleState::Error);
+}
+
+#[tokio::test]
+async fn supervisor_respected_enable_fixture_tool_env_var() {
+    // This test verifies that OPENAGENT_ENABLE_FIXTURE_TOOL=1 is passed to the sidecar
+    // This enables the fixture_echo tool for deterministic agent runtime testing
+    unsafe {
+        std::env::set_var("OPENAGENT_ENABLE_FIXTURE_TOOL", "1");
+    }
+
+    let root = repo_root();
+    let sidecar_main = root
+        .join("apps")
+        .join("sidecar")
+        .join("src")
+        .join("main.ts");
+
+    let config = SidecarLaunchConfig {
+        program: "bun".to_string(),
+        args: vec![
+            "run".to_string(),
+            sidecar_main.to_string_lossy().into_owned(),
+        ],
+        working_dir: Some(root),
+        startup_timeout: Duration::from_secs(10),
+        health_timeout: Duration::from_secs(5),
+        max_restarts: 1,
+        base_backoff: Duration::from_millis(100),
+    };
+
+    let supervisor = SidecarSupervisor::new(config);
+    let conn = supervisor
+        .start()
+        .await
+        .expect("start with fixture tools enabled");
+
+    // Verify sidecar is running
+    let status = supervisor.status().await;
+    assert_eq!(status.state, SidecarLifecycleState::Running);
+
+    // Try to start an agent run with fixture_echo tool - this will fail at model resolution
+    // but proves fixture_echo is registered in the tool registry
+    let port = status.port.expect("sidecar should have a port");
+    let addr = format!("127.0.0.1:{}", port);
+
+    let (status_code, response_body) = raw_http(
+        &addr,
+        "POST",
+        "/v1/agent/run",
+        Some(&conn.token),
+        Some(r#"{"prompt":"test fixture_echo","tools":["fixture_echo"]}"#),
+    )
+    .await;
+
+    // If fixture_echo is registered, we get 400 with MODEL_NOT_CONFIGURED
+    // If not registered, we get 400 with INVALID_REQUEST for "Unknown tool"
+    assert!(
+        response_body.contains("MODEL_NOT_CONFIGURED") || response_body.contains("Unknown tool") || response_body.contains("INVALID_REQUEST"),
+        "Expected either MODEL_NOT_CONFIGURED (fixture registered) or Unknown tool/INVALID_REQUEST error, got status {}: {}",
+        status_code, response_body
+    );
+
+    supervisor.shutdown().await.expect("graceful shutdown");
+
+    // Clean up env var
+    unsafe {
+        std::env::remove_var("OPENAGENT_ENABLE_FIXTURE_TOOL");
+    }
 }

@@ -207,3 +207,28 @@ fn external_url_validation_rejects_non_https_and_shell_metacharacters() {
     assert_eq!(opener.opened_urls(), vec![valid.to_string()]);
     assert!(opener.open_validated("http://127.0.0.1:1234").is_err());
 }
+
+#[test]
+fn tauri_ipc_exposes_zero_sandbox_execution_commands() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lib_rs =
+        std::fs::read_to_string(manifest_dir.join("src").join("lib.rs")).expect("read src/lib.rs");
+    let commands_rs = std::fs::read_to_string(manifest_dir.join("src").join("commands.rs"))
+        .expect("read src/commands.rs");
+    let capabilities_json =
+        std::fs::read_to_string(manifest_dir.join("capabilities").join("default.json"))
+            .expect("read capabilities/default.json");
+
+    assert!(
+        !lib_rs.contains("sandbox_"),
+        "lib.rs must not register sandbox IPC commands"
+    );
+    assert!(
+        !commands_rs.contains("sandbox_"),
+        "commands.rs must not define sandbox IPC commands"
+    );
+    assert!(
+        !capabilities_json.contains("sandbox") && !capabilities_json.contains("shell:"),
+        "default capability must not grant sandbox or shell permissions"
+    );
+}

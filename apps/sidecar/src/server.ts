@@ -1,3 +1,7 @@
+import { handleAgentRoutes } from "./agent-routes.ts"
+import { AgentRunManager } from "./agent-runtime.ts"
+import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent-tools.ts"
+import type { AgentRuntimeLimits } from "./agent-types.ts"
 import { AuthWorkflowManager } from "./auth-workflows.ts"
 import { timingSafeEqual } from "node:crypto"
 import { AI, type AIClient, type ModelRecord } from "@openagent/ai"
@@ -42,6 +46,11 @@ export interface SidecarAppOptions {
   readonly vault?: SidecarSecretVault
   readonly fetchImpl?: typeof globalThis.fetch
   readonly getPort?: () => number
+  readonly agentTools?: ReadonlyArray<HostAgentTool>
+  readonly enableFixtureTools?: boolean
+  readonly agentLimits?: Partial<AgentRuntimeLimits>
+  readonly agentToolRegistry?: AgentToolRegistry
+  readonly agentRunManager?: AgentRunManager
 }
 
 export interface SidecarServerOptions {
@@ -55,6 +64,9 @@ export interface SidecarServerOptions {
   readonly vault?: SidecarSecretVault
   readonly plugins?: ReadonlyArray<ProviderPluginDescriptor>
   readonly fetchImpl?: typeof globalThis.fetch
+  readonly agentTools?: ReadonlyArray<HostAgentTool>
+  readonly enableFixtureTools?: boolean
+  readonly agentLimits?: Partial<AgentRuntimeLimits>
 }
 
 export interface SidecarServerHandle {
@@ -126,6 +138,21 @@ const jsonErrorResponse = (
   })
 }
 
+const buildAgentToolRegistry = (options: {
+  readonly agentToolRegistry?: AgentToolRegistry
+  readonly agentTools?: ReadonlyArray<HostAgentTool>
+  readonly enableFixtureTools?: boolean
+}): AgentToolRegistry => {
+  const registry = options.agentToolRegistry ?? new AgentToolRegistry()
+  if (options.enableFixtureTools === true && !registry.has(fixtureEchoTool.name)) {
+    registry.register(fixtureEchoTool)
+  }
+  for (const tool of options.agentTools ?? []) {
+    registry.register(tool)
+  }
+  return registry
+}
+
 /**
  * Builds the pure Request -> Response handler enforcing zero-trust Origin/Bearer checks,
  * GET /health, and POST /v1/chat/stream.
@@ -168,6 +195,24 @@ export const createSidecarApp = (
     new ModelDiscoveryService({
       providerManager,
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    })
+  const agentToolRegistry =
+    options.agentRunManager?.toolRegistry ??
+    buildAgentToolRegistry({
+      ...(options.agentToolRegistry !== undefined
+        ? { agentToolRegistry: options.agentToolRegistry }
+        : {}),
+      ...(options.agentTools !== undefined ? { agentTools: options.agentTools } : {}),
+      ...(options.enableFixtureTools !== undefined
+        ? { enableFixtureTools: options.enableFixtureTools }
+        : {}),
+    })
+  const agentRunManager =
+    options.agentRunManager ??
+    new AgentRunManager({
+      client,
+      toolRegistry: agentToolRegistry,
+      ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
     })
 
   const resolverOptions: ModelResolverOptions = {
@@ -261,6 +306,14 @@ export const createSidecarApp = (
       }
     }
 
+    const agentResponse = await handleAgentRoutes(request, url, corsHeaders, {
+      agentRunManager,
+      resolverOptions,
+    })
+    if (agentResponse !== null) {
+      return agentResponse
+    }
+
     const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
       providerManager,
       authWorkflows,
@@ -312,6 +365,17 @@ export const startSidecarServer = async (
     providerManager,
     ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
   })
+  const agentToolRegistry = buildAgentToolRegistry({
+    ...(options.agentTools !== undefined ? { agentTools: options.agentTools } : {}),
+    ...(options.enableFixtureTools !== undefined
+      ? { enableFixtureTools: options.enableFixtureTools }
+      : {}),
+  })
+  const agentRunManager = new AgentRunManager({
+    client,
+    toolRegistry: agentToolRegistry,
+    ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
+  })
 
   const handler = createSidecarApp({
     token: options.token,
@@ -320,6 +384,8 @@ export const startSidecarServer = async (
     providerManager,
     authWorkflows,
     modelDiscovery,
+    agentToolRegistry,
+    agentRunManager,
     ...(options.defaultModel !== undefined ? { defaultModel: options.defaultModel } : {}),
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
     getPort: () => boundPort,
@@ -339,13 +405,17 @@ export const startSidecarServer = async (
     close: async (): Promise<void> => {
       authWorkflows.disposeAll()
       try {
-        await server.stop(true)
+        await agentRunManager.disposeAll()
       } finally {
         try {
-          await pluginRegistry.disposeAll()
+          await server.stop(true)
         } finally {
-          if (ownsClient) {
-            await client.dispose()
+          try {
+            await pluginRegistry.disposeAll()
+          } finally {
+            if (ownsClient) {
+              await client.dispose()
+            }
           }
         }
       }

@@ -2,6 +2,7 @@ import { Button } from "@astryxdesign/core/Button"
 import { ChatComposer, ChatSendButton } from "@astryxdesign/core/Chat"
 import { Icon } from "@astryxdesign/core/Icon"
 import { IconButton } from "@astryxdesign/core/IconButton"
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
 import { Stack } from "@astryxdesign/core/Stack"
 import { Text } from "@astryxdesign/core/Text"
 import { TextArea } from "@astryxdesign/core/TextArea"
@@ -178,22 +179,38 @@ export function ChatPanel({
             isDisabled={!canSend}
             isStopShown={isStreaming}
             footerActions={
-              <ComposerModelPicker
-                roster={roster}
-                catalogs={catalogs}
-                loadCatalog={loadCatalog}
-                target={target}
-                isOpen={isModelPickerOpen && !isStreaming}
-                onOpenChange={(open) => {
-                  if (!isStreaming) setIsModelPickerOpen(open)
-                }}
-                isDisabled={!isRuntimeReady || isStreaming}
-                onSelect={(nextProvider, nextModel) => {
-                  onSelectModel(nextProvider, nextModel)
-                  setIsModelPickerOpen(false)
-                  inputRef.current?.focus()
-                }}
-              />
+              <Stack direction="horizontal" align="center" gap={2} wrap="wrap">
+                <ComposerModelPicker
+                  roster={roster}
+                  catalogs={catalogs}
+                  loadCatalog={loadCatalog}
+                  target={target}
+                  isOpen={isModelPickerOpen && !isStreaming}
+                  onOpenChange={(open) => {
+                    if (!isStreaming) setIsModelPickerOpen(open)
+                  }}
+                  isDisabled={!isRuntimeReady || isStreaming}
+                  onSelect={(nextProvider, nextModel) => {
+                    onSelectModel(nextProvider, nextModel)
+                    setIsModelPickerOpen(false)
+                    inputRef.current?.focus()
+                  }}
+                />
+                <SegmentedControl
+                  size="sm"
+                  label="Execution mode"
+                  value={session.mode}
+                  onChange={(val) => {
+                    if (val === "chat" || val === "agent") {
+                      session.setMode(val)
+                    }
+                  }}
+                  isDisabled={isStreaming}
+                >
+                  <SegmentedControlItem value="chat" label="Chat" />
+                  <SegmentedControlItem value="agent" label="Agent" />
+                </SegmentedControl>
+              </Stack>
             }
             sendButton={
               isStreaming ? (

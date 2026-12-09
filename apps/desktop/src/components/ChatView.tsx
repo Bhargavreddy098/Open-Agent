@@ -1,18 +1,142 @@
 import { Banner } from "@astryxdesign/core/Banner"
 import { Button } from "@astryxdesign/core/Button"
+import { ChatToolCalls, type ChatToolCallItem } from "@astryxdesign/core/Chat"
+import { CodeBlock } from "@astryxdesign/core/CodeBlock"
 import { Heading } from "@astryxdesign/core/Heading"
 import { Icon } from "@astryxdesign/core/Icon"
 import { Kbd } from "@astryxdesign/core/Kbd"
 import { Markdown } from "@astryxdesign/core/Markdown"
 import { Spinner } from "@astryxdesign/core/Spinner"
 import { Stack } from "@astryxdesign/core/Stack"
+import { StatusDot, type StatusDotVariant } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef, useState } from "react"
 import type { EffectiveChatTarget, ProviderRosterEntry } from "../chat-session.ts"
 import { escapeShortcutLabel } from "../design-tokens.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
-import type { ChatMessage, ProviderLoadStatus } from "../types/sidecar.ts"
+import type {
+  AgentRunMetadata,
+  AgentRunStatus,
+  AgentRunTerminalStatus,
+  AgentToolCallEntry,
+  ChatMessage,
+  ProviderLoadStatus,
+} from "../types/sidecar.ts"
 import { TerminalGlyph } from "./Icons.tsx"
+
+const AGENT_TERMINAL_STATUS_UI: Readonly<
+  Record<AgentRunTerminalStatus, { readonly label: string; readonly variant: StatusDotVariant }>
+> = {
+  completed: { label: "Completed", variant: "success" },
+  max_turns: { label: "Max turns reached", variant: "warning" },
+  timeout: { label: "Timed out", variant: "warning" },
+  cancelled: { label: "Cancelled", variant: "neutral" },
+  error: { label: "Failed", variant: "error" },
+}
+
+function isActiveAgentStatus(
+  status: AgentRunStatus,
+): status is "starting" | "running_model" | "running_tools" {
+  return status === "starting" || status === "running_model" || status === "running_tools"
+}
+
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+function formatAgentRunStatus(agentRun: AgentRunMetadata): string {
+  const turnLabel =
+    agentRun.turn > 0
+      ? agentRun.maxTurns !== undefined
+        ? `Turn ${agentRun.turn}/${agentRun.maxTurns}`
+        : `Turn ${agentRun.turn}`
+      : undefined
+  const durationLabel = agentRun.durationMs !== undefined ? formatDuration(agentRun.durationMs) : undefined
+
+  if (agentRun.status === "starting") {
+    return "Starting agent run"
+  }
+  if (agentRun.status === "running_model") {
+    return [turnLabel, "Running model"].filter(Boolean).join(" · ")
+  }
+  if (agentRun.status === "running_tools") {
+    return [turnLabel, "Running tools"].filter(Boolean).join(" · ")
+  }
+  const terminalLabel = AGENT_TERMINAL_STATUS_UI[agentRun.status].label
+  return [terminalLabel, turnLabel, durationLabel].filter(Boolean).join(" · ")
+}
+
+function formatToolPayload(value: unknown): string {
+  if (typeof value === "string") return value
+  if (value === undefined) return ""
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value)
+  } catch (err: unknown) {
+    void err
+    return String(value)
+  }
+}
+
+function extractToolErrorMessage(output: unknown): string | undefined {
+  if (typeof output === "string" && output.trim().length > 0) return output
+  if (typeof output === "object" && output !== null) {
+    const obj = output as { readonly error?: unknown; readonly message?: unknown }
+    if (typeof obj.error === "string" && obj.error.trim().length > 0) return obj.error
+    if (typeof obj.message === "string" && obj.message.trim().length > 0) return obj.message
+  }
+  return undefined
+}
+
+function toChatToolCallItem(entry: AgentToolCallEntry): ChatToolCallItem {
+  const hasInput = entry.input !== undefined
+  const hasOutput = entry.output !== undefined
+  return {
+    key: `${entry.turn}:${entry.id}`,
+    name: entry.name,
+    status: entry.status,
+    ...(entry.finishedAt !== undefined
+      ? { duration: formatDuration(entry.finishedAt - entry.startedAt) }
+      : {}),
+    ...(entry.status === "error"
+      ? { errorMessage: extractToolErrorMessage(entry.output) ?? "Tool execution failed" }
+      : {}),
+    ...(hasInput || hasOutput
+      ? {
+          resultDetail: (
+            <Stack gap={2}>
+              {hasInput && (
+                <Stack gap={1}>
+                  <Text type="supporting" size="xsm" color="secondary">
+                    Input
+                  </Text>
+                  <CodeBlock
+                    code={formatToolPayload(entry.input)}
+                    language="json"
+                    size="sm"
+                    width="100%"
+                  />
+                </Stack>
+              )}
+              {hasOutput && (
+                <Stack gap={1}>
+                  <Text type="supporting" size="xsm" color="secondary">
+                    {entry.isError ? "Error output" : "Output"}
+                  </Text>
+                  <CodeBlock
+                    code={formatToolPayload(entry.output)}
+                    language={typeof entry.output === "string" ? "plaintext" : "json"}
+                    size="sm"
+                    width="100%"
+                  />
+                </Stack>
+              )}
+            </Stack>
+          ),
+        }
+      : {}),
+  }
+}
 
 interface ChatViewProps {
   readonly messages: ReadonlyArray<ChatMessage>
@@ -174,7 +298,11 @@ export function ChatView({
                 </Text>
               </Stack>
             ) : (
-              (message.content || message.isStreaming || message.error) && (
+              (message.content ||
+                message.isStreaming ||
+                message.error ||
+                message.agentRun ||
+                (message.toolCalls && message.toolCalls.length > 0)) && (
                 <Stack key={message.id} as="article" aria-label="OpenAgent" gap={2} width="100%">
                   {message.metadata && (
                     <Text type="code" size="xsm" color="secondary">
@@ -183,6 +311,27 @@ export function ChatView({
                         " / " +
                         message.metadata.modelId}
                     </Text>
+                  )}
+                  {message.agentRun && (
+                    <Stack direction="horizontal" gap={2} align="center" aria-live="polite">
+                      {isActiveAgentStatus(message.agentRun.status) ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <StatusDot
+                          variant={AGENT_TERMINAL_STATUS_UI[message.agentRun.status].variant}
+                          label={AGENT_TERMINAL_STATUS_UI[message.agentRun.status].label}
+                        />
+                      )}
+                      <Text type="supporting" size="sm" color="secondary" hasTabularNumbers>
+                        {formatAgentRunStatus(message.agentRun)}
+                      </Text>
+                    </Stack>
+                  )}
+                  {message.toolCalls && message.toolCalls.length > 0 && (
+                    <ChatToolCalls
+                      defaultIsExpanded
+                      calls={message.toolCalls.map((tc) => toChatToolCallItem(tc))}
+                    />
                   )}
                   {message.content && (
                     <Markdown
@@ -199,7 +348,7 @@ export function ChatView({
                       {message.content}
                     </Markdown>
                   )}
-                  {message.isStreaming && (
+                  {message.isStreaming && !message.agentRun && (
                     <Stack direction="horizontal" gap={2} align="center" aria-live="polite">
                       <Spinner size="sm" />
                       <Text type="supporting" size="sm" color="secondary">

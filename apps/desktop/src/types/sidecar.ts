@@ -44,6 +44,107 @@ export interface SidecarErrorResponse {
   }
 }
 
+export type ExecutionMode = "chat" | "agent"
+
+export type AgentRunTerminalStatus =
+  | "completed"
+  | "max_turns"
+  | "timeout"
+  | "cancelled"
+  | "error"
+
+export type AgentRunStatus =
+  | "starting"
+  | "running_model"
+  | "running_tools"
+  | AgentRunTerminalStatus
+
+export interface AgentToolCallEntry {
+  readonly id: string
+  readonly turn: number
+  readonly name: string
+  readonly input: unknown
+  readonly output?: unknown
+  readonly isError?: boolean
+  readonly providerExecuted?: boolean
+  readonly status: "running" | "complete" | "error"
+  readonly startedAt: number
+  readonly finishedAt?: number
+}
+
+export interface AgentRunMetadata {
+  readonly runId?: string
+  readonly status: AgentRunStatus
+  readonly turn: number
+  readonly maxTurns?: number
+  readonly maxDurationMs?: number
+  readonly startedAt?: number
+  readonly durationMs?: number
+  readonly finish?: { readonly reason: string; readonly detail?: string }
+}
+
+export interface AgentRunStartEvent {
+  readonly type: "run-start"
+  readonly runId: string
+  readonly status: "running_model"
+  readonly maxTurns: number
+  readonly maxDurationMs: number
+  readonly startedAt: number
+}
+
+export interface AgentTurnStartEvent {
+  readonly type: "turn-start"
+  readonly runId: string
+  readonly turn: number
+}
+
+export interface AgentToolCallEvent {
+  readonly type: "tool-call"
+  readonly runId: string
+  readonly turn: number
+  readonly id: string
+  readonly name: string
+  readonly input: unknown
+  readonly providerExecuted?: boolean
+}
+
+export interface AgentToolResultEvent {
+  readonly type: "tool-result"
+  readonly runId: string
+  readonly turn: number
+  readonly id: string
+  readonly name: string
+  readonly output: unknown
+  readonly isError?: boolean
+}
+
+export interface AgentTurnFinishEvent {
+  readonly type: "turn-finish"
+  readonly runId: string
+  readonly turn: number
+  readonly finish: { readonly reason: string; readonly detail?: string }
+  readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number }
+}
+
+export interface AgentRunFinishEvent {
+  readonly type: "run-finish"
+  readonly runId: string
+  readonly status: AgentRunTerminalStatus
+  readonly turns: number
+  readonly durationMs: number
+  readonly finish?: { readonly reason: string; readonly detail?: string }
+  readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number }
+  readonly error?: SidecarSseError
+}
+
+export type AgentStreamEvent =
+  | AgentRunStartEvent
+  | AgentTurnStartEvent
+  | AgentToolCallEvent
+  | AgentToolResultEvent
+  | AgentTurnFinishEvent
+  | AgentRunFinishEvent
+
 export type StreamEvent =
   | { readonly type: "text-start"; readonly id: string }
   | { readonly type: "text-delta"; readonly id: string; readonly text: string }
@@ -57,6 +158,7 @@ export type StreamEvent =
       readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number }
     }
   | { readonly type: "error"; readonly error: SidecarSseError }
+  | AgentStreamEvent
   | { readonly type: string; readonly [key: string]: unknown }
 
 export interface AssistantMessageMetadata {
@@ -73,6 +175,8 @@ export interface ChatMessage {
   readonly isStreaming?: boolean
   readonly error?: SidecarSseError
   readonly metadata?: AssistantMessageMetadata
+  readonly toolCalls?: ReadonlyArray<AgentToolCallEntry>
+  readonly agentRun?: AgentRunMetadata
 }
 
 export type ProviderLoadStatus = "idle" | "loading" | "success" | "error"

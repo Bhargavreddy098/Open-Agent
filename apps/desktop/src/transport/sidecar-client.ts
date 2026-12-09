@@ -24,6 +24,19 @@ export type ChatStreamRequest = {
   | { readonly prompt?: never; readonly messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }> }
 )
 
+export type AgentRunRequest = ChatStreamRequest & {
+  readonly maxTurns?: number
+  readonly maxDurationMs?: number
+  readonly tools?: ReadonlyArray<string>
+}
+
+export interface AgentRunCancelResult {
+  readonly runId: string
+  readonly cancelled: boolean
+  readonly status: string
+  readonly alreadyTerminal?: boolean
+}
+
 export interface StreamChatOptions {
   readonly signal: AbortSignal
   readonly onEvent: (event: StreamEvent) => void
@@ -66,6 +79,8 @@ export interface RegisterPluginInput {
 
 export interface SidecarClient {
   streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void>
+  runAgent(request: AgentRunRequest, options: StreamChatOptions): Promise<void>
+  cancelAgentRun(runId: string): Promise<AgentRunCancelResult>
   listProviders(): Promise<ReadonlyArray<ProviderSummary>>
   connectApiKey(providerId: string, payload: ApiKeyConnectInput): Promise<ProviderSummary>
   disconnectProvider(providerId: string): Promise<ProviderSummary>
@@ -259,6 +274,86 @@ export const createSidecarClient = (deps: {
     return (await response.json()) as T
   }
 
+  const consumeSseStream = async (
+    path: string,
+    body: unknown,
+    options: StreamChatOptions,
+  ): Promise<void> => {
+    const response = await executeWithRefresh(path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal: options.signal,
+    })
+
+    if (response === null) {
+      return
+    }
+    if (!response.body) {
+      throw new Error("Sidecar stream response had an empty body")
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+
+    const onAbortRead = (): void => {
+      void reader.cancel().catch((err: unknown) => {
+        void err
+      })
+    }
+    if (options.signal.aborted) {
+      onAbortRead()
+    } else {
+      options.signal.addEventListener("abort", onAbortRead, { once: true })
+    }
+
+    try {
+      while (!options.signal.aborted) {
+        const { done, value } = await reader.read()
+        if (done) {
+          break
+        }
+        buffer += decoder.decode(value, { stream: true })
+
+        let splitMatch = /\r?\n\r?\n/.exec(buffer)
+        while (splitMatch !== null && splitMatch.index !== undefined) {
+          const rawBlock = buffer.slice(0, splitMatch.index).trim()
+          buffer = buffer.slice(splitMatch.index + splitMatch[0].length)
+          if (rawBlock.length > 0) {
+            const parsed = parseSseBlock(rawBlock)
+            if (parsed !== null) {
+              options.onEvent(parsed)
+            }
+          }
+          splitMatch = /\r?\n\r?\n/.exec(buffer)
+        }
+      }
+
+      const trailing = `${buffer}${decoder.decode()}`.trim()
+      if (trailing.length > 0 && !options.signal.aborted) {
+        const parsed = parseSseBlock(trailing)
+        if (parsed !== null) {
+          options.onEvent(parsed)
+        }
+      }
+    } catch (error: unknown) {
+      if (!isAbortError(error, options.signal)) {
+        throw new SidecarStreamReadError(
+          error instanceof Error ? error.message : "SSE stream read failed",
+          { cause: error },
+        )
+      }
+    } finally {
+      options.signal.removeEventListener("abort", onAbortRead)
+      try {
+        await reader.cancel()
+      } catch (cancelErr: unknown) {
+        void cancelErr
+      }
+      reader.releaseLock()
+    }
+  }
+
   return {
     clearCachedConnection(): void {
       cachedConnection = null
@@ -382,79 +477,18 @@ export const createSidecarClient = (deps: {
     },
 
     async streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void> {
-      const response = await executeWithRefresh("/v1/chat/stream", {
-        method: "POST",
-        body: JSON.stringify(request),
-        signal: options.signal,
-      })
+      return consumeSseStream("/v1/chat/stream", request, options)
+    },
 
-      if (response === null) {
-        return
-      }
-      if (!response.body) {
-        throw new Error("Sidecar stream response had an empty body")
-      }
+    async runAgent(request: AgentRunRequest, options: StreamChatOptions): Promise<void> {
+      return consumeSseStream("/v1/agent/run", request, options)
+    },
 
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-
-      const onAbortRead = (): void => {
-        void reader.cancel().catch((err: unknown) => {
-          void err
-        })
-      }
-      if (options.signal.aborted) {
-        onAbortRead()
-      } else {
-        options.signal.addEventListener("abort", onAbortRead, { once: true })
-      }
-
-      try {
-        while (!options.signal.aborted) {
-          const { done, value } = await reader.read()
-          if (done) {
-            break
-          }
-          buffer += decoder.decode(value, { stream: true })
-
-          let splitMatch = /\r?\n\r?\n/.exec(buffer)
-          while (splitMatch !== null && splitMatch.index !== undefined) {
-            const rawBlock = buffer.slice(0, splitMatch.index).trim()
-            buffer = buffer.slice(splitMatch.index + splitMatch[0].length)
-            if (rawBlock.length > 0) {
-              const parsed = parseSseBlock(rawBlock)
-              if (parsed !== null) {
-                options.onEvent(parsed)
-              }
-            }
-            splitMatch = /\r?\n\r?\n/.exec(buffer)
-          }
-        }
-
-        const trailing = `${buffer}${decoder.decode()}`.trim()
-        if (trailing.length > 0 && !options.signal.aborted) {
-          const parsed = parseSseBlock(trailing)
-          if (parsed !== null) {
-            options.onEvent(parsed)
-          }
-        }
-      } catch (error: unknown) {
-        if (!isAbortError(error, options.signal)) {
-          throw new SidecarStreamReadError(
-            error instanceof Error ? error.message : "SSE stream read failed",
-            { cause: error },
-          )
-        }
-      } finally {
-        options.signal.removeEventListener("abort", onAbortRead)
-        try {
-          await reader.cancel()
-        } catch (cancelErr: unknown) {
-          void cancelErr
-        }
-        reader.releaseLock()
-      }
+    async cancelAgentRun(runId: string): Promise<AgentRunCancelResult> {
+      return requestJson<AgentRunCancelResult>(
+        `/v1/agent/runs/${encodeURIComponent(runId)}/cancel`,
+        "POST",
+      )
     },
   }
 }

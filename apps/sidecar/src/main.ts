@@ -19,6 +19,7 @@ const run = async (): Promise<void> => {
       token: token.trim(),
       host: "127.0.0.1",
       port: 0,
+      enableFixtureTools: process.env.OPENAGENT_ENABLE_FIXTURE_TOOL === "1",
     })
 
     const ready: ReadyHandshake = {

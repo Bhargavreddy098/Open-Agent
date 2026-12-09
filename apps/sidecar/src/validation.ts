@@ -24,6 +24,12 @@ export interface ChatStreamPayload {
   readonly baseURL?: string
 }
 
+export interface AgentRunPayload extends ChatStreamPayload {
+  readonly maxTurns?: number
+  readonly maxDurationMs?: number
+  readonly tools?: ReadonlyArray<string>
+}
+
 const DIRECT_FORBIDDEN_KEYS = new Set(["apiKey", "authToken", "secret"])
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -141,10 +147,9 @@ const validateMessages = (raw: unknown): ReadonlyArray<ChatInputMessage> => {
   return parsed
 }
 
-/**
- * Parses and validates raw JSON for POST /v1/chat/stream against ChatStreamPayload rules.
- */
-export const parseChatStreamPayload = (rawText: string): ChatStreamPayload => {
+const parseBaseChatRequest = (
+  rawText: string,
+): { readonly decoded: Record<string, unknown>; readonly payload: ChatStreamPayload } => {
   let decoded: unknown
   try {
     decoded = JSON.parse(rawText) as unknown
@@ -228,12 +233,80 @@ export const parseChatStreamPayload = (rawText: string): ChatStreamPayload => {
   }
 
   return {
-    ...(prompt !== undefined ? { prompt } : {}),
-    ...(messages !== undefined ? { messages } : {}),
-    ...(system !== undefined ? { system } : {}),
-    ...(provider !== undefined ? { provider } : {}),
-    ...(model !== undefined ? { model } : {}),
-    ...(baseURL !== undefined ? { baseURL } : {}),
+    decoded,
+    payload: {
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(messages !== undefined ? { messages } : {}),
+      ...(system !== undefined ? { system } : {}),
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(baseURL !== undefined ? { baseURL } : {}),
+    },
+  }
+}
+
+/**
+ * Parses and validates raw JSON for POST /v1/chat/stream against ChatStreamPayload rules.
+ */
+export const parseChatStreamPayload = (rawText: string): ChatStreamPayload =>
+  parseBaseChatRequest(rawText).payload
+
+const parsePositiveIntegerField = (value: unknown, fieldName: string): number | undefined => {
+  if (value === undefined) {
+    return undefined
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new SidecarRequestError(
+      400,
+      "INVALID_REQUEST",
+      `${fieldName} must be a positive integer`,
+    )
+  }
+  return value
+}
+
+/**
+ * Parses and validates raw JSON for POST /v1/agent/run against AgentRunPayload rules.
+ */
+export const parseAgentRunPayload = (rawText: string): AgentRunPayload => {
+  const { decoded, payload } = parseBaseChatRequest(rawText)
+  const maxTurns = parsePositiveIntegerField(decoded.maxTurns, "maxTurns")
+  const maxDurationMs = parsePositiveIntegerField(decoded.maxDurationMs, "maxDurationMs")
+
+  let tools: ReadonlyArray<string> | undefined
+  if (decoded.tools !== undefined) {
+    if (!Array.isArray(decoded.tools)) {
+      throw new SidecarRequestError(
+        400,
+        "INVALID_REQUEST",
+        "tools must be an array of non-empty tool name strings",
+      )
+    }
+    const uniqueTools: Array<string> = []
+    const seen = new Set<string>()
+    for (let i = 0; i < decoded.tools.length; i += 1) {
+      const entry = decoded.tools[i]
+      if (typeof entry !== "string" || entry.trim().length === 0) {
+        throw new SidecarRequestError(
+          400,
+          "INVALID_REQUEST",
+          `tools[${i}] must be a non-empty string`,
+        )
+      }
+      const normalized = entry.trim()
+      if (!seen.has(normalized)) {
+        seen.add(normalized)
+        uniqueTools.push(normalized)
+      }
+    }
+    tools = uniqueTools
+  }
+
+  return {
+    ...payload,
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
+    ...(tools !== undefined ? { tools } : {}),
   }
 }
 
@@ -281,5 +354,23 @@ export const toSdkInputFields = (
   return {
     messages: sdkMessages,
     ...(systemChunks.length > 0 ? { system: systemChunks.join("\n\n") } : {}),
+  }
+}
+
+/**
+ * Converts validated ChatStreamPayload fields into canonical initial Message[] and optional system prompt.
+ */
+export const toAgentInitialInput = (
+  payload: ChatStreamPayload,
+): { readonly messages: ReadonlyArray<Message>; readonly system?: string } => {
+  const sdkInput = toSdkInputFields(payload)
+  const messages: ReadonlyArray<Message> =
+    sdkInput.messages !== undefined
+      ? sdkInput.messages
+      : [Message.user(typeof sdkInput.prompt === "string" ? sdkInput.prompt : "")]
+  const system = typeof sdkInput.system === "string" ? sdkInput.system : undefined
+  return {
+    messages,
+    ...(system !== undefined ? { system } : {}),
   }
 }

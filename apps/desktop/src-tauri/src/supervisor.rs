@@ -323,6 +323,15 @@ impl SidecarSupervisor {
                 .env("OPENAGENT_VAULT_TOKEN", &vault_token);
         }
 
+        // Enable fixture tools in test mode (controlled by OPENAGENT_ENABLE_FIXTURE_TOOL env var)
+        if std::env::var("OPENAGENT_ENABLE_FIXTURE_TOOL")
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
+            cmd.env("OPENAGENT_ENABLE_FIXTURE_TOOL", "1");
+        }
+
         if let Some(dir) = &self.inner.config.working_dir {
             cmd.current_dir(dir);
         }
