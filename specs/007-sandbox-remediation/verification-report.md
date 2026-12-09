@@ -1,6 +1,28 @@
 # Feature 007 verification
 
-Fresh verification on December 9, 2026 used the Windows Bun sidecar and local Kiri engine. [Gate logs](../../artifacts/verification-output/feature-007-resume/) include the outputs from this run.
+## Verification of `2121e02`
+
+The December 9, 2026 rerun used the Windows Bun sidecar and local Kiri engine. All 11 Kiri tests passed. The container listing succeeded and found zero `agent-run-` containers. The default snapshot directory had zero entries. [Fresh Kiri and cleanup output](../../artifacts/verification-output/feature-007-current/kiri.txt)
+
+Typecheck, lint, declaration generation, the sidecar and desktop builds, Rust formatting, and Clippy passed. The test totals were 62 sidecar, 59 AI, 32 desktop, and 14 Rust tests. The sidecar total includes 14 cases in the F-01 through F-13 fixture suite. [Gate exit codes](../../artifacts/verification-output/feature-007-current/gates.txt), [offline sidecar output](../../artifacts/verification-output/feature-007-current/sidecar-tests.txt)
+
+All four supplied ZIP archives were present. Their sizes and SHA-256 hashes identify the inputs received. The archives were not extracted, and the original reproduction scripts and adversarial harness were not executed or added to the repository. [Archive inventory](../../artifacts/verification-output/feature-007-current/archives.txt)
+
+### Permanent defensive coverage
+
+| Finding | Existing regression coverage |
+|---|---|
+| 1. Provisioning races | Duplicate provision is rejected. Cancel and dispose wait for an in-flight provision to unwind. |
+| 2 and 4. Failed cleanup and ambiguous inspection | Failed cleanup retains ownership and snapshots for retry. An ambiguous inspection never marks cleanup complete. |
+| 3. Workspace root identity | Replacement with a directory or junction is rejected. Windows blocks renaming the workspace during staging. |
+| 5. Temporary storage bounds | Fixtures reject excess capacity and missing `noexec`. Kiri verifies both mounts. |
+| 6. Sandbox lifetime | The deadline rejects new commands, interrupts active ones, and triggers disposal. |
+
+The [offline sidecar suite](../../apps/sidecar/test/sandbox.remediation.test.ts) and [F-01 through F-13 fixture suite](../../apps/sidecar/test/sandbox.hardening.test.ts) use controlled fixtures. Their results apply to those suites.
+
+## Earlier handle implementation verification
+
+The earlier run used the same Windows and Kiri setup. [Earlier gate logs](../../artifacts/verification-output/feature-007-resume/) include the preceding-commit fixture and the two initial timeouts.
 
 ## Workspace authorization
 
@@ -25,6 +47,6 @@ The Kiri suite verified provisioning exclusivity, cancellation, root identity, k
 
 ## Open tasks
 
-- **T001:** The original pre-remediation baseline could not be reconstructed from the available Git history. The parent `ff045d5` has no sandbox backend, and `dc7f1e6` already contains remediation. The earlier-commit rename fixture is evidence for this specific handle change.
-- **T019:** The repository gates above passed. The original adversarial harness was not run.
+- **T001:** The original pre-remediation baseline could not be reconstructed from the available Git history. The parent `ff045d5` has no sandbox backend, and `dc7f1e6` already contains remediation. The earlier-commit rename fixture is evidence for this specific handle change. No baseline result is claimed. [Git history evidence](../../artifacts/verification-output/feature-007-current/baseline-history.txt)
+- **T019:** The original adversarial harness was not run. The F-01 through F-13 fixture suite is separate evidence and does not satisfy the harness gate.
 - **T021 and T022:** The original exploit reproduction scripts were not run. Their before-and-after evidence is absent, so the verification summary does not close either task. Historical artifacts were not used as fresh evidence.

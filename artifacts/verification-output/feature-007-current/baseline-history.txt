@@ -1,0 +1,4 @@
+Sandbox paths in ff045d5: 0
+Sandbox backend history available to this checkout:
+2121e02 fix(sidecar): anchor sandbox snapshots to verified workspace handles
+dc7f1e6 feat(sidecar,desktop): add agent runtime, hardened execution sandbox, and 007 remediation specs
