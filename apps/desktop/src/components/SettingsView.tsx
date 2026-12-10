@@ -1,12 +1,14 @@
-import { Button } from "@astryxdesign/core/Button"
-import { Divider } from "@astryxdesign/core/Divider"
+﻿import { Button } from "@astryxdesign/core/Button"
 import { Icon } from "@astryxdesign/core/Icon"
 import { Kbd } from "@astryxdesign/core/Kbd"
+import { List, ListItem } from "@astryxdesign/core/List"
 import { Stack } from "@astryxdesign/core/Stack"
+import { StatusDot } from "@astryxdesign/core/StatusDot"
+import { Tab, TabList } from "@astryxdesign/core/TabList"
 import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef } from "react"
 import type { ProviderRosterEntry } from "../chat-session.ts"
-import { escapeShortcutLabel, settingsShortcutLabel } from "../design-tokens.ts"
+import { settingsShortcutLabel } from "../design-tokens.ts"
 import type { Catalogs, LoadCatalog } from "../model-catalogs.ts"
 import type { AliasValidationResult } from "../provider-aliases.ts"
 import type { ProviderAuthSessionController } from "../provider-auth-session.ts"
@@ -14,6 +16,7 @@ import type { SidecarClient } from "../transport/sidecar-client.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
 import type {
   DiscoveredModelCatalog,
+  ProviderConnectionStatus,
   ProviderLoadStatus,
   SidecarStatus,
 } from "../types/sidecar.ts"
@@ -63,6 +66,22 @@ const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsTab; readonly label: s
   { id: "sidecar", label: "Sidecar" },
 ]
 
+function providerDotVariant(
+  status: ProviderConnectionStatus,
+): "success" | "warning" | "error" | "neutral" {
+  if (status === "connected") return "success"
+  if (status === "connecting" || status === "expired") return "warning"
+  if (status === "error") return "error"
+  return "neutral"
+}
+
+/**
+ * Settings inside the main panel.
+ *
+ * Horizontal Models / Plugins / Sidecar tabs replace the old settings rail. Models is the only
+ * tab with the 220px provider roster beside a form that caps at 640px inside the 820px Settings
+ * container (D1).
+ */
 export function SettingsView({
   activeTab,
   onTabChange,
@@ -98,144 +117,154 @@ export function SettingsView({
 }: SettingsViewProps): React.JSX.Element {
   const isRuntimeReady = !isPreview && sidecarStatus.state === "running" && !isRestarting
   const shortcut = settingsShortcutLabel()
-  const navRef = useRef<HTMLElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    navRef.current?.querySelector<HTMLButtonElement>('[data-settings-back="true"]')?.focus()
+    headerRef.current?.querySelector<HTMLButtonElement>('[data-settings-back="true"]')?.focus()
   }, [])
 
   return (
-    <Stack
-      as="section"
-      direction="horizontal"
-      role="region"
-      aria-label="Settings"
-      width="100%"
-      height="100dvh"
-      className="overflow-hidden bg-canvas text-ink"
-    >
+    <Stack as="section" aria-label="Settings" height="100%" className="min-h-0 bg-panel">
       <Stack
-        as="nav"
-        ref={navRef}
-        aria-label="Settings navigation"
-        height="100%"
+        as="header"
+        ref={headerRef}
+        direction="horizontal"
+        align="center"
         justify="between"
-        className="w-settings shrink-0 border-r border-line bg-pane"
+        gap={2}
+        className="h-topbar shrink-0 border-b border-header-rule px-6"
       >
-        <Stack gap={0}>
-          <Stack
-            direction="horizontal"
-            align="center"
-            justify="between"
-            className="h-topbar shrink-0 border-b border-line px-3"
-          >
-            <Button
-              data-settings-back="true"
-              variant="ghost"
-              size="sm"
-              label="Back to Chat"
-              icon={<Icon icon="chevronLeft" size="sm" />}
-              onClick={onClose}
-            />
-            <Kbd keys={escapeShortcutLabel()} />
-          </Stack>
-
-          <Stack padding={3} gap={2}>
-            <Stack paddingInline={2} paddingBlockStart={1}>
-              <Text type="supporting" size="xsm" weight="medium" color="secondary">
-                Settings
-              </Text>
-            </Stack>
-
-            <Stack
-              role="tablist"
-              aria-label="Settings sections"
-              gap={1}
-              className="[&_button]:justify-start"
-            >
-              {SETTINGS_TABS.map((tab) => {
-                const isSelected = activeTab === tab.id
-                return (
-                  <div
-                    key={tab.id}
-                    data-active-rule={isSelected ? "true" : "false"}
-                    className={
-                      isSelected
-                        ? "border-l-2 border-signal pl-1"
-                        : "border-l-2 border-transparent pl-1"
-                    }
-                  >
-                    <Button
-                      role="tab"
-                      aria-selected={isSelected}
-                      aria-controls={`${tab.id}-tab`}
-                      aria-current={isSelected ? "page" : undefined}
-                      variant="ghost"
-                      size="sm"
-                      width="100%"
-                      label={tab.label}
-                      onClick={() => onTabChange(tab.id)}
-                    />
-                  </div>
-                )
-              })}
-            </Stack>
-          </Stack>
-        </Stack>
-
-        <Stack gap={0}>
-          <Divider />
-          <Stack padding={3} direction="horizontal" align="center" justify="between" gap={2}>
-            <Text type="supporting" size="xsm" color="secondary">
-              Toggle
-            </Text>
-            <Kbd keys={shortcut} />
-          </Stack>
+        <Text type="label" weight="medium">
+          Settings
+        </Text>
+        <Stack direction="horizontal" align="center" gap={2} className="shrink-0">
+          <Text type="supporting" size="xsm" color="secondary">
+            Toggle
+          </Text>
+          <Kbd keys={shortcut} />
+          <Button
+            data-settings-back="true"
+            variant="ghost"
+            size="sm"
+            isIconOnly
+            label="Close settings"
+            icon={<Icon icon="close" size="sm" />}
+            onClick={onClose}
+          />
         </Stack>
       </Stack>
 
-      <Stack
-        as="main"
-        aria-label="Settings content"
-        direction="horizontal"
-        className="min-w-0 flex-1 overflow-hidden bg-canvas"
-      >
+      <Stack className="shrink-0 px-6 pt-4">
+        <TabList
+          value={activeTab}
+          role="tablist"
+          onChange={(value) => {
+            const next = SETTINGS_TABS.find((tab) => tab.id === value)
+            if (next) onTabChange(next.id)
+          }}
+          size="sm"
+        >
+          {SETTINGS_TABS.map((tab) => (
+            <Tab key={tab.id} value={tab.id} label={tab.label} panelId={`${tab.id}-tab`} />
+          ))}
+        </TabList>
+      </Stack>
+
+      <Stack className="min-h-0 flex-1">
         {activeTab === "models" && (
-          <SettingsModelsTab
-            roster={roster}
-            hasLoadedProviders={hasLoadedProviders}
-            providerLoadStatus={providerLoadStatus}
-            providerLoadError={providerLoadError}
-            onRetryProviders={onRetryProviders}
-            selectedProviderId={selectedProviderId}
-            hasManualProviderSelection={hasManualProviderSelection}
-            hasAppliedConnectedDefault={hasAppliedConnectedDefault}
-            {...(onMarkAppliedConnectedDefault
-              ? { onMarkAppliedConnectedDefault }
-              : {})}
-            onSelectProvider={onSelectProvider}
-            onCommitAlias={onCommitAlias}
-            {...(aliasPersistenceWarning !== undefined
-              ? { aliasPersistenceWarning }
-              : {})}
-            {...(onDismissAliasPersistenceWarning
-              ? { onDismissAliasPersistenceWarning }
-              : {})}
-            client={client}
-            ipc={ipc}
-            catalogs={catalogs}
-            loadCatalog={loadCatalog}
-            clearCatalog={clearCatalog}
-            authSession={authSession}
-            reloadProviders={reloadProviders}
-            onModelsImported={onModelsImported}
-            onUseModelInChat={onUseModelInChat}
-            isPreview={isPreview}
-            isRuntimeReady={isRuntimeReady}
-          />
+          <Stack
+            direction="horizontal"
+            className="mx-auto h-full min-h-0 w-full max-w-settings gap-6 px-6 pt-4"
+          >
+            <Stack as="nav" aria-label="Providers" className="w-providers shrink-0 pt-1">
+              <Text type="supporting" size="xsm" color="secondary" className="px-2 pb-2">
+                Providers
+              </Text>
+              {providerLoadStatus === "error" ? (
+                <Text type="supporting" size="xsm" color="secondary" className="px-2">
+                  {providerLoadError ?? "Providers could not be loaded."}
+                </Text>
+              ) : roster.length === 0 ? (
+                <Text type="supporting" size="xsm" color="secondary" className="px-2">
+                  {hasLoadedProviders ? "No providers available." : "Loading providersâ€¦"}
+                </Text>
+              ) : (
+                <List density="compact" edge="flush">
+                  {roster.map((item) => (
+                    <ListItem
+                      key={item.providerId}
+                      itemKey={item.providerId}
+                      isSelected={item.providerId === selectedProviderId}
+                      onClick={() => onSelectProvider(item.providerId, true)}
+                      label={
+                        <Stack direction="horizontal" align="center" gap={2} className="min-w-0">
+                          <StatusDot
+                            variant={providerDotVariant(item.status)}
+                            label={item.statusLabel}
+                          />
+                          <Text size="sm" weight="medium" className="truncate">
+                            {item.displayName}
+                          </Text>
+                        </Stack>
+                      }
+                      endContent={
+                        <Text type="supporting" size="xsm" color="secondary">
+                          {item.modelCount}
+                        </Text>
+                      }
+                    />
+                  ))}
+                </List>
+              )}
+              {providerLoadStatus === "error" && onRetryProviders && (
+                <Stack className="px-2 pt-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    label="Retry loading providers"
+                    onClick={onRetryProviders}
+                  />
+                </Stack>
+              )}
+            </Stack>
+
+            <SettingsModelsTab
+              roster={roster}
+              hasLoadedProviders={hasLoadedProviders}
+              providerLoadStatus={providerLoadStatus}
+              providerLoadError={providerLoadError}
+              onRetryProviders={onRetryProviders}
+              selectedProviderId={selectedProviderId}
+              hasManualProviderSelection={hasManualProviderSelection}
+              hasAppliedConnectedDefault={hasAppliedConnectedDefault}
+              {...(onMarkAppliedConnectedDefault
+                ? { onMarkAppliedConnectedDefault }
+                : {})}
+              onSelectProvider={onSelectProvider}
+              onCommitAlias={onCommitAlias}
+              {...(aliasPersistenceWarning !== undefined
+                ? { aliasPersistenceWarning }
+                : {})}
+              {...(onDismissAliasPersistenceWarning
+                ? { onDismissAliasPersistenceWarning }
+                : {})}
+              client={client}
+              ipc={ipc}
+              catalogs={catalogs}
+              loadCatalog={loadCatalog}
+              clearCatalog={clearCatalog}
+              authSession={authSession}
+              reloadProviders={reloadProviders}
+              onModelsImported={onModelsImported}
+              onUseModelInChat={onUseModelInChat}
+              isPreview={isPreview}
+              isRuntimeReady={isRuntimeReady}
+            />
+          </Stack>
         )}
+
         {activeTab === "plugins" && (
-          <Stack className="min-w-0 flex-1 overflow-y-auto overscroll-contain">
+          <Stack className="mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain">
             <PluginsPanel
               client={client}
               isPreview={isPreview}
@@ -244,14 +273,17 @@ export function SettingsView({
             />
           </Stack>
         )}
+
         {activeTab === "sidecar" && (
-          <SettingsSidecarTab
-            sidecarStatus={sidecarStatus}
-            isPreview={isPreview}
-            isRestarting={isRestarting}
-            restartError={restartError}
-            onRestartSidecar={onRestartSidecar}
-          />
+          <Stack className="mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain">
+            <SettingsSidecarTab
+              sidecarStatus={sidecarStatus}
+              isPreview={isPreview}
+              isRestarting={isRestarting}
+              restartError={restartError}
+              onRestartSidecar={onRestartSidecar}
+            />
+          </Stack>
         )}
       </Stack>
     </Stack>

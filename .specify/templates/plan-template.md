@@ -111,20 +111,3 @@ directories captured above]
 |-----------|------------|-------------------------------------|
 | [e.g., 4th project] | [current need] | [why 3 projects insufficient] |
 | [e.g., Repository pattern] | [specific problem] | [why direct DB access insufficient] |
-
-## Frontend system design and decisions
-
-Link the feature's shared matrix rows. For frontend impact complete RADIO below, linking to
-existing feature artifacts where they carry the detail. Otherwise cite the spec's boundary assessment.
-
-| Dimension | Required design evidence |
-|---|---|
-| Requirements | Workflows, failures and measurable SCs |
-| Architecture | Module dependencies, state owners, command and event direction |
-| Data Model | Entity identities, transitions, persistence and recovery |
-| Interface Design | UI states, Astryx composition, typed contracts, errors and cancellation |
-| Optimizations | Workload, budget, measurement and justified optimizations |
-
-Record chosen design, alternatives (including reuse), trade-offs and reasons for rejection
-in the plan or research. Link each applicable concept to a decision, owner, contract and
-automated verification strategy. Recheck the Constitution Check after design.

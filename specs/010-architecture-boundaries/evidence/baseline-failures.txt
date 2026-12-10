@@ -1,0 +1,121 @@
+BASELINE FAILURE RECORD - Feature 010 Architecture Boundaries
+Captured: 2026-12-10
+Revision: 866a590 (branch: main)
+Working tree: dirty - 46 modified, 2 deleted, 25 untracked (73 paths)
+Note: dirt is dominated by in-progress Spec 009 frontend redesign (apps/desktop/src, apps/desktop/test/workbench-layout.test.tsx).
+This record captures pre-existing failures. Feature 010 must add zero new failure names.
+
+=====================================================================
+1. GATES
+=====================================================================
+bun run typecheck                     exit 0
+bun run build:types                   exit 0
+bun run lint                          exit 0 - "Lint passed (122 TypeScript files checked)."
+
+=====================================================================
+2. SUITES
+=====================================================================
+packages/ai                          59 pass / 0 fail
+apps/sidecar                         63 pass / 0 fail
+apps/desktop (isolated, 7 files)     22 pass / 15 fail, 267 expect() calls, ~58-80 s
+apps/desktop test/workbench-layout.test.tsx (isolated)   7 pass / 0 fail
+
+Per-file desktop breakdown (JUnit):
+test/agent-run.test.tsx              6 tests, 5 failures
+test/chat-session.test.tsx           4 tests, 1 failure
+test/chat-streaming.test.tsx         7 tests, 3 failures
+test/perf-analyzer.test.ts           2 tests, 0 failures
+test/perf-baseline-sidecar.test.ts   1 test,  0 failures
+test/provider-ui.test.tsx            10 tests, 6 failures
+test/workbench-layout.test.tsx       7 tests, 0 failures
+
+=====================================================================
+3. DESKTOP FAILURE NAMES (15) - the comparison set for FR-022 / SC-007
+=====================================================================
+Error class for 14 of 15: TestingLibraryElementError
+Dominant messages: 'Unable to find an element with the text: OpenAI / gpt-4o'
+                   'Unable to find role="combobox" and name /provider/i'
+                   'Found multiple elements with the text: /sidecar vault unavailable/i'
+
+test/agent-run.test.tsx
+  1. Agent run desktop UI & transport integration > switches to Agent mode, streams multi-turn tool calls across turn-finish, separates turn text, and finishes on run-finish
+  2. Agent run desktop UI & transport integration > aborts active agent stream and calls POST /v1/agent/runs/:runId/cancel on Stop, Esc, New Chat, and unmount
+  3. Agent run desktop UI & transport integration > renders max_turns, timeout, cancelled, and error terminal states cleanly and returns session to idle
+  4. Agent run desktop UI & transport integration > preserves default Chat mode (/v1/chat/stream) and switches cleanly back from Agent mode
+  5. Agent run desktop UI & transport integration > finalizes in-flight running tool calls on Stop/timeout and preserves distinct rows when tool call IDs repeat across turns
+
+test/chat-session.test.tsx
+  6. App-owned chat session (US1) > preserves draft, transcript, usage, and continues in-flight stream while Settings is open
+
+test/chat-streaming.test.tsx
+  7. Desktop React streaming foundation > uses composer model picker (never lists disconnected providers), Enter/Shift+Enter, isComposing guard, incremental SSE, and usage
+  8. Desktop React streaming foundation > aborts active stream before Restart Sidecar, preserves partial transcript with restart banner, and streams on new port (US6)
+  9. Desktop React streaming foundation > disables model picker while streaming and renders immutable per-message provenance captions across model switches
+
+test/provider-ui.test.tsx
+ 10. Desktop React Provider Management & Chat Selector UI > auto-selects first connected or first roster provider, persists aliases cleanly with corrupt fallback, hides/clears API key, prevents selection stealing, Use in Chat works, and disconnects safely
+ 11. Desktop React Provider Management & Chat Selector UI > filters supported auth modes, validates HTTPS PKCE launches, preserves prior connections on cancel, supports Device Code cancel, and displays zero tokens (US3)
+ 12. Desktop React Provider Management & Chat Selector UI > manages declarative plugins via Table with inline validation, duplicate rejection, confirmation, and roster sync (US5)
+ 13. Desktop React Provider Management & Chat Selector UI > tracks per-provider OAuth and Device Code auth sessions at App level across Back to Chat and provider switching
+ 14. Desktop React Provider Management & Chat Selector UI > surfaces explicit ProviderLoadStatus error with Retry UX in both Chat empty state and Settings Models
+ 15. Desktop React Provider Management & Chat Selector UI > preserves App-owned manual provider selection in Settings across Back to Chat and reopen
+
+Root cause (verified): the in-progress redesign moved model selection into ComposerModelPicker.
+The top bar now renders only "Chat" plus status "Ready" and contains neither "OpenAI / gpt-4o"
+nor a provider combobox. The four legacy test files still assert the removed header/Settings
+structure. This is UI/test drift, not an architecture defect and not caused by Feature 010.
+
+=====================================================================
+4. AGGREGATE ROOT RUNS (diagnostic only)
+=====================================================================
+bun test, run 1    aborted: memory allocation of 8589934592 bytes failed (8 GiB)
+bun test, run 2    135 pass / 24 fail, 159 tests, 34 files, 132.76 s
+bun test, run 3    aborted after 18 reported failures:
+                   memory allocation of 17179869184 bytes failed (16 GiB), exit -1073740791
+
+Aggregate adds 9 failures that do not occur when the same file runs alone (run 2), for example:
+  - workbench-layout.test.tsx: 7/7 isolated -> 4/7 aggregate
+  - duplicate 'region' nodes named Settings / Navigation produce ambiguous getByRole errors
+  - 'desktop diagnostics table', 'provenance tags', 'provider alias updates pure' also fail only in aggregate
+Classification: cross-file DOM/global pollution in one Bun process, not a logic defect.
+Memory failure: large failure DOM snapshots accumulating in one process; reproduced at two sizes,
+and once completed. This is why the gate moves to per-workspace execution (plan R-10).
+
+=====================================================================
+5. OTHER OBSERVED ANOMALIES (documentation, not code)
+=====================================================================
+- specs/005-* exists twice: 005-chat-auth-hardening (ff045d5) and 005-swiss-workbench-ui (ac10519).
+- specs/006-* never existed (git log --all --diff-filter=A -- "specs/006-*" is empty), while
+  apps/sidecar/src/agent-routes.ts:41 and apps/sidecar/test/agent.test.ts:157 cite "Feature 006".
+  Feature 006 (agent runtime) was delivered in dc7f1e6.
+- docs/TARGET_API.md documents @openagent/ai/experimental, which packages/ai/package.json does not
+  export. It is a target/aspirational document, not the current SDK contract.
+
+=====================================================================
+6. HOW TO RE-CAPTURE
+=====================================================================
+bun run typecheck
+bun run lint
+bun run build:types
+bun run --cwd packages/ai test
+bun run --cwd apps/sidecar test
+bun run --cwd apps/desktop test
+bun run --cwd apps/desktop test test/workbench-layout.test.tsx
+# aggregate diagnostic (may abort with a large allocation failure):
+bun test
+
+Do not edit assertions, skip tests, narrow discovery, or raise the heap limit to change these numbers.
+
+=====================================================================
+7. SCOPE AND ADR CONFIRMATION (T007)
+=====================================================================
+Confirmed 2026-12-10 against adr/0001..0005, plan.md (Deferred Scope) and spec.md section 6:
+OD-01  Checker lives in scripts/architecture/check.ts, chained from `bun run lint`   (ADR 0001)
+OD-02  Client contract is documented + tested in the repo, not generated             (ADR 0002)
+OD-03  @openagent/ai/internal stays published but is prohibited in app layers        (ADR 0003)
+OD-04  Desktop keeps mirrored transport types, protected by a drift test             (ADR 0004)
+OD-05  Sandbox authority is fixed now; wiring is deferred behind a static readiness
+       gate (realToolsEnabled=false, sandboxIntegrated=false) - no runtime claim    (ADR 0005)
+Scope: no package/app extraction; no new dependency; no hosted CI; no desktop UI fix;
+       deferred capabilities recorded with owner + review trigger (spec section 6.1).
+Result: no specification amendment required.

@@ -1,5 +1,8 @@
 # OpenAgent design reference
 
+> [!NOTE]
+> **Feature `008-desktop-brand-foundation` Precedence Notice (2026-12-09):** Under the revised [008 specification](../specs/008-desktop-brand-foundation/spec.md), [preview.html](../specs/008-desktop-brand-foundation/preview.html) is the authoritative visual reference for desktop surfaces, colors, typography density, and layout/component geometry, paired with [Logo.svg](../assets/Logo.svg). The CSS tokens below remain preserved as historical brand reference tokens only and are superseded wherever they conflict with `preview.html`.
+
 ### Original Design Tokens
 
 ```css

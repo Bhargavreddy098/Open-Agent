@@ -22,7 +22,6 @@ import type {
   ChatMessage,
   ProviderLoadStatus,
 } from "../types/sidecar.ts"
-import { TerminalGlyph } from "./Icons.tsx"
 
 const AGENT_TERMINAL_STATUS_UI: Readonly<
   Record<AgentRunTerminalStatus, { readonly label: string; readonly variant: StatusDotVariant }>
@@ -218,10 +217,6 @@ export function ChatView({
             />
           )}
 
-          <div className="flex size-10 items-center justify-center rounded-[2px] border border-line bg-pane">
-            <Icon icon={TerminalGlyph} size="md" />
-          </div>
-
           <Heading level={2}>Start a chat</Heading>
 
           {target ? (
@@ -243,7 +238,7 @@ export function ChatView({
             </>
           ) : providerLoadStatus === "error" ? (
             <Stack gap={3} align="center" paddingBlockStart={1} className="w-full max-w-md text-left">
-              <div role="alert" className="w-full">
+              <Stack role="alert" width="100%">
                 <Banner
                   status="error"
                   elevation="none"
@@ -265,7 +260,7 @@ export function ChatView({
                       }
                     : {})}
                 />
-              </div>
+              </Stack>
             </Stack>
           ) : (
             <Stack gap={3} align="center" paddingBlockStart={1}>
@@ -283,17 +278,16 @@ export function ChatView({
           )}
         </Stack>
       ) : (
-        <Stack gap={6} className="mx-auto w-full max-w-transcript px-6 py-8">
+        <Stack className="mx-auto w-full max-w-transcript gap-message-gap px-6 pt-messages-top pb-6">
           {messages.map((message) =>
             message.role === "user" ? (
               <Stack
                 key={message.id}
                 as="article"
                 aria-label="You"
-                padding={3}
-                className="max-w-full self-end rounded-[2px] border border-line bg-pane px-4 py-3"
+                className="max-w-bubble self-end rounded-bubble bg-pane px-3 py-2 shadow-low"
               >
-                <Text className="whitespace-pre-wrap wrap-anywhere text-[14px] leading-relaxed text-ink">
+                <Text className="whitespace-pre-wrap wrap-anywhere text-sm leading-normal text-ink">
                   {message.content}
                 </Text>
               </Stack>
@@ -357,7 +351,7 @@ export function ChatView({
                     </Stack>
                   )}
                   {message.error && (
-                    <div role="alert">
+                    <Stack role="alert">
                       <Banner
                         status="error"
                         elevation="none"
@@ -377,7 +371,7 @@ export function ChatView({
                           .filter(Boolean)
                           .join(" · ")}
                       />
-                    </div>
+                    </Stack>
                   )}
                 </Stack>
               )

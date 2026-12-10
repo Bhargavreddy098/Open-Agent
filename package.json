@@ -7,7 +7,7 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd apps/sidecar typecheck && bun run --cwd apps/desktop typecheck",
+    "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd apps/sidecar typecheck && bun run --cwd apps/desktop typecheck && bunx tsc -p tsconfig.scripts.json",
     "build:types": "bun run --cwd packages/ai build:types",
     "lint": "bun run scripts/lint.ts",
     "test": "bun test"

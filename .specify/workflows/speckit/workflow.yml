@@ -70,7 +70,7 @@ steps:
   - id: review-plan
     type: gate
     verdict_input: speckit_review_plan_verdict
-    message: "Check applicable RADIO dimensions, decisions, ownership, contracts and test strategy."
+    message: "Check applicable RADIO dimensions, design-system/component contracts, WCAG 2.2 AA plan, runtime verification plan, decisions, ownership, contracts and test strategy."
     options: [approve, reject]
     on_reject: abort
 
@@ -102,6 +102,6 @@ steps:
   - id: verify-feature
     type: gate
     verdict_input: speckit_verify_feature_verdict
-    message: "Approve only after checking functional acceptance, implementation against approved decisions, updated architecture docs, passing matrix evidence for this revision and constitutional pre-merge results."
+    message: "Approve only after evidence-based verification of functional acceptance, approved decisions, design-system/accessibility conformance, actual Desktop runtime verification (when applicable), updated canonical docs, passing matrix evidence for this revision, and constitutional pre-merge results."
     options: [approve, reject]
     on_reject: abort

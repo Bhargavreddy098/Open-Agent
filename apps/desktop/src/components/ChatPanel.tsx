@@ -1,9 +1,8 @@
-import { Button } from "@astryxdesign/core/Button"
 import { ChatComposer, ChatSendButton } from "@astryxdesign/core/Chat"
 import { Icon } from "@astryxdesign/core/Icon"
-import { IconButton } from "@astryxdesign/core/IconButton"
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
 import { Stack } from "@astryxdesign/core/Stack"
+import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { TextArea } from "@astryxdesign/core/TextArea"
 import { useEffect, useRef, useState } from "react"
@@ -16,10 +15,10 @@ import {
 import { isMacPlatform } from "../design-tokens.ts"
 import type { Catalogs, LoadCatalog } from "../model-catalogs.ts"
 import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
-import type { ProviderLoadStatus } from "../types/sidecar.ts"
+import type { ProviderLoadStatus, SidecarStatus } from "../types/sidecar.ts"
+import { deriveWorkbenchStatus } from "../workbench-status.ts"
 import { ChatView } from "./ChatView.tsx"
 import { ComposerModelPicker } from "./ComposerModelPicker.tsx"
-import { StopIcon } from "./Icons.tsx"
 
 export interface ChatPanelProps {
   readonly session: ChatSession
@@ -31,12 +30,12 @@ export interface ChatPanelProps {
   readonly providerLoadError?: string | undefined
   readonly onRetryProviders?: (() => void) | undefined
   readonly onSelectModel: (providerId: string, modelId: string) => void
-  readonly isRailOpen: boolean
-  readonly onToggleRail: () => void
   readonly onOpenModelSettings: () => void
   readonly ipc: SidecarIpcBridge
   readonly isPreview: boolean
   readonly isRuntimeReady: boolean
+  readonly sidecarStatus: SidecarStatus
+  readonly isRestarting: boolean
 }
 
 export function ChatPanel({
@@ -49,18 +48,24 @@ export function ChatPanel({
   providerLoadError,
   onRetryProviders,
   onSelectModel,
-  isRailOpen,
-  onToggleRail,
   onOpenModelSettings,
   ipc,
   isPreview,
   isRuntimeReady,
+  sidecarStatus,
+  isRestarting,
 }: ChatPanelProps): React.JSX.Element {
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const isStreaming = session.status === "streaming"
   const canSend = isRuntimeReady && Boolean(target)
   const tokenLabel = formatTokenUsage(session.usage)
+  const status = deriveWorkbenchStatus({
+    sidecarStatus,
+    isRestarting,
+    isPreview,
+    sessionStatus: session.status,
+  })
 
   const latestRef = useRef({
     isModelPickerOpen,
@@ -121,35 +126,40 @@ export function ChatPanel({
   }
 
   return (
-    <Stack as="main" height="100%" className="min-h-0 min-w-0 flex-1 bg-canvas">
+    <Stack as="section" aria-label="Chat" height="100%" className="min-h-0 min-w-0 flex-1 bg-panel">
       <Stack
         as="header"
         direction="horizontal"
         align="center"
-        justify="between"
-        gap={2}
-        className="h-topbar shrink-0 border-b border-line px-4"
+        gap={3}
+        className="h-topbar shrink-0 border-b border-header-rule px-6"
       >
-        <Stack direction="horizontal" align="center" gap={3} className="min-w-0">
-          <IconButton
-            size="sm"
-            variant="ghost"
-            label={isRailOpen ? "Hide sidebar" : "Show sidebar"}
-            icon={<Icon icon="viewColumns" size="sm" />}
-            onClick={onToggleRail}
-          />
-          <Text type="code" size="xsm" color={target ? "primary" : "secondary"}>
-            {target ? `${target.provider.displayName} / ${target.model}` : "No active model"}
+        <Text type="label" weight="medium" className="truncate">
+          Chat
+        </Text>
+        <Stack
+          direction="horizontal"
+          align="center"
+          gap={1}
+          className="shrink-0 rounded-control bg-status px-1.5 py-0.5"
+        >
+          <StatusDot variant={status.variant} label={status.label} isPulsing={status.isPulsing} />
+          <Text type="supporting" size="xsm" color="secondary">
+            {status.label}
           </Text>
         </Stack>
 
-        <Stack direction="horizontal" align="center" gap={2} className="shrink-0">
-          {tokenLabel && (
-            <Text type="code" size="xsm" color="secondary" hasTabularNumbers>
-              {tokenLabel}
-            </Text>
-          )}
-        </Stack>
+        {tokenLabel && (
+          <Text
+            type="code"
+            size="xsm"
+            color="secondary"
+            hasTabularNumbers
+            className="ml-auto shrink-0"
+          >
+            {tokenLabel}
+          </Text>
+        )}
       </Stack>
 
       <ChatView
@@ -164,8 +174,8 @@ export function ChatPanel({
         onOpenModelSettings={onOpenModelSettings}
       />
 
-      <Stack className="w-full shrink-0 border-t border-line bg-canvas px-6 pb-6 pt-3">
-        <div className="mx-auto w-full max-w-transcript rounded-[2px] border border-border-control bg-canvas">
+      <Stack className="shrink-0 px-6 pb-3.5">
+        <Stack className="mx-auto w-full max-w-transcript">
           <ChatComposer
             value={session.draft}
             onChange={session.setDraft}
@@ -212,22 +222,7 @@ export function ChatPanel({
                 </SegmentedControl>
               </Stack>
             }
-            sendButton={
-              isStreaming ? (
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  label="Stop"
-                  icon={<Icon icon={StopIcon} size="sm" />}
-                  onClick={() => {
-                    session.stop("user")
-                    inputRef.current?.focus()
-                  }}
-                />
-              ) : (
-                <ChatSendButton size="sm" />
-              )
-            }
+            sendButton={<ChatSendButton size="sm" />}
             input={
               <TextArea
                 ref={inputRef}
@@ -246,7 +241,7 @@ export function ChatPanel({
                       : "Configure a provider in Settings to begin"
                 }
                 isDisabled={!canSend}
-                controlClassName="border-0! bg-transparent! shadow-none! [&_textarea]:max-h-44 [&_textarea]:resize-none [&_textarea]:[field-sizing:content] px-4 pt-3 pb-2 text-[14px] leading-relaxed text-ink placeholder:text-metadata"
+                controlClassName="border-0! bg-transparent! shadow-none! [&_textarea]:max-h-25 [&_textarea]:resize-none [&_textarea]:[field-sizing:content] px-4 pt-3 pb-2 text-sm leading-normal text-ink placeholder:text-metadata"
                 onKeyDown={(event) => {
                   if (
                     event.key === "Enter" &&
@@ -261,7 +256,7 @@ export function ChatPanel({
               />
             }
           />
-        </div>
+        </Stack>
       </Stack>
     </Stack>
   )

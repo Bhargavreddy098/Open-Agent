@@ -42,7 +42,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
   const [providerLoadStatus, setProviderLoadStatus] = useState<ProviderLoadStatus>("idle")
   const [providerLoadError, setProviderLoadError] = useState<string>()
   const hasLoadedProviders = providerLoadStatus === "success"
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true)
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [selection, setSelection] = useState<ChatModelSelection | undefined>()
   const [status, setStatus] = useState<SidecarStatus>({ state: "starting", restartCount: 0 })
   const [restartError, setRestartError] = useState<string>()
@@ -266,80 +266,84 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
 
   return (
     <ErrorBoundary>
-      {surface === "settings" ? (
-        <SettingsView
-          activeTab={settingsTab}
-          onTabChange={setSettingsTab}
-          selectedProviderId={selectedProviderId}
-          hasManualProviderSelection={hasManualProviderSelection}
-          hasAppliedConnectedDefault={hasAppliedConnectedDefault}
-          onMarkAppliedConnectedDefault={() => setHasAppliedConnectedDefault(true)}
-          onSelectProvider={handleSelectSettingsProvider}
-          roster={roster}
-          hasLoadedProviders={hasLoadedProviders}
-          providerLoadStatus={providerLoadStatus}
-          providerLoadError={providerLoadError}
-          onRetryProviders={() => void reloadProviders()}
-          onCommitAlias={commitAlias}
-          aliasPersistenceWarning={persistenceWarning}
-          onDismissAliasPersistenceWarning={clearPersistenceWarning}
-          client={client}
-          ipc={ipcBridge}
-          catalogs={catalogs}
-          loadCatalog={loadCatalog}
-          clearCatalog={clearCatalog}
-          authSession={authSession}
-          reloadProviders={reloadProviders}
-          onPluginRegistryChange={handlePluginRegistryChange}
-          onModelsImported={handleModelsImported}
-          onUseModelInChat={handleUseModelInChat}
-          sidecarStatus={status}
-          isPreview={isPreview}
-          isRestarting={isRestarting}
-          restartError={restartError}
-          onRestartSidecar={restartSidecar}
-          onClose={() => setSurface("chat")}
+      <Stack
+        direction="horizontal"
+        width="100%"
+        height="100dvh"
+        className="overflow-hidden bg-window text-ink"
+      >
+        <Sidebar
+          onNewChat={() => {
+            session.reset()
+            setSurface("chat")
+          }}
+          onSettings={() => setSurface("settings")}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapsed={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
         />
-      ) : (
+
         <Stack
-          direction="horizontal"
-          width="100%"
-          height="100dvh"
-          className="overflow-hidden bg-canvas text-ink"
+          as="main"
+          aria-label={surface === "settings" ? "Settings" : "Chat"}
+          className="my-panel-inset mr-panel-inset rounded-panel min-h-0 min-w-0 flex-1 overflow-hidden border border-line bg-panel"
         >
-          {isSidebarOpen && (
-            <Sidebar
-              onNewChat={() => {
-                session.reset()
-                setSurface("chat")
-              }}
-              onSettings={() => setSurface("settings")}
+          {surface === "settings" ? (
+            <SettingsView
+              activeTab={settingsTab}
+              onTabChange={setSettingsTab}
+              selectedProviderId={selectedProviderId}
+              hasManualProviderSelection={hasManualProviderSelection}
+              hasAppliedConnectedDefault={hasAppliedConnectedDefault}
+              onMarkAppliedConnectedDefault={() => setHasAppliedConnectedDefault(true)}
+              onSelectProvider={handleSelectSettingsProvider}
+              roster={roster}
+              hasLoadedProviders={hasLoadedProviders}
+              providerLoadStatus={providerLoadStatus}
+              providerLoadError={providerLoadError}
+              onRetryProviders={() => void reloadProviders()}
+              onCommitAlias={commitAlias}
+              aliasPersistenceWarning={persistenceWarning}
+              onDismissAliasPersistenceWarning={clearPersistenceWarning}
+              client={client}
+              ipc={ipcBridge}
+              catalogs={catalogs}
+              loadCatalog={loadCatalog}
+              clearCatalog={clearCatalog}
+              authSession={authSession}
+              reloadProviders={reloadProviders}
+              onPluginRegistryChange={handlePluginRegistryChange}
+              onModelsImported={handleModelsImported}
+              onUseModelInChat={handleUseModelInChat}
               sidecarStatus={status}
               isPreview={isPreview}
               isRestarting={isRestarting}
+              restartError={restartError}
+              onRestartSidecar={restartSidecar}
+              onClose={() => setSurface("chat")}
+            />
+          ) : (
+            <ChatPanel
+              session={session}
+              target={effectiveTarget}
+              roster={roster}
+              catalogs={catalogs}
+              loadCatalog={loadCatalog}
+              providerLoadStatus={providerLoadStatus}
+              providerLoadError={providerLoadError}
+              onRetryProviders={() => void reloadProviders()}
+              onSelectModel={(nextProvider, nextModel) =>
+                setSelection({ provider: nextProvider, model: nextModel })
+              }
+              onOpenModelSettings={openModelSettings}
+              ipc={ipcBridge}
+              isPreview={isPreview}
+              isRuntimeReady={!isPreview && status.state === "running" && !isRestarting}
+              sidecarStatus={status}
+              isRestarting={isRestarting}
             />
           )}
-          <ChatPanel
-            session={session}
-            target={effectiveTarget}
-            roster={roster}
-            catalogs={catalogs}
-            loadCatalog={loadCatalog}
-            providerLoadStatus={providerLoadStatus}
-            providerLoadError={providerLoadError}
-            onRetryProviders={() => void reloadProviders()}
-            onSelectModel={(nextProvider, nextModel) =>
-              setSelection({ provider: nextProvider, model: nextModel })
-            }
-            isRailOpen={isSidebarOpen}
-            onToggleRail={() => setIsSidebarOpen((open) => !open)}
-            onOpenModelSettings={openModelSettings}
-            ipc={ipcBridge}
-            isPreview={isPreview}
-            isRuntimeReady={!isPreview && status.state === "running" && !isRestarting}
-          />
         </Stack>
-      )}
+      </Stack>
     </ErrorBoundary>
   )
 }

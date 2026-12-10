@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenAgent desktop comparison preview</title>
+<style>
+  :root {
+    color-scheme: light;
+    font: 14px/1.48 Arial, Helvetica, sans-serif;
+    color: #171717;
+    background: #eeedeb;
+    --sidebar: #f5f4f2;
+    --panel: #fdfdfd;
+    --selected: #eae9e7;
+    --muted: #626260;
+    --border: #93928e;
+    --accent: #6654a0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  [hidden] { display: none !important; }
+  #workspace { height: 100dvh; display: grid; grid-template-columns: 240px minmax(0, 1fr); }
+  #workspace.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
+  aside { background: var(--sidebar); padding: 10px 10px 9px 8px; display: flex; flex-direction: column; }
+  .brand { min-height: 38px; display: flex; align-items: center; gap: 7px; padding: 0 5px 0 7px; font-size: 13px; }
+  .mark { width: 22px; height: 22px; flex: none; }
+  a { color: inherit; text-decoration: none; }
+  a:focus-visible { outline: 2px solid #7665aa; outline-offset: 2px; }
+  .collapse { margin-left: auto; display: grid; place-items: center; width: 25px; min-height: 24px; border-radius: 7px; }
+  .icon { width: 16px; height: 16px; flex: none; }
+  .nav { display: flex; align-items: center; gap: 10px; padding: 0 9px; min-height: 30.5px; border-radius: 7px; font-size: 13.3px; }
+  .new-chat { margin-top: 14px; }
+  .settings-nav { margin-top: auto; }
+  .nav:hover, .collapse:hover { background: #eeedeb; }
+  .nav[aria-current] { background: var(--selected); font-weight: 500; }
+  .collapsed aside { padding-inline: 5px; }
+  .collapsed .brand { min-height: 55px; justify-content: center; flex-direction: column; padding: 0; gap: 2px; }
+  .collapsed .collapse { margin: 0; }
+  .collapsed .rail-label { display: none; }
+  .collapsed .nav { justify-content: center; padding: 0; }
+  main { margin: 6px 6px 6px 0; background: var(--panel); border: 1px solid #efeeec; border-radius: 12px;
+    box-shadow: 0 1px 4px #00000005; min-height: 0; display: flex; flex-direction: column; }
+  header { display: flex; flex: none; align-items: center; gap: 9px; min-height: 46px; padding: 0 23px;
+    border-bottom: 1px solid #ededea; font-size: 14.5px; font-weight: 500; }
+  .status { padding: 0 6px; background: #f3f3f2; border-radius: 6px; color: var(--muted); font-size: 13px; }
+  .thread { width: min(820px, calc(100% - 48px)); margin-inline: auto; }
+  .view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .transcript { flex: 1; overflow: auto; }
+  .messages { display: flex; flex-direction: column; gap: 26px; padding: 38px 0 24px; }
+  p, h1, h2 { margin: 0; }
+  .user { align-self: flex-end; max-width: min(344px, 100%); padding: 8px 12px; font-size: 14.5px;
+    background: var(--sidebar); border-radius: 10px; box-shadow: 0 2px 5px #00000002; }
+  .answer { font-size: 14.7px; }
+  .action { margin-top: 16px; min-height: 58px; padding: 7px 12px; border: 1px solid #e9e8e6;
+    border-radius: 9px; box-shadow: 0 1px 3px #00000006; display: flex; align-items: center; gap: 10px; }
+  .meta, .running, .placeholder { color: var(--muted); }
+  .meta { font-size: 13px; }
+  .running { margin-top: 15px; display: flex; gap: 8px; align-items: center; }
+  .composer { display: grid; align-content: space-between; gap: 8px; min-height: 87px; padding: 12px 10px 7px 13px;
+    margin-bottom: 14px; background: white; border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 1px 5px #00000006; }
+  .compose-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .mode, .model { display: inline-grid; place-items: center; min-height: 26px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; }
+  .mode { color: var(--muted); }
+  .selected { background: var(--selected); color: #171717; }
+  .model { background: white; border: 1px solid var(--border); }
+  .send { width: 30px; height: 30px; display: grid; place-items: center; margin-left: auto; border-radius: 50%;
+    background: #252525; color: white; }
+  .settings { padding: 48px 0 32px; overflow: auto; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
+  .tab { padding: 6px 12px; border: 1px solid var(--border); border-radius: 7px; }
+  h1 { font-size: 24px; font-weight: 500; letter-spacing: -.5px; margin-bottom: 12px; }
+  h2 { font-size: 14px; font-weight: 500; margin-bottom: 8px; }
+  .models { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; }
+  .provider { display: flex; gap: 9px; align-items: center; min-height: 30.5px; padding: 0 9px; border-radius: 7px; }
+  .connection { margin-bottom: 18px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); display: inline-block; }
+  .field { display: block; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+    background: white; margin: 5px 0 15px; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .action-label { border: 1px solid var(--border); border-radius: 8px; padding: 7px 14px; }
+  .primary { color: white; background: #252525; border-color: #252525; }
+  @media (max-width: 1050px) { #workspace:not(.collapsed) { grid-template-columns: 220px minmax(0, 1fr); } }
+  @media (max-width: 840px) { .models { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="gear" viewBox="0 0 24 24"><path d="m9 3-1 3-3 1-2 4 2 2 0 4 4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3Z"/><circle cx="12" cy="11" r="3"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 0 1-8.5 8A8.7 8.7 0 0 1 8 18.7L3 20l1.3-4.8A8 8 0 1 1 20 11.5Z"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 5"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+  </defs>
+</svg>
+<div id="workspace">
+  <aside aria-label="Navigation">
+    <div class="brand">
+      <svg class="mark" viewBox="510 375 480 480" role="img" aria-label="OpenAgent">
+        <image href="../../assets/Logo.svg" width="1500" height="1500"/>
+      </svg>
+      <span class="rail-label" aria-hidden="true">OpenAgent</span>
+      <a id="collapse" class="collapse" href="?view=collapsed" aria-label="Collapse sidebar">
+        <svg class="icon" aria-hidden="true"><use href="#panel"/></svg>
+      </a>
+    </div>
+    <a id="chat-link" class="nav new-chat" href="?view=chat" aria-label="New Chat">
+      <svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span class="rail-label">New Chat</span>
+    </a>
+    <a id="settings-link" class="nav settings-nav" href="?view=settings" aria-label="Settings">
+      <svg class="icon" aria-hidden="true"><use href="#gear"/></svg><span class="rail-label">Settings</span>
+    </a>
+  </aside>
+  <main>
+    <header>
+      <svg class="icon" aria-hidden="true"><use id="view-icon" href="#chat"/></svg>
+      <span id="title">Agent · OpenAI / GPT-4.1</span><span id="stream-status" class="status">Streaming</span>
+    </header>
+    <section id="chat-view" class="view" aria-label="Chat">
+      <div class="transcript">
+        <div class="thread messages">
+          <p class="user">Run the echo fixture with “OpenAgent” and summarize the result.</p>
+          <article class="answer">
+            <p>The tool returned “OpenAgent” exactly as supplied.</p>
+            <div class="action">
+              <svg class="icon" aria-hidden="true"><use href="#check"/></svg>
+              <div><p><code>fixture_echo</code></p><p class="meta">Tool call · Completed</p></div>
+            </div>
+            <p class="running"><span class="dot" aria-hidden="true"></span>Streaming response…</p>
+          </article>
+        </div>
+      </div>
+      <div class="thread composer" aria-label="Composer preview">
+        <p class="placeholder">Message OpenAgent…</p>
+        <div class="compose-actions">
+          <span class="mode">Chat</span><span class="mode selected">Agent</span>
+          <span class="model">OpenAI · GPT-4.1&nbsp; ▾</span>
+          <a class="send" id="send-stop" href="?view=chat&amp;state=stopped" aria-label="Stop response" title="Stop response">
+            <svg class="icon" aria-hidden="true"><use id="send-stop-icon" href="#stop"/></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+    <section id="settings-view" class="view settings thread" aria-label="Settings" hidden>
+      <div class="tabs" aria-label="Settings sections">
+        <span class="tab selected">Models</span><span class="tab">Plugins</span><span class="tab">Sidecar</span>
+      </div>
+      <h1>Models</h1>
+      <div class="models">
+        <section aria-label="Providers">
+          <h2>Providers</h2>
+          <p class="provider selected"><span class="dot" aria-hidden="true"></span>OpenAI</p>
+          <p class="provider">Anthropic</p>
+          <p class="provider">Google</p>
+        </section>
+        <section aria-label="OpenAI provider">
+          <h2>OpenAI</h2>
+          <p class="meta connection">Connected</p>
+          <h2>Credentials &amp; Endpoint</h2>
+          <p class="meta connection">Credentials are stored in the operating system vault.</p>
+          <p>Display name <span class="field">OpenAI</span></p>
+          <p>Base URL <span class="field">https://api.openai.com/v1</span></p>
+          <div class="actions"><span class="action-label primary">Save</span><span class="action-label">Disconnect</span></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
+<style>svg.icon { fill: none; stroke: currentColor; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }</style>
+<script>
+  const params = new URLSearchParams(location.search);
+  const view = params.get("view");
+  const $ = (id) => document.getElementById(id);
+  if (view === "collapsed") {
+    $("workspace").classList.add("collapsed");
+    $("collapse").href = "?view=chat";
+    $("collapse").setAttribute("aria-label", "Expand sidebar");
+    $("send-stop").href = "?view=collapsed&state=stopped";
+  }
+  if (view === "settings") {
+    $("chat-view").hidden = true;
+    $("settings-view").hidden = false;
+    $("title").textContent = "Settings";
+    $("view-icon").setAttribute("href", "#gear");
+    $("stream-status").hidden = true;
+    $("settings-link").setAttribute("aria-current", "page");
+  }
+  if (params.get("state") === "stopped") {
+    $("stream-status").textContent = "Stopped";
+    document.querySelector(".running").lastChild.textContent = "Response stopped";
+    $("send-stop-icon").setAttribute("href", "#send");
+    $("send-stop").setAttribute("aria-label", "Send message");
+    $("send-stop").title = "Send message";
+    $("send-stop").href = `?view=${view === "collapsed" ? "collapsed" : "chat"}`;
+  }
+</script>
+</html>

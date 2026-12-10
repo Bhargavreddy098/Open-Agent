@@ -1,43 +1,66 @@
 import { defineTheme } from "@astryxdesign/core/theme"
 import { neutralTheme } from "@astryxdesign/theme-neutral"
 
+/**
+ * OpenAgent workbench theme.
+ *
+ * Reference fidelity comes from specs/008-desktop-brand-foundation/preview.html. The AA
+ * substitutions recorded in VDR-03/VDR-04 keep every control boundary at >= 3:1 and every
+ * muted label at >= 4.5:1. Radius steps, surfaces and the accent are theme-owned so no page
+ * overrides them locally.
+ */
 export const openagentTheme = defineTheme({
   name: "openagent",
   extends: neutralTheme,
   localTokens: {
-    "--openagent-vermilion": "#D92D20",
-    "--color-signal": "#D92D20",
-    "--openagent-rail-width": "232px",
-    "--openagent-topbar-height": "48px",
-    "--openagent-settings-rail-width": "220px",
-    "--openagent-provider-roster-width": "220px",
-    "--openagent-transcript-width": "768px",
+    "--openagent-vermilion": "#6654a0",
+    "--color-signal": "#6654a0",
+    "--openagent-rail-width": "240px",
+    "--openagent-rail-intermediate-width": "220px",
+    "--openagent-rail-collapsed-width": "52px",
+    "--openagent-topbar-height": "46px",
+    "--openagent-panel-inset": "6px",
+    "--openagent-panel-radius": "12px",
+    "--openagent-transcript-width": "820px",
     "--openagent-settings-form-width": "640px",
-    "--openagent-composer-shadow": "none",
+    "--openagent-provider-roster-width": "220px",
+    "--openagent-action-slot": "30px",
+    "--openagent-composer-shadow": "0 1px 5px rgba(0, 0, 0, 0.024)",
   },
   tokens: {
-    "--font-family-body": '"Helvetica Neue", Helvetica, Arial, "Segoe UI", system-ui, sans-serif',
-    "--font-family-heading": '"Helvetica Neue", Helvetica, Arial, "Segoe UI", system-ui, sans-serif',
+    /* Reference stack: Arial first for metric fidelity to preview.html (D6). */
+    "--font-family-body": 'Arial, Helvetica, "Helvetica Neue", "Segoe UI", system-ui, sans-serif',
+    "--font-family-heading": 'Arial, Helvetica, "Helvetica Neue", "Segoe UI", system-ui, sans-serif',
     "--font-family-code":
       '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace',
-    "--color-background-body": "#FFFFFF",
-    "--color-background-surface": "#FFFFFF",
-    "--color-background-card": "#FFFFFF",
-    "--color-background-popover": "#FFFFFF",
-    "--color-background-muted": "#F6F6F6",
-    "--color-background-gray": "#F6F6F6",
-    "--color-neutral": "#EFEFF1",
-    "--color-overlay": "rgba(9,9,11,0.16)",
-    "--color-overlay-hover": "#EFEFF1",
-    "--color-text-primary": "#09090B",
-    "--color-text-secondary": "#52525B",
-    "--color-text-disabled": "#71717A",
-    "--color-accent": "#09090B",
-    "--color-accent-muted": "#F6F6F6",
-    "--color-on-accent": "#FFFFFF",
-    "--color-border": "#E4E4E7",
-    "--color-border-emphasized": "#D4D4D8",
-    "--color-border-control": "#E4E4E7",
+
+    /* Surfaces */
+    "--color-background-body": "#f5f4f2",
+    "--color-background-surface": "#f5f4f2",
+    "--color-background-card": "#fdfdfd",
+    "--color-background-popover": "#fdfdfd",
+    "--color-background-muted": "#f5f4f2",
+    "--color-background-gray": "#eae9e7",
+    "--color-neutral": "#eae9e7",
+    "--color-overlay": "rgba(23, 23, 23, 0.16)",
+    "--color-overlay-hover": "#eeedeb",
+
+    /* Ink */
+    "--color-text-primary": "#171717",
+    "--color-text-secondary": "#626260",
+    "--color-text-disabled": "#626260",
+
+    /* Accent */
+    "--color-accent": "#6654a0",
+    "--color-accent-muted": "#eae9e7",
+    "--color-on-accent": "#ffffff",
+
+    /* Rules */
+    "--color-border": "#efeeec",
+    "--color-border-emphasized": "#93928e",
+    "--color-border-control": "#93928e",
+
+    /* Status */
     "--color-success": "#047857",
     "--color-success-muted": "#ECFDF5",
     "--color-text-success": "#047857",
@@ -52,111 +75,155 @@ export const openagentTheme = defineTheme({
     "--color-text-error": "#B42318",
     "--color-on-error-muted": "#B42318",
     "--color-border-red": "#FECDCA",
+
+    /* Radius ramp from the reference */
     "--radius-none": "0px",
-    "--radius-inner": "2px",
-    "--radius-element": "2px",
-    "--radius-container": "2px",
-    "--radius-chat": "2px",
-    "--shadow-low": "none",
-    "--shadow-med": "none",
-    "--shadow-high": "none",
+    "--radius-inner": "7px",
+    "--radius-element": "8px",
+    "--radius-container": "12px",
+    "--radius-chat": "16px",
+
+    /* Soft elevation instead of Swiss "none" */
+    "--shadow-low": "0 1px 3px rgba(0, 0, 0, 0.024)",
+    "--shadow-med": "0 1px 5px rgba(0, 0, 0, 0.024)",
+    "--shadow-high": "0 2px 8px rgba(0, 0, 0, 0.039)",
   },
   components: {
     button: {
       "variant:primary": {
-        backgroundColor: "#09090B",
-        color: "#FFFFFF",
+        backgroundColor: "#252525",
+        color: "#ffffff",
+        borderRadius: "8px",
         boxShadow: "none",
-        ":hover": { backgroundColor: "#27272A" },
+        ":hover": { backgroundColor: "#171717" },
       },
       "variant:secondary": {
-        backgroundColor: "#FFFFFF",
-        borderColor: "#E4E4E7",
-        color: "#09090B",
+        backgroundColor: "#ffffff",
+        borderColor: "#93928e",
+        color: "#171717",
+        borderRadius: "8px",
         boxShadow: "none",
-        ":hover": { backgroundColor: "#F6F6F6" },
+        ":hover": { backgroundColor: "#f5f4f2" },
+      },
+      "variant:ghost": {
+        color: "#171717",
+        borderRadius: "7px",
+        boxShadow: "none",
+        ":hover": { backgroundColor: "#eeedeb" },
       },
       "variant:destructive": {
         backgroundColor: "#D92D20",
         borderColor: "#D92D20",
-        color: "#FFFFFF",
+        color: "#ffffff",
+        borderRadius: "8px",
         boxShadow: "none",
         ":hover": { backgroundColor: "#B42318" },
       },
     },
     card: {
       base: {
-        backgroundColor: "#FFFFFF",
-        borderColor: "#E4E4E7",
-        borderRadius: "2px",
-        boxShadow: "none",
+        backgroundColor: "#fdfdfd",
+        borderColor: "#e9e8e6",
+        borderRadius: "9px",
+        boxShadow: "0 1px 3px rgba(0, 0, 0, 0.024)",
       },
     },
     dialog: {
       base: {
-        borderColor: "#E4E4E7",
-        borderRadius: "2px",
-        boxShadow: "none",
+        borderColor: "#efeeec",
+        borderRadius: "12px",
+        boxShadow: "0 2px 8px rgba(0, 0, 0, 0.039)",
       },
     },
     banner: {
       base: {
-        borderRadius: "2px",
+        borderRadius: "9px",
         boxShadow: "none",
       },
     },
     "banner-frame": {
       base: {
-        borderRadius: "2px",
+        borderRadius: "9px",
         boxShadow: "none",
       },
     },
     badge: {
       base: {
-        borderRadius: "2px",
+        borderRadius: "6px",
         boxShadow: "none",
       },
     },
     "chat-composer": {
       base: {
-        borderRadius: "2px",
-        borderColor: "#E4E4E7",
+        borderRadius: "16px",
+        borderColor: "#93928e",
+        backgroundColor: "#ffffff",
+        boxShadow: "0 1px 5px rgba(0, 0, 0, 0.024)",
+        minHeight: "87px",
+      },
+    },
+    "chat-send-button": {
+      base: {
+        width: "30px",
+        height: "30px",
+        minWidth: "30px",
+        borderRadius: "9999px",
+        backgroundColor: "#252525",
+        color: "#ffffff",
         boxShadow: "none",
+        ":hover": { backgroundColor: "#171717" },
+        ":disabled": { backgroundColor: "#f2f3f1", color: "#93928e" },
       },
     },
     "code-block": {
       base: {
-        "--color-syntax-background": "var(--color-background-muted)",
-        borderRadius: "2px",
+        "--color-syntax-background": "#f5f4f2",
+        borderRadius: "9px",
       },
     },
     "text-input": {
       base: {
-        backgroundColor: "#FFFFFF",
-        borderColor: "#E4E4E7",
-        borderRadius: "2px",
-        color: "#09090B",
+        backgroundColor: "#ffffff",
+        borderColor: "#93928e",
+        borderRadius: "8px",
+        color: "#171717",
         boxShadow: "none",
         ":focus": {
-          borderColor: "#09090B",
+          borderColor: "#7665aa",
           boxShadow: "none",
         },
       },
     },
     "text-area-control": {
       base: {
-        backgroundColor: "#FFFFFF",
-        borderColor: "#E4E4E7",
-        borderRadius: "2px",
-        color: "#09090B",
+        backgroundColor: "#ffffff",
+        borderColor: "#93928e",
+        borderRadius: "8px",
+        color: "#171717",
         boxShadow: "none",
+        ":focus": {
+          borderColor: "#7665aa",
+          boxShadow: "none",
+        },
       },
     },
     popover: {
       base: {
-        backgroundColor: "#FFFFFF",
-        borderColor: "#E4E4E7",
-        borderRadius: "2px",
+        backgroundColor: "#fdfdfd",
+        borderColor: "#efeeec",
+        borderRadius: "12px",
+        boxShadow: "0 2px 8px rgba(0, 0, 0, 0.039)",
+      },
+    },
+    "tab-list": {
+      base: {
+        borderRadius: "7px",
+        boxShadow: "none",
+      },
+    },
+    tab: {
+      base: {
+        borderRadius: "7px",
         boxShadow: "none",
       },
     },

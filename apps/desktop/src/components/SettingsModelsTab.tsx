@@ -8,7 +8,6 @@ import { Icon } from "@astryxdesign/core/Icon"
 import { InputGroup } from "@astryxdesign/core/InputGroup"
 import { List, ListItem } from "@astryxdesign/core/List"
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
-import { Selector } from "@astryxdesign/core/Selector"
 import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
@@ -338,7 +337,7 @@ export function SettingsModelsTab({
       id="models-tab"
       role="tabpanel"
       aria-label="Models"
-      className="min-w-0 flex-1 overflow-y-auto overscroll-contain bg-canvas"
+      className="min-w-0 flex-1 overflow-y-auto overscroll-contain bg-panel"
     >
       <Stack padding={6} gap={5} className="w-full max-w-settings-form">
         <Heading level={1}>Models</Heading>
@@ -377,71 +376,6 @@ export function SettingsModelsTab({
             />
           </div>
         )}
-
-        <Selector
-          label="Provider"
-          placeholder="Choose a provider"
-          size="sm"
-          width="100%"
-          {...(selectedProvider ? { value: selectedProvider.providerId } : {})}
-          onChange={(nextId) => {
-            if (nextId) {
-              onSelectProvider(nextId, true)
-            }
-          }}
-          options={roster.map((item) => ({
-            value: item.providerId,
-            label: item.displayName,
-            description: `${item.statusLabel} · ${item.modelCount}`,
-          }))}
-          renderValue={(option) => {
-            const item = roster.find((rosterItem) => rosterItem.providerId === option.value)
-            if (!item) return option.label ?? option.value
-            return (
-              <Stack direction="horizontal" align="center" justify="between" gap={2} width="100%">
-                <Stack direction="horizontal" align="center" gap={2} className="min-w-0">
-                  <StatusDot variant={statusDotVariant(item.status)} label={item.statusLabel} />
-                  <Text size="sm" weight="medium">
-                    {item.displayName}
-                  </Text>
-                  <Text type="code" size="xsm" color="secondary">
-                    {item.providerId}
-                  </Text>
-                </Stack>
-                <Text type="supporting" size="xsm" color="secondary">
-                  {item.statusLabel} · {item.modelCount}
-                </Text>
-              </Stack>
-            )
-          }}
-          renderOption={(option) => {
-            const item = roster.find((rosterItem) => rosterItem.providerId === option.value)
-            if (!item) return option.label ?? option.value
-            return (
-              <Stack
-                direction="horizontal"
-                align="center"
-                justify="between"
-                gap={3}
-                width="100%"
-                data-provider-id={item.providerId}
-              >
-                <Stack direction="horizontal" align="center" gap={2} className="min-w-0">
-                  <StatusDot variant={statusDotVariant(item.status)} label={item.statusLabel} />
-                  <Text size="sm" weight="medium">
-                    {item.displayName}
-                  </Text>
-                  <Text type="code" size="xsm" color="secondary">
-                    {item.providerId}
-                  </Text>
-                </Stack>
-                <Text type="supporting" size="xsm" color="secondary">
-                  {item.statusLabel} · {item.modelCount}
-                </Text>
-              </Stack>
-            )
-          }}
-        />
 
         {selectedProvider && (
           <Stack gap={5}>

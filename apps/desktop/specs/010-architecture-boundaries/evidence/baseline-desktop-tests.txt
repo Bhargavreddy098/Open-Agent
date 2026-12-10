@@ -1,0 +1,42 @@
+﻿
+(fail) Agent run desktop UI & transport integration > switches to Agent mode, streams multi-turn tool calls across 
+turn-finish, separates turn text, and finishes on run-finish [1152.79ms]
+(fail) Agent run desktop UI & transport integration > aborts active agent stream and calls POST 
+/v1/agent/runs/:runId/cancel on Stop, Esc, New Chat, and unmount [1045.13ms]
+(fail) Agent run desktop UI & transport integration > renders max_turns, timeout, cancelled, and error terminal states 
+cleanly and returns session to idle [1041.71ms]
+(fail) Agent run desktop UI & transport integration > preserves default Chat mode (/v1/chat/stream) and switches 
+cleanly back from Agent mode [1052.89ms]
+(fail) Agent run desktop UI & transport integration > finalizes in-flight running tool calls on Stop/timeout and 
+preserves distinct rows when tool call IDs repeat across turns [1036.59ms]
+(fail) App-owned chat session (US1) > preserves draft, transcript, usage, and continues in-flight stream while 
+Settings is open [1025.83ms]
+(fail) Desktop React streaming foundation > uses composer model picker (never lists disconnected providers), 
+Enter/Shift+Enter, isComposing guard, incremental SSE, and usage [1026.38ms]
+(fail) Desktop React streaming foundation > aborts active stream before Restart Sidecar, preserves partial transcript 
+with restart banner, and streams on new port (US6) [1017.24ms]
+(fail) Desktop React streaming foundation > disables model picker while streaming and renders immutable per-message 
+provenance captions across model switches [1022.55ms]
+(fail) Desktop React Provider Management & Chat Selector UI > auto-selects first connected or first roster provider, 
+persists aliases cleanly with corrupt fallback, hides/clears API key, prevents selection stealing, Use in Chat works, 
+and disconnects safely [1074.61ms]
+34 |   // called when getBy* queries fail. (message, container) => Error
+(fail) Desktop React Provider Management & Chat Selector UI > filters supported auth modes, validates HTTPS PKCE 
+launches, preserves prior connections on cancel, supports Device Code cancel, and displays zero tokens (US3) [172.97ms]
+34 |   // called when getBy* queries fail. (message, container) => Error
+(fail) Desktop React Provider Management & Chat Selector UI > manages declarative plugins via Table with inline 
+validation, duplicate rejection, confirmation, and roster sync (US5) [332.76ms]
+34 |   // called when getBy* queries fail. (message, container) => Error
+(fail) Desktop React Provider Management & Chat Selector UI > tracks per-provider OAuth and Device Code auth sessions 
+at App level across Back to Chat and provider switching [118.78ms]
+34 |   // called when getBy* queries fail. (message, container) => Error
+(fail) Desktop React Provider Management & Chat Selector UI > surfaces explicit ProviderLoadStatus error with Retry UX 
+in both Chat empty state and Settings Models [71.41ms]
+34 |   // called when getBy* queries fail. (message, container) => Error
+(fail) Desktop React Provider Management & Chat Selector UI > preserves App-owned manual provider selection in 
+Settings across Back to Chat and reopen [121.25ms]
+ 22 pass
+ 15 fail
+Ran 37 tests across 7 files. [31.03s]
+
+
