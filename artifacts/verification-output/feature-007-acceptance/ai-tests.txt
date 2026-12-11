@@ -1,0 +1,108 @@
+$ bun test
+bun test v1.4.5 (a7733435c)
+
+test\integration\echo-pipeline.test.ts:
+(pass) Echo pipeline across Promise and Effect surfaces > executes request, text, generate, and stream on @openagent/ai Promise surface [412.37ms]
+(pass) Echo pipeline across Promise and Effect surfaces > executes generate and stream on @openagent/ai/effect with Layer.provideMerge and AI.layerWith [148.21ms]
+
+test\integration\promise-client.test.ts:
+(pass) AI.make Promise client lifecycle & dispose() > dispose() is idempotent, aborts in-flight calls, and rejects post-disposal calls with AIError [39.15ms]
+(pass) AI.make Promise client lifecycle & dispose() > AbortSignal cancels an active stream cleanly [42.93ms]
+
+test\integration\providers.test.ts:
+(pass) Core providers (@openagent/ai/providers) > exports Provider and core provider factories with default and alternate APIs [0.41ms]
+(pass) Core providers (@openagent/ai/providers) > compatible providers fail fast prior to fetch when baseURL is missing [26.05ms]
+(pass) Core providers (@openagent/ai/providers) > resolves env credentials lazily, supports apiKey: false and authToken, and works on both surfaces [130.60ms]
+
+test\integration\structured-output.test.ts:
+(pass) Structured output (ai.object and schema) > compileRequest injects hidden structured-output tool and forces it when no user tools exist [5.21ms]
+(pass) Structured output (ai.object and schema) > ai.object, generate, and stream decode Effect Schema, Standard Schema, and raw JSON Schema, converting hidden tool call to JSON text [109.81ms]
+(pass) Structured output (ai.object and schema) > loop with schema + normal tools runs mixed peer tools, preserves hidden call with success result, and ends without extra model call [41.22ms]
+(pass) Structured output (ai.object and schema) > returns AIError with partial on decode failure or missing hidden call, and skips peer tools in loop [35.71ms]
+
+test\integration\test-harness.test.ts:
+(pass) @openagent/ai/testing deterministic harness > TestLLM push FIFO, always/serve fallback replacement, lazy execution, and exhausted-queue defect [20.08ms]
+(pass) @openagent/ai/testing deterministic harness > TestLLM wait, scoped gate auto-release, response helpers, failAfter, hangAfter, and media rejection [20.06ms]
+(pass) @openagent/ai/testing deterministic harness > TestAI stubs partial operations and defects on unimplemented operations [5.55ms]
+(pass) @openagent/ai/testing deterministic harness > compileRequest compiles payload without network I/O and redacts Secret headers [1.00ms]
+
+test\integration\tool-loop.test.ts:
+(pass) ai.loop and ai.collect across Promise and Effect surfaces > executes multi-step loop concurrently in declaration order, scopes forced toolChoice to step 1, and collects usage/messages [74.81ms]
+(pass) ai.loop and ai.collect across Promise and Effect surfaces > feeds invalid JSON tool arguments and thrown tool errors back to the model for recovery [31.88ms]
+(pass) ai.loop and ai.collect across Promise and Effect surfaces > stops early on length finish or until predicate without executing step tools, and propagates AbortSignal [35.73ms]
+
+test\types\provider-kinds.test.ts:
+(pass) Compile-time kind-gated provider accessors & model native typing > provider omits unsupported kind accessors and types native options per model [0.37ms]
+
+test\types\root-no-effect.test.ts:
+(pass) @openagent/ai root zero-Effect-leakage boundary > emitted declaration files for @openagent/ai root, apis, and providers contain zero effect imports [13829.45ms]
+(pass) @openagent/ai root zero-Effect-leakage boundary > root, apis, and providers exports expose runtime symbols cleanly [4.70ms]
+
+test\types\tool-choice.test.ts:
+(pass) Compile-time toolChoice checking > accepts valid tool names and rejects unknown names at compile time [2.52ms]
+
+test\unit\caching.test.ts:
+(pass) Prompt caching wire markers & usage normalization > Anthropic Messages places up to 4 automatic breakpoints by default and respects cache: 'none' [4.73ms]
+(pass) Prompt caching wire markers & usage normalization > Anthropic Messages handles granular policy, ttl, manual CacheHint priority, and fails fast when >4 manual hints [5.03ms]
+(pass) Prompt caching wire markers & usage normalization > OpenAI Responses/ChatCompletions map ttl to retention/options and Gemini auto is a no-op [2.48ms]
+(pass) Prompt caching wire markers & usage normalization > normalizes cacheReadInputTokens and cacheWriteInputTokens across all 4 protocols [66.64ms]
+
+test\unit\errors.test.ts:
+(pass) AIError 12-variant taxonomy & normalization > covers all 12 details.kind variants with accurate isRetryable defaults and metadata [2.33ms]
+(pass) AIError 12-variant taxonomy & normalization > normalizes RequestExecutor timeouts, network failures, and HTTP error responses across both surfaces [41.34ms]
+
+test\unit\executor-middleware.test.ts:
+(pass) RequestExecutor & Promise FetchMiddleware origin isolation > Effect surface: call-scoped middleware applies to provider requests and same-origin URLs, bypasses 3rd-party URLs, preserves executor-wide middleware [28.40ms]
+(pass) RequestExecutor & Promise FetchMiddleware origin isolation > Promise surface: AI.make({ middleware }) runs globally while call-scoped { middleware } never leaks to 3rd-party Media.url [35.83ms]
+
+test\unit\media.test.ts:
+(pass) Media.Asset, lazy caching, FS bridges & Message schemas > validates Message round-trip schemas and helper inspection [3.93ms]
+(pass) Media.Asset, lazy caching, FS bridges & Message schemas > sniffs magic bytes, caches base64 & single-flight url fetches, streams chunks, and rejects Media.ref [30.58ms]
+(pass) Media.Asset, lazy caching, FS bridges & Message schemas > ai.file/ai.write use node:fs/promises lazily and Media.file/Media.write use Effect FileSystem [35.83ms]
+
+test\unit\options-compile.test.ts:
+(pass) Option precedence layering & request compilation > layers portable -> affinity -> native -> http strictly in order and redacts Secret in compiled headers [6.17ms]
+(pass) Option precedence layering & request compilation > supports cache: 'none' and granular cache policy, and rejects prompt + messages together [0.80ms]
+(pass) Option precedence layering & request compilation > normalizes Content-Type to a single canonical application/json header across mixed-case overrides [0.68ms]
+
+test\unit\protocol-chat-completions.test.ts:
+(pass) ChatCompletions wire protocol > compileRequest targets /chat/completions, redacts Secret, and applies 4-stage precedence [0.88ms]
+(pass) ChatCompletions wire protocol > rejects unsupported topK prior to network I/O [0.22ms]
+(pass) ChatCompletions wire protocol > streams text, reasoning, tool calls, usage, finish, and includeRaw frames in order [38.61ms]
+(pass) ChatCompletions wire protocol > maps HTTP and mid-stream errors to normalized AIError [21.31ms]
+(pass) ChatCompletions wire protocol > sends single normalized Content-Type: application/json and valid UTF-8 JSON to strict openaiCompatible 415 endpoints [26.17ms]
+
+test\unit\protocol-gemini.test.ts:
+(pass) Gemini wire protocol > compileRequest builds streamGenerateContent?alt=sse URL and preserves thoughtSignature replay [1.89ms]
+(pass) Gemini wire protocol > streams thoughts, text, functionCalls with thoughtSignature, usage, and includeRaw [16.03ms]
+(pass) Gemini wire protocol > maps Gemini HTTP errors to AIError [80.39ms]
+
+test\unit\protocol-messages.test.ts:
+(pass) Messages wire protocol (Anthropic) > compileRequest defaults max_tokens to 4096, honors explicit/model limits, and replays thinking signatures [0.96ms]
+(pass) Messages wire protocol (Anthropic) > streams thinking signatures, tool_use, text, usage, finish, and includeRaw [29.35ms]
+(pass) Messages wire protocol (Anthropic) > maps Anthropic invalid thinking signature error to invalid-reasoning [28.58ms]
+
+test\unit\protocol-responses.test.ts:
+(pass) Responses wire protocol > compileRequest targets /responses, defaults store: false, and replays encrypted reasoning [1.01ms]
+(pass) Responses wire protocol > streams text, reasoning with encrypted_content, function calls, usage, and includeRaw [45.30ms]
+(pass) Responses wire protocol > maps response.failed mid-stream frame to AIError [15.89ms]
+
+test\unit\provider-api.test.ts:
+(pass) Provider.make, Api.make, api.with, & fail-fast capability checks > api.with creates an immutable specialized copy and models are plain serializable records [0.68ms]
+(pass) Provider.make, Api.make, api.with, & fail-fast capability checks > requireBaseURL: true fails before network I/O when baseURL is omitted [6.65ms]
+(pass) Provider.make, Api.make, api.with, & fail-fast capability checks > unsupported model kinds and unknown APIs fail fast with UnsupportedOperation before network I/O [6.76ms]
+
+test\unit\schema-tool.test.ts:
+(pass) tool() schema support, tools normalization, and toolChoice validation > supports Effect Schema, Standard Schema + Standard JSON Schema, and raw JSON Schema [20.79ms]
+(pass) tool() schema support, tools normalization, and toolChoice validation > throws AIError immediately when Standard Schema lacks Standard JSON Schema [1.32ms]
+(pass) tool() schema support, tools normalization, and toolChoice validation > preserves exact tool array/dictionary order and rejects duplicates, mismatched keys, and unknown toolChoice [1.74ms]
+(pass) tool() schema support, tools normalization, and toolChoice validation > compiles tools and toolChoice across all 4 wire protocols [3.16ms]
+
+test\unit\secret.test.ts:
+(pass) Secret redaction & lazy request-time credential resolution > redacts Secret in String, template literals, JSON.stringify, and util.inspect/console.log [2.23ms]
+(pass) Secret redaction & lazy request-time credential resolution > resolves env credentials lazily at request time, supports apiKey: false, and allows request override [2.76ms]
+
+ 59 pass
+ 0 fail
+ 515 expect() calls
+Ran 59 tests across 21 files. [20.48s]

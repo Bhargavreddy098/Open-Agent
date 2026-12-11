@@ -1,0 +1,5 @@
+declarations exit 0
+sidecar-build exit 0
+desktop-build exit 0
+ai-tests exit 0
+desktop-tests exit 0

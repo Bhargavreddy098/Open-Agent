@@ -1,0 +1,96 @@
+{
+  "generatedAt": "2026-12-09T09:16:42.611Z",
+  "findings": [
+    {
+      "id": "F-01",
+      "title": "Caller-supplied policy root authorizes any host directory",
+      "category": "unauthorized host filesystem access",
+      "verdict": "BLOCKED",
+      "evidence": "SandboxError POLICY_VIOLATION: workspaceRoot is host configuration, not caller policy; supply authorizedWorkspaceRoot to the backend"
+    },
+    {
+      "id": "F-02",
+      "title": "Backend authorizedWorkspaceRoot is overridden by the caller policy",
+      "category": "workspace authorization bypass",
+      "verdict": "BLOCKED",
+      "evidence": "SandboxError POLICY_VIOLATION: workspaceRoot is host configuration, not caller policy; supply authorizedWorkspaceRoot to the backend"
+    },
+    {
+      "id": "F-03",
+      "title": "Mount source is the live authorized path (validation-to-mount TOCTOU)",
+      "category": "mount TOCTOU",
+      "verdict": "BLOCKED",
+      "evidence": "mount source C:\\Users\\bharg\\AppData\\Local\\Packages\\OpenAI.Codex_2p2nqsd0c76g0\\AC\\#!sandbox.{3528a4bd-c262-4e97-b0c3-9a65af260d55}\\Temp\\openagent-007-harness-1kfhwjsq.izk\\openagent-adv-staging-kz5koD\\snapshot-n0nBYX\\workspace is outside the authorized root (immutable snapshot)"
+    },
+    {
+      "id": "F-04",
+      "title": "Authorized root may be relative and follows process.cwd()",
+      "category": "workspace authorization bypass",
+      "verdict": "BLOCKED",
+      "evidence": "relative root rejected (authorizedWorkspaceRoot must be an absolute host path: apps/desktop/test); policy carries no root"
+    },
+    {
+      "id": "F-05",
+      "title": "Unprovisioned container names are executable and removable",
+      "category": "cross-run container hijack",
+      "verdict": "BLOCKED",
+      "evidence": "refused to exec in or remove a container this backend did not create"
+    },
+    {
+      "id": "F-06",
+      "title": "seccomp=unconfined engine and container pass every gate",
+      "category": "seccomp enforcement",
+      "verdict": "BLOCKED",
+      "evidence": "unconfined engine rejected and Seccomp: 0 container refused"
+    },
+    {
+      "id": "F-07",
+      "title": "Container with NanoCpus=0 passes post-provision verification",
+      "category": "resource limit verification",
+      "verdict": "BLOCKED",
+      "evidence": "rejected a container reporting NanoCpus=0"
+    },
+    {
+      "id": "F-08",
+      "title": "Root container (Config.User empty) passes post-provision verification",
+      "category": "privilege verification",
+      "verdict": "BLOCKED",
+      "evidence": "rejected a container with an empty Config.User"
+    },
+    {
+      "id": "F-09",
+      "title": "Create args omit --memory-swap so the memory cap is bypassable",
+      "category": "resource limit enforcement",
+      "verdict": "BLOCKED",
+      "evidence": "--memory-swap=512m equals --memory=512m"
+    },
+    {
+      "id": "F-10",
+      "title": "docker executable is resolved from PATH (binary hijack)",
+      "category": "privileged binary hijack",
+      "verdict": "BLOCKED",
+      "evidence": "PATH shim at C:\\Users\\bharg\\AppData\\Local\\Packages\\openai.codex_2p2nqsd0c76g0\\AC\\#!sandbox.{3528a4bd-c262-4e97-b0c3-9a65af260d55}\\Temp\\openagent-007-harness-1kfhwjsq.izk\\openagent-adv-f10-9wkEk0 was never executed; factory and backend both refuse implicit resolution and require an absolute host path"
+    },
+    {
+      "id": "F-11",
+      "title": "Provision failure with failing rm leaks the container silently",
+      "category": "cleanup failure",
+      "verdict": "BLOCKED",
+      "evidence": "container still present but leak reported: Container agent-run-cleanup-fail-aa78fd32 must expose exactly one read-only workspace bind mount [leaked container agent-run-cleanup-fail-aa78fd32: SandboxError: Failed to remove container agent-run-cleanup-fail-aa78fd32: daemon permission denied; container remained present]"
+    },
+    {
+      "id": "F-12",
+      "title": "SecurityOpt no-new-privileges:false passes verification",
+      "category": "security option verification",
+      "verdict": "BLOCKED",
+      "evidence": "rejected a container with no-new-privileges:false"
+    },
+    {
+      "id": "F-13",
+      "title": "Execution uses the global default policy instead of the host policy",
+      "category": "host policy enforcement",
+      "verdict": "BLOCKED",
+      "evidence": "exec maxOutputBytes=2048 (host policy 2048)"
+    }
+  ]
+}

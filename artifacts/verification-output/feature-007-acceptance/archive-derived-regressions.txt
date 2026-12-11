@@ -1,0 +1,33 @@
+Revision: a2722248738f7847e7d3a3058ea8bfa71448801e02d1d4010e6b5ca7658da2fa with acceptance test changes
+bun test v1.4.5 (a7733435c)
+
+test\sandbox.remediation.test.ts:
+(pass) duplicate provision leaves exactly one registered sandbox and no survivors after disposal [96.17ms]
+(pass) cancelRun waits for an in-flight provision and prevents a second registration [27.15ms]
+(pass) disposeRun waits for an in-flight provision and prevents a second registration [26.58ms]
+(pass) workspace configuration requires a physical directory [14.11ms]
+(pass) ambiguous inspection after failed provisioning preserves the leak and its snapshot until reaped [39.97ms]
+(pass) reconfiguration requires a new backend when the workspace directory identity changes [10.64ms]
+(pass) a directory link configured after construction cannot become the workspace root [16.81ms]
+(pass) snapshot staging discards the copy if the workspace directory changes during traversal [35.71ms]
+(pass) Windows holds the workspace name until snapshot copying finishes [25.77ms]
+(pass) a physical workspace is copied and both live tmpfs mounts are verified [26.38ms]
+(pass) rejects an engine reporting an incomplete /tmp tmpfs policy (,size=64m) [18.53ms]
+(pass) rejects an engine reporting an incomplete /tmp tmpfs policy (,noexec) [22.37ms]
+(pass) rejects an engine reporting an incomplete /var/tmp tmpfs policy (,size=32m) [21.73ms]
+(pass) rejects an engine reporting an incomplete /var/tmp tmpfs policy (,noexec) [23.07ms]
+(pass) cancelRun keeps ownership until Docker confirms removal [24.38ms]
+(pass) disposeRun keeps ownership until Docker confirms removal [20.77ms]
+(pass) the sandbox expires while idle and stays expired after removal [1022.63ms]
+(pass) the sandbox rejects commands at the deadline before the watchdog runs [19.78ms]
+(pass) the lifetime signal aborts an active command and shares disposal with manual cleanup [1023.76ms]
+(pass) cancelRun clears the lifetime timer [1074.14ms]
+(pass) disposeRun clears the lifetime timer [1074.57ms]
+(pass) a failed lifetime cleanup leaves observable, retryable ownership [1034.31ms]
+
+ 22 pass
+ 0 fail
+ 114 expect() calls
+Ran 22 tests across 1 file. [6.10s]
+archive-derived-regressions exit 0
+Regression fixture directories remaining: 0

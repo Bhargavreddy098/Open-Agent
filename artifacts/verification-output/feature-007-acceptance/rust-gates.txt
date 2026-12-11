@@ -1,0 +1,3 @@
+cargo-fmt exit 0
+cargo-clippy exit 0
+cargo-test exit 0

@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 1,
+  "layers": [
+    {
+      "id": "ai",
+      "displayName": "AI SDK",
+      "members": ["packages/ai"],
+      "sourceRoots": ["packages/ai/src", "packages/ai/test"],
+      "manifestPaths": ["packages/ai/package.json"],
+      "optional": false
+    },
+    {
+      "id": "sidecar",
+      "displayName": "Application / Execution",
+      "members": ["apps/sidecar"],
+      "sourceRoots": ["apps/sidecar/src", "apps/sidecar/test"],
+      "manifestPaths": ["apps/sidecar/package.json"],
+      "optional": false
+    },
+    {
+      "id": "presentation",
+      "displayName": "Presentation",
+      "members": ["apps/desktop"],
+      "sourceRoots": ["apps/desktop/src", "apps/desktop/test"],
+      "manifestPaths": ["apps/desktop/package.json"],
+      "optional": false
+    },
+    {
+      "id": "native-shell",
+      "displayName": "Native Shell",
+      "members": ["apps/desktop/src-tauri"],
+      "sourceRoots": ["apps/desktop/src-tauri/src"],
+      "manifestPaths": ["apps/desktop/src-tauri/Cargo.toml"],
+      "optional": false
+    }
+  ],
+  "optionalMembers": ["apps/cli"],
+  "dependencyRules": [
+    {
+      "id": "DEP-ALLOW-01",
+      "from": "ai",
+      "targets": ["external"],
+      "kind": "allow",
+      "rationale": "packages/ai is UI-agnostic and standalone: external libraries only (effect, @effect/*), no workspace package (Constitution II, FR-006).",
+      "enforcement": "manifest",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-ALLOW-02",
+      "from": "sidecar",
+      "targets": ["ai", "platform", "self"],
+      "kind": "allow",
+      "rationale": "apps/sidecar consumes @openagent/ai public entries, Node/Bun built-ins, and its own sources (FR-001, Constitution I).",
+      "enforcement": "manifest",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-ALLOW-03",
+      "from": "presentation",
+      "targets": ["react", "react-dom", "@astryxdesign/*", "@tauri-apps/api", "@stylexjs/stylex", "self"],
+      "kind": "allow",
+      "rationale": "apps/desktop is render-only: React, Astryx, Tauri API, build-time StyleX, and its own sources (Constitution IV, Frontend I-III).",
+      "enforcement": "manifest",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-ALLOW-04",
+      "from": "presentation",
+      "targets": ["sidecar-http-sse", "tauri-ipc"],
+      "kind": "allow",
+      "rationale": "The only two channels out of presentation are authenticated HTTP/SSE via transport/sidecar-client.ts and typed IPC via transport/tauri-ipc.ts (FR-015, Constitution I).",
+      "enforcement": "fetch-origin",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-ALLOW-05",
+      "from": "native-shell",
+      "targets": ["rust-crates", "local-rust-modules"],
+      "kind": "allow",
+      "rationale": "The Tauri shell executes Rust crates and local Rust modules only; no TypeScript execution (FR-016, Constitution V).",
+      "enforcement": "ipc-inventory",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-01",
+      "from": "ai",
+      "targets": ["react", "react-dom", "@tauri-apps/*", "dom-globals"],
+      "kind": "deny",
+      "rationale": "The AI SDK must never import React, DOM-only APIs, or Tauri bindings (Constitution II, FR-006).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-02",
+      "from": "ai",
+      "targets": ["sidecar", "presentation", "native-shell", "apps/*"],
+      "kind": "deny",
+      "rationale": "The AI SDK depends on no application layer or resolved path under apps/ (Constitution II, FR-006).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-03",
+      "from": "sidecar",
+      "targets": ["presentation", "native-shell", "react", "react-dom", "@astryxdesign/*", "@tauri-apps/*"],
+      "kind": "deny",
+      "rationale": "The execution runtime never imports presentation or native-shell code or UI libraries (FR-014, Constitution I).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-04",
+      "from": "presentation",
+      "targets": ["@openagent/ai", "@openagent/sidecar", "apps/sidecar/src", "packages/ai/src"],
+      "kind": "deny",
+      "rationale": "Presentation must not import the AI SDK, sidecar source, or SDK source; it talks to the sidecar only over HTTP/SSE (FR-014, SC-004).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-05",
+      "from": "presentation",
+      "targets": ["node:fs", "node:child_process", "node:net", "node:http", "bun:*", "Bun.spawn", "child_process"],
+      "kind": "deny",
+      "rationale": "Presentation has zero direct filesystem/shell/process access (FR-014, SC-004).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-06",
+      "from": "presentation",
+      "targets": ["off-transport-fetch", "off-transport-invoke", "second-transport"],
+      "kind": "deny",
+      "rationale": "All network and IPC calls originate in the two designated transport modules; a second channel is rejected (FR-015, DEP-ALLOW-04).",
+      "enforcement": "ast-call",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-07",
+      "from": "native-shell",
+      "targets": ["provider-http-clients", "container-apis", "agent-tool-sandbox-logic"],
+      "kind": "deny",
+      "rationale": "No agent, provider, tool, or sandbox logic may live in Rust; child-process spawning is allowlisted by file (supervisor.rs, browser.rs) (FR-016).",
+      "enforcement": "ipc-inventory",
+      "exceptions": [
+        {
+          "path": "apps/desktop/src-tauri/src/supervisor.rs",
+          "reason": "Approved sidecar supervision path: spawns and monitors the TypeScript sidecar."
+        },
+        {
+          "path": "apps/desktop/src-tauri/src/browser.rs",
+          "reason": "Approved HTTPS-only external URL launch path."
+        }
+      ]
+    },
+    {
+      "id": "DEP-DENY-08",
+      "from": "*",
+      "targets": ["cross-layer-cycle", "cross-package-cycle"],
+      "kind": "deny",
+      "rationale": "Any cycle spanning more than one layer or workspace package is fatal; intra-layer cycles are advisory (FR-004, SC-006).",
+      "enforcement": "config",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-09",
+      "from": "sidecar",
+      "targets": ["@openagent/ai/internal"],
+      "kind": "deny",
+      "rationale": "The unsupported ./internal entry is advanced-unstable and must not be imported by application layers; presentation is additionally covered by the advanced-unstable consumer rule (FR-007, ADR 0003).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    }
+  ],
+  "pathAliases": {},
+  "cyclePolicy": {
+    "fatalScopes": ["cross-layer", "cross-package"],
+    "advisoryScopes": ["intra-layer"]
+  },
+  "readiness": {
+    "realToolsEnabled": false,
+    "sandboxIntegrated": false,
+    "permissionEnginePresent": false,
+    "fixtureToolsAllowed": true,
+    "requiredBeforeRealTools": ["sandbox-sole-authority-wired", "permission-decision-seam", "workspace-runtime"],
+    "owner": "sandbox + sidecar maintainers",
+    "reviewTrigger": "first command-execution or file-editing tool"
+  },
+  "ignoredPaths": []
+}

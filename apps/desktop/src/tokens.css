@@ -1,0 +1,120 @@
+@layer theme, base, reset, astryx-base, astryx-theme, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme inline {
+  /* Surfaces */
+  --color-window: #f5f4f2;
+  --color-canvas: #f5f4f2;
+  --color-pane: #f5f4f2;
+  --color-panel: #fdfdfd;
+  --color-card: #fdfdfd;
+  --color-tint: #eae9e7;
+  --color-hover: #eeedeb;
+  --color-selected: #eae9e7;
+  --color-status: #f3f3f2;
+
+  /* Rules */
+  --color-line: #efeeec;
+  --color-line-strong: #93928e;
+  --color-header-rule: #ededea;
+  --color-action-line: #e9e8e6;
+  --color-border-control: #93928e;
+  --color-border-control-rail: #8d8c88;
+
+  /* Ink */
+  --color-ink: #171717;
+  --color-secondary: #626260;
+  --color-metadata: #626260;
+  --color-muted-ink: #626260;
+  --color-tertiary: #626260;
+  --color-tertiary-ink: #626260;
+
+  /* Accent */
+  --color-accent: #6654a0;
+  --color-accent-hover: #7665aa;
+  --color-focus-ring: #7665aa;
+  --color-signal: #6654a0;
+  --color-solid: #252525;
+
+  /* Status */
+  --color-error: var(--color-text-error);
+  --color-error-muted: var(--color-error-muted);
+  --color-error-line: var(--color-border-red);
+
+  --font-mono: var(--font-family-code);
+
+  /* Geometry */
+  --radius-control: 7px;
+  --radius-field: 8px;
+  --radius-action: 9px;
+  --radius-bubble: 10px;
+  --radius-panel: 12px;
+  --radius-composer: 16px;
+
+  --container-transcript: 51.25rem;
+  --container-settings: 51.25rem;
+  --container-settings-form: 40rem;
+  --container-bubble: 21.5rem;
+
+  --spacing-rail: 15rem;
+  --spacing-rail-md: 13.75rem;
+  --spacing-rail-collapsed: 3.25rem;
+  --spacing-topbar: 2.875rem;
+  --spacing-panel-inset: 0.375rem;
+  --spacing-send-slot: 1.875rem;
+  --spacing-brand: 1.375rem;
+  --spacing-messages-top: 3.875rem;
+  --spacing-message-gap: 2.375rem;
+  --spacing-composer-min: 5.4375rem;
+  --spacing-settings-top: 3rem;
+  --spacing-settings: 13.75rem;
+  --spacing-providers: 13.75rem;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    font-family: var(--font-family-body);
+  }
+  body {
+    margin: 0;
+    background: var(--color-window);
+    color: var(--color-text-primary);
+    font-family: var(--font-family-body);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-control) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: var(--color-border-control);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--color-text-disabled);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Accent focus ring: #7665aa at 4.94:1 on white (SC-002, D3). */
+  *:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+}

@@ -1,0 +1,261 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "id": "provider-abstractions",
+      "displayName": "Provider and API abstractions, canonical schemas, stream events",
+      "ownerModule": "packages/ai/src/index.ts",
+      "ownerSymbol": "Provider",
+      "ownerLayer": "ai",
+      "persistence": "none",
+      "consumerContract": "Public SDK entries '.', './effect', './testing', './apis', './providers' (PackageEntry stability in contracts.json)",
+      "status": "implemented",
+      "evidence": ["packages/ai/src/index.ts", "packages/ai/test"]
+    },
+    {
+      "id": "agent-run-lifecycle",
+      "displayName": "Agent run lifecycle, abort scope, terminal status, budgets",
+      "ownerModule": "apps/sidecar/src/agent-runtime.ts",
+      "ownerSymbol": "AgentRunManager",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Existing agent live SSE and authenticated durable runs",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
+    },
+    {
+      "id": "harness-orchestration",
+      "displayName": "Harness orchestration layered on the agent run manager",
+      "ownerModule": "declared:apps/sidecar/src/harness-orchestration.ts",
+      "ownerSymbol": "HarnessOrchestrator",
+      "ownerLayer": "sidecar",
+      "persistence": "future:harness",
+      "consumerContract": "Future harness plan execution over the agent run SSE events",
+      "status": "deferred",
+      "evidence": [],
+      "deferred": {
+        "reason": "No harness orchestration exists; only the AgentRunManager seam.",
+        "accountableOwner": "Sidecar maintainers",
+        "reviewTrigger": "First multi-step harness plan",
+        "targetFoundation": "Harness foundation"
+      }
+    },
+    {
+      "id": "tool-registration",
+      "displayName": "Tool definitions, registry, SDK tool adapter",
+      "ownerModule": "apps/sidecar/src/agent-tools.ts",
+      "ownerSymbol": "AgentToolRegistry",
+      "ownerLayer": "sidecar",
+      "persistence": "memory",
+      "consumerContract": "Agent run tool list in run-start; tool-call / tool-result SSE events",
+      "status": "partial",
+      "evidence": ["apps/sidecar/src/agent-tools.ts", "apps/sidecar/test/agent.test.ts"]
+    },
+    {
+      "id": "tool-dispatch",
+      "displayName": "Tool call validation, input parsing, single execution entry",
+      "ownerModule": "apps/sidecar/src/agent-tools.ts",
+      "ownerSymbol": "validateAndExecuteToolCall",
+      "ownerLayer": "sidecar",
+      "persistence": "memory",
+      "consumerContract": "Tool-call -> parseInput -> execute -> tool-result SSE path",
+      "status": "partial",
+      "evidence": ["apps/sidecar/src/agent-tools.ts", "apps/sidecar/test/agent.test.ts"]
+    },
+    {
+      "id": "permission-decisions",
+      "displayName": "Permission and approval decisions (allow/deny policy seam)",
+      "ownerModule": "declared:apps/sidecar/src/tool-policy.ts",
+      "ownerSymbol": "authorizeToolCall",
+      "ownerLayer": "sidecar",
+      "persistence": "future:permission-engine",
+      "consumerContract": "Decision returned to tool dispatch before any execution",
+      "status": "deferred",
+      "evidence": [],
+      "deferred": {
+        "reason": "No permission/approval engine; only allowlist denial inside dispatch today.",
+        "accountableOwner": "Sidecar maintainers + security reviewer",
+        "reviewTrigger": "First tool with external effect",
+        "targetFoundation": "Permission foundation"
+      }
+    },
+    {
+      "id": "sandbox-execution",
+      "displayName": "Sandbox container lifecycle and host-owned execution policy",
+      "ownerModule": "apps/sidecar/src/sandbox-manager.ts",
+      "ownerSymbol": "SandboxManager",
+      "ownerLayer": "sidecar",
+      "persistence": "none",
+      "consumerContract": "SandboxManager is the sole sandboxed-command authority; not yet wired into the agent run composition",
+      "status": "partial",
+      "evidence": ["apps/sidecar/src/sandbox-manager.ts", "apps/sidecar/test/sandbox.test.ts"]
+    },
+    {
+      "id": "workspace-runtime",
+      "displayName": "Workspace runtime for file-editing tools",
+      "ownerModule": "declared:apps/sidecar/src/workspace-runtime.ts",
+      "ownerSymbol": "WorkspaceRuntime",
+      "ownerLayer": "sidecar",
+      "persistence": "future:workspace",
+      "consumerContract": "Future file-tool workspace boundary, non-overlapping with sandbox workspacePath",
+      "status": "deferred",
+      "evidence": [],
+      "deferred": {
+        "reason": "No workspace runtime; only sandbox workspacePath/snapshot-source.",
+        "accountableOwner": "Sidecar maintainers",
+        "reviewTrigger": "First file-editing tool",
+        "targetFoundation": "Workspace foundation"
+      }
+    },
+    {
+      "id": "session-lifecycle",
+      "displayName": "Session records, conversation and drafts",
+      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerSymbol": "LifecycleStore",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Authenticated sessions, state, draft and replay routes",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
+    },
+    {
+      "id": "checkpoint-coordination",
+      "displayName": "Versioned checkpoint storage and context recovery",
+      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerSymbol": "LifecycleStore",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Authenticated checkpoint and run recovery routes",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
+    },
+    {
+      "id": "approval-lifecycle",
+      "displayName": "Durable approval requests and decisions",
+      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerSymbol": "LifecycleStore",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Authenticated approval routes and session lifecycle events",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/lifecycle-store.ts", "apps/sidecar/test/lifecycle-runtime.test.ts"]
+    },
+    {
+      "id": "provider-records",
+      "displayName": "Provider records and credentials metadata",
+      "ownerModule": "apps/sidecar/src/provider-manager.ts",
+      "ownerSymbol": "ProviderManager",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-json:providers.json",
+      "consumerContract": "GET /v1/providers; provider connect/disconnect routes",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/provider-manager.ts", "apps/sidecar/src/storage.ts"]
+    },
+    {
+      "id": "model-discovery-cache",
+      "displayName": "Model discovery and cached model catalog",
+      "ownerModule": "apps/sidecar/src/model-discovery.ts",
+      "ownerSymbol": "ModelDiscoveryService",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-json:models-cache.json",
+      "consumerContract": "GET /v1/providers/:providerId/models; POST /v1/providers/:providerId/models/refresh",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/model-discovery.ts", "apps/sidecar/src/storage.ts"]
+    },
+    {
+      "id": "plugin-registry",
+      "displayName": "Declarative provider plugin registry",
+      "ownerModule": "apps/sidecar/src/plugin-registry.ts",
+      "ownerSymbol": "ProviderPluginDescriptor",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-json:plugins.json",
+      "consumerContract": "GET/POST /v1/plugins; DELETE /v1/plugins/:pluginId",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/plugin-registry.ts", "apps/sidecar/src/storage.ts"]
+    },
+    {
+      "id": "secrets",
+      "displayName": "Secret storage via OS keychain and loopback vault",
+      "ownerModule": "apps/sidecar/src/secret-vault.ts",
+      "ownerSymbol": "SidecarSecretVault",
+      "ownerLayer": "sidecar",
+      "persistence": "os-keychain",
+      "consumerContract": "Resolved credentials passed to providers at request time; never returned to the WebView",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/secret-vault.ts", "apps/desktop/src-tauri/src/vault.rs"]
+    },
+    {
+      "id": "http-sse-transport",
+      "displayName": "Loopback HTTP/SSE transport, auth, origin and validation",
+      "ownerModule": "apps/sidecar/src/server.ts",
+      "ownerSymbol": "createSidecarApp",
+      "ownerLayer": "sidecar",
+      "persistence": "none",
+      "consumerContract": "18 documented routes in contracts/client-transport-contract.md §2; 12 agent SSE events",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/server.ts", "apps/sidecar/src/sse.ts"]
+    },
+    {
+      "id": "sidecar-supervision",
+      "displayName": "Rust sidecar supervision, health and per-session token",
+      "ownerModule": "apps/desktop/src-tauri/src/supervisor.rs",
+      "ownerSymbol": "Supervisor",
+      "ownerLayer": "native-shell",
+      "persistence": "none",
+      "consumerContract": "get_sidecar_connection / get_sidecar_status / restart_sidecar IPC commands",
+      "status": "implemented",
+      "evidence": ["apps/desktop/src-tauri/src/supervisor.rs", "apps/desktop/src-tauri/src/token.rs"]
+    },
+    {
+      "id": "desktop-presentation-state",
+      "displayName": "Desktop presentation state, transcript and streaming status",
+      "ownerModule": "apps/desktop/src/chat-session.ts",
+      "ownerSymbol": "useChatSession",
+      "ownerLayer": "presentation",
+      "persistence": "memory",
+      "consumerContract": "React props/state boundary; consumes sidecar SSE via transport/sidecar-client.ts",
+      "status": "implemented",
+      "evidence": ["apps/desktop/src/chat-session.ts"]
+    },
+    {
+      "id": "desktop-native-authority",
+      "displayName": "Typed Tauri IPC command surface and least-privilege capabilities",
+      "ownerModule": "apps/desktop/src-tauri/src/commands.rs",
+      "ownerSymbol": "get_sidecar_status",
+      "ownerLayer": "native-shell",
+      "persistence": "none",
+      "consumerContract": "4 IPC commands: get_sidecar_connection, get_sidecar_status, restart_sidecar, open_external_url",
+      "status": "implemented",
+      "evidence": ["apps/desktop/src-tauri/src/commands.rs"]
+    }
+  ],
+  "requiredCategoryIds": [
+    "provider-abstractions",
+    "agent-run-lifecycle",
+    "harness-orchestration",
+    "tool-registration",
+    "tool-dispatch",
+    "permission-decisions",
+    "sandbox-execution",
+    "workspace-runtime",
+    "session-lifecycle",
+    "checkpoint-coordination",
+    "provider-records",
+    "model-discovery-cache",
+    "plugin-registry",
+    "secrets",
+    "http-sse-transport",
+    "sidecar-supervision",
+    "desktop-presentation-state",
+    "desktop-native-authority"
+  ]
+}

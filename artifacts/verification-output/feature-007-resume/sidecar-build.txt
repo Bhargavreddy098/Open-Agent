@@ -1,0 +1,5 @@
+Bundled 554 modules in 298ms
+
+  main.js  0.93 MB  (entry point)
+
+Exit: 0

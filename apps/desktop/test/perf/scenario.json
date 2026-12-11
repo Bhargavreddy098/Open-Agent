@@ -1,0 +1,25 @@
+{
+  "$comment": "Deterministic native performance workload for Feature 008 (T004/T005 baseline, T028 candidate). Mirrored in specs/008-desktop-brand-foundation/baseline.md.",
+  "version": 1,
+  "viewport": {
+    "clientWidthCss": 1280,
+    "clientHeightCss": 720
+  },
+  "stream": {
+    "fixtureModel": "fixture-stream-1k",
+    "deltaCount": 1000,
+    "deltaIntervalMs": 16
+  },
+  "input": {
+    "typedCharacters": 100,
+    "firstCharacterAtDelta": 10,
+    "everyNthDelta": 10,
+    "cadenceMs": 160,
+    "text": "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnop"
+  },
+  "gate": {
+    "absoluteCeilingMs": 100,
+    "baselineMultiplier": 1.1,
+    "expression": "candidate p95 <= min(100, baseline p95 * 1.10)"
+  }
+}

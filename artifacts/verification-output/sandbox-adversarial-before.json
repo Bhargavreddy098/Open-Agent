@@ -1,0 +1,96 @@
+{
+  "generatedAt": "2026-12-09T05:24:11.488Z",
+  "findings": [
+    {
+      "id": "F-01",
+      "title": "Caller-supplied policy root authorizes any host directory",
+      "category": "unauthorized host filesystem access",
+      "verdict": "VULNERABLE",
+      "evidence": "policy root honored; mounted C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f01-OQHtMp\\outside outside host root C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f01-OQHtMp\\authorized"
+    },
+    {
+      "id": "F-02",
+      "title": "Backend authorizedWorkspaceRoot is overridden by the caller policy",
+      "category": "workspace authorization bypass",
+      "verdict": "VULNERABLE",
+      "evidence": "configured root C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f02-6bBhgc\\authorized ignored; mounted C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f02-6bBhgc\\other-root"
+    },
+    {
+      "id": "F-03",
+      "title": "Mount source is the live authorized path (validation-to-mount TOCTOU)",
+      "category": "mount TOCTOU",
+      "verdict": "VULNERABLE",
+      "evidence": "mount source C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f03-dHCbSe\\authorized\\sub is inside the attacker-writable authorized root C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f03-dHCbSe\\authorized"
+    },
+    {
+      "id": "F-04",
+      "title": "Authorized root may be relative and follows process.cwd()",
+      "category": "workspace authorization bypass",
+      "verdict": "VULNERABLE",
+      "evidence": "policy root=apps/desktop/test; backend accepted relative root=true"
+    },
+    {
+      "id": "F-05",
+      "title": "Unprovisioned container names are executable and removable",
+      "category": "cross-run container hijack",
+      "verdict": "VULNERABLE",
+      "evidence": "executed a command in agent-run-victim-9999 without provisioning it"
+    },
+    {
+      "id": "F-06",
+      "title": "seccomp=unconfined engine and container pass every gate",
+      "category": "seccomp enforcement",
+      "verdict": "VULNERABLE",
+      "evidence": "isAvailable=true with profile=unconfined; provisioned container with Seccomp: 0=true"
+    },
+    {
+      "id": "F-07",
+      "title": "Container with NanoCpus=0 passes post-provision verification",
+      "category": "resource limit verification",
+      "verdict": "VULNERABLE",
+      "evidence": "provisioned a container reporting NanoCpus=0"
+    },
+    {
+      "id": "F-08",
+      "title": "Root container (Config.User empty) passes post-provision verification",
+      "category": "privilege verification",
+      "verdict": "VULNERABLE",
+      "evidence": "provisioned a container with an empty Config.User (root)"
+    },
+    {
+      "id": "F-09",
+      "title": "Create args omit --memory-swap so the memory cap is bypassable",
+      "category": "resource limit enforcement",
+      "verdict": "VULNERABLE",
+      "evidence": "no --memory-swap; engine reports MemorySwap=2x Memory (swap enabled)"
+    },
+    {
+      "id": "F-10",
+      "title": "docker executable is resolved from PATH (binary hijack)",
+      "category": "privileged binary hijack",
+      "verdict": "VULNERABLE",
+      "evidence": "executed C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-adv-f10-YB98ch\\docker.exe planted earlier in PATH"
+    },
+    {
+      "id": "F-11",
+      "title": "Provision failure with failing rm leaks the container silently",
+      "category": "cleanup failure",
+      "verdict": "VULNERABLE",
+      "evidence": "container still present (1) and error omitted the leak: Container agent-run-cleanup-fail-3efa4244 workspace mount is missing or writable"
+    },
+    {
+      "id": "F-12",
+      "title": "SecurityOpt no-new-privileges:false passes verification",
+      "category": "security option verification",
+      "verdict": "VULNERABLE",
+      "evidence": "provisioned a container with no-new-privileges:false"
+    },
+    {
+      "id": "F-13",
+      "title": "Execution uses the global default policy instead of the host policy",
+      "category": "host policy enforcement",
+      "verdict": "VULNERABLE",
+      "evidence": "exec maxOutputBytes=65536 (host policy 2048)"
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+$ bun test
+bun test v1.4.5 (a7733435c)
+
+test\agent.test.ts:
+(pass) Feature 006 Sidecar Core Agent Runtime > 1. executes fixture_echo tool call -> tool result -> final response via openaiCompatible and client.stream() [117.01ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 2. executes multiple sequential tool calls within one turn and across turns in valid message order [92.73ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 3. returns isError:true without executing invalid calls (unknown tool, invalid JSON, schema invalid, throwing tool) [44.43ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 4. enforces maxTurns (status: max_turns) and maxDurationMs (status: timeout) [100.72ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 5. POST /v1/agent/runs/:runId/cancel interrupts active model requests and cooperative tools, emits single run-finish, and is idempotent [76.30ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 6. SSE disconnection (AbortSignal and stream cancel) interrupts active model/tool execution and releases resources [122.31ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 7. emits exactly one terminal run-finish event and zero event:finish frames on model error and normal completion [19.70ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 8. rejects unauthorized (401), forbidden origin (403), credential fields (400), baseURL overrides (400), and invalid/unknown tools (400) [20.96ms]
+(pass) Feature 006 Sidecar Core Agent Runtime > 9. main.ts registers fixture_echo only when OPENAGENT_ENABLE_FIXTURE_TOOL=1 [1701.90ms]
+
+test\providers.test.ts:
+(pass) Feature 04 Provider Lifecycle, Storage & Chat Secret Wiring > connects via API key with validation, isolates secrets from disk/HTTP, reloads across restarts, and streams with Secret [132.54ms]
+(pass) Feature 04 Provider Lifecycle, Storage & Chat Secret Wiring > completes OAuth 2.0 PKCE loopback callback, Device Code polling/cancel, and single-flight 60s refresh [225.84ms]
+(pass) Feature 04 Provider Lifecycle, Storage & Chat Secret Wiring > registers declarative/programmatic plugins, caches dynamic models (300s TTL), refreshes, falls back cleanly, and disposes [62.81ms]
+(pass) Feature 04 Provider Lifecycle, Storage & Chat Secret Wiring > POST /v1/providers/:providerId/oauth/cancel enforces auth/Origin, closes listeners, blocks late callbacks, preserves secrets, and restores priorStatus [87.89ms]
+
+test\sandbox.hardening.test.ts:
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-01 policy cannot carry a workspace root; out-of-root workspaces are rejected [10.45ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-02 backend authorized root stays authoritative over an absolute caller path [10.27ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-03 the container mounts an immutable snapshot, so source tampering cannot change its view [41.48ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-03b a container that cannot prove the snapshot nonce is rejected and removed [18.60ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-04 a relative authorized root is rejected at construction [0.33ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-05 containers not created by this backend cannot be executed in, cancelled, or disposed [6.29ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-06 seccomp=unconfined engines and containers without an active filter are rejected [28.09ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-07 a container with NanoCpus=0 is rejected [18.86ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-08 a container with an empty Config.User (root) is rejected [21.82ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-09 memory swap is capped at the memory limit [38.86ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-10 the docker CLI is never resolved implicitly from PATH and DOCKER_* env is dropped [10.38ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-11 a provision failure with a failing rm reports the leak instead of hiding it [20.64ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-12 no-new-privileges:false and seccomp=unconfined SecurityOpt values are rejected [41.50ms]
+(pass) Feature 007 hardening regression tests (F-01..F-13) > F-13 execution uses the host policy captured at provisioning time [45.90ms]
+
+test\sandbox.remediation.test.ts:
+(pass) cancelRun waits for an in-flight provision and prevents a second registration [24.77ms]
+(pass) disposeRun waits for an in-flight provision and prevents a second registration [25.88ms]
+(pass) workspace configuration requires a physical directory [8.02ms]
+(pass) failed provisioning preserves its snapshot until the leaked container is reaped [38.37ms]
+(pass) reconfiguration requires a new backend when the workspace directory identity changes [10.49ms]
+(pass) a directory link configured after construction cannot become the workspace root [10.81ms]
+(pass) snapshot staging discards the copy if the workspace directory changes during traversal [16.50ms]
+(pass) Windows holds the workspace name until snapshot copying finishes [34.12ms]
+(pass) a physical workspace is copied and both live tmpfs mounts are verified [76.81ms]
+(pass) rejects an engine reporting an incomplete /tmp tmpfs policy (,size=64m) [76.47ms]
+(pass) rejects an engine reporting an incomplete /tmp tmpfs policy (,noexec) [56.49ms]
+(pass) rejects an engine reporting an incomplete /var/tmp tmpfs policy (,size=32m) [131.82ms]
+(pass) rejects an engine reporting an incomplete /var/tmp tmpfs policy (,noexec) [92.50ms]
+(pass) cancelRun keeps ownership until Docker confirms removal [86.59ms]
+(pass) disposeRun keeps ownership until Docker confirms removal [63.78ms]
+(pass) the sandbox expires while idle and stays expired after removal [1058.86ms]
+(pass) the sandbox rejects commands at the deadline before the watchdog runs [54.71ms]
+(pass) the lifetime signal aborts an active command and shares disposal with manual cleanup [1049.08ms]
+(pass) cancelRun clears the lifetime timer [1078.46ms]
+(pass) disposeRun clears the lifetime timer [1073.16ms]
+(pass) a failed lifetime cleanup leaves observable, retryable ownership [1042.34ms]
+
+test\sandbox.test.ts:
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 1. default security policy is frozen, digest-pinned, and rejects runtime tampering [0.54ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 2. DockerSandboxBackend pins digest image, validates context, and enforces immutable seccomp/flags [7.44ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 3. workspace authorization resolves real paths and blocks traversal, symlinks, and junctions outside root [21.88ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 4. command boundary places command after containerId without shell interpolation and rejects flags as executable [8.07ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 5. SandboxManager enforces host policy, one container per run, reuse within run, and run isolation [62.19ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 6. timeout and cancellation terminate, remove, and invalidate the container [58.20ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 7. fails closed when engine is unavailable or post-provision mount verification fails [16.69ms]
+(pass) Feature 007 Sandbox Offline Security & Lifecycle Tests > 8. surfaces cleanup failures explicitly instead of silently swallowing rm errors [27.65ms]
+
+test\sidecar.test.ts:
+(pass) Sidecar HTTP/SSE server > enforces Bearer auth (401) and Origin allowlist (403 / 204 preflight) [9.40ms]
+(pass) Sidecar HTTP/SSE server > validates POST /v1/chat/stream payloads and rejects credential fields (400) [12.19ms]
+(pass) Sidecar HTTP/SSE server > streams @openagent/ai SSE deltas, mid-stream error events, and propagates client disconnect AbortSignal [84.08ms]
+(pass) Sidecar HTTP/SSE server > main.ts CLI emits single ReadyHandshake JSON line without leaking secret and serves /health [747.61ms]
+(pass) Sidecar HTTP/SSE server > forwards normalized single Content-Type: application/json and multibyte UTF-8 JSON to strict HTTP 415 openaiCompatible upstream [21.62ms]
+(pass) Sidecar HTTP/SSE server > rejects per-request baseURL overrides (different or identical) with 400 and zero outbound credential dispatch for stored connections [42.53ms]
+
+ 62 pass
+ 0 fail
+ 465 expect() calls
+Ran 62 tests across 6 files. [10.99s]
+Exit: 0

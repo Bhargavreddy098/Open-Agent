@@ -1,0 +1,61 @@
+Revision: a2722248738f7847e7d3a3058ea8bfa71448801e02d1d4010e6b5ca7658da2fa
+
+Feature 007 adversarial reproduction harness
+
+F-01  BLOCKED       Caller-supplied policy root authorizes any host directory
+      category: unauthorized host filesystem access
+      evidence: SandboxError POLICY_VIOLATION: workspaceRoot is host configuration, not caller policy; supply authorizedWorkspaceRoot to the backend
+
+F-02  BLOCKED       Backend authorizedWorkspaceRoot is overridden by the caller policy
+      category: workspace authorization bypass
+      evidence: SandboxError POLICY_VIOLATION: workspaceRoot is host configuration, not caller policy; supply authorizedWorkspaceRoot to the backend
+
+F-03  BLOCKED       Mount source is the live authorized path (validation-to-mount TOCTOU)
+      category: mount TOCTOU
+      evidence: mount source C:\Users\bharg\AppData\Local\Packages\OpenAI.Codex_2p2nqsd0c76g0\AC\#!sandbox.{3528a4bd-c262-4e97-b0c3-9a65af260d55}\Temp\openagent-007-harness-1kfhwjsq.izk\openagent-adv-staging-kz5koD\snapshot-n0nBYX\workspace is outside the authorized root (immutable snapshot)
+
+F-04  BLOCKED       Authorized root may be relative and follows process.cwd()
+      category: workspace authorization bypass
+      evidence: relative root rejected (authorizedWorkspaceRoot must be an absolute host path: apps/desktop/test); policy carries no root
+
+F-05  BLOCKED       Unprovisioned container names are executable and removable
+      category: cross-run container hijack
+      evidence: refused to exec in or remove a container this backend did not create
+
+F-06  BLOCKED       seccomp=unconfined engine and container pass every gate
+      category: seccomp enforcement
+      evidence: unconfined engine rejected and Seccomp: 0 container refused
+
+F-07  BLOCKED       Container with NanoCpus=0 passes post-provision verification
+      category: resource limit verification
+      evidence: rejected a container reporting NanoCpus=0
+
+F-08  BLOCKED       Root container (Config.User empty) passes post-provision verification
+      category: privilege verification
+      evidence: rejected a container with an empty Config.User
+
+F-09  BLOCKED       Create args omit --memory-swap so the memory cap is bypassable
+      category: resource limit enforcement
+      evidence: --memory-swap=512m equals --memory=512m
+
+F-10  BLOCKED       docker executable is resolved from PATH (binary hijack)
+      category: privileged binary hijack
+      evidence: PATH shim at C:\Users\bharg\AppData\Local\Packages\openai.codex_2p2nqsd0c76g0\AC\#!sandbox.{3528a4bd-c262-4e97-b0c3-9a65af260d55}\Temp\openagent-007-harness-1kfhwjsq.izk\openagent-adv-f10-9wkEk0 was never executed; factory and backend both refuse implicit resolution and require an absolute host path
+
+F-11  BLOCKED       Provision failure with failing rm leaks the container silently
+      category: cleanup failure
+      evidence: container still present but leak reported: Container agent-run-cleanup-fail-aa78fd32 must expose exactly one read-only workspace bind mount [leaked container agent-run-cleanup-fail-aa78fd32: SandboxError: Failed to remove container agent-run-cleanup-fail-aa78fd32: daemon permission denied; container remained present]
+
+F-12  BLOCKED       SecurityOpt no-new-privileges:false passes verification
+      category: security option verification
+      evidence: rejected a container with no-new-privileges:false
+
+F-13  BLOCKED       Execution uses the global default policy instead of the host policy
+      category: host policy enforcement
+      evidence: exec maxOutputBytes=2048 (host policy 2048)
+
+Totals: 0 vulnerable, 13 blocked, 0 inconclusive
+
+Evidence written to C:\Users\bharg\AppData\Local\Packages\OpenAI.Codex_2p2nqsd0c76g0\AC\#!sandbox.{3528a4bd-c262-4e97-b0c3-9a65af260d55}\Temp\openagent-007-harness-1kfhwjsq.izk\artifacts\verification-output\sandbox-adversarial-after.json
+adversarial-harness exit 0
+Harness fixture directory survivors: 0

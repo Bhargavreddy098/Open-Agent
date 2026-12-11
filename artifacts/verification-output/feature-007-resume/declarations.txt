@@ -1,0 +1,3 @@
+$ bun run --cwd packages/ai build:types
+$ tsc -p tsconfig.build.json
+Exit: 0
