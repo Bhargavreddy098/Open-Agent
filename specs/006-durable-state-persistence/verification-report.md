@@ -1,77 +1,29 @@
-# Feature 006 Verification Report
+# Foundation 006 verification report
 
-**Feature**: 006-durable-state-persistence
-**Date**: 2026-12-10
-**Status**: Specification Phase
+## Implementation
 
----
+- `apps/sidecar/src/lifecycle-store.ts` owns the SQLite schema, transactional state and events, checkpoint validation, and approval decisions.
+- `apps/sidecar/src/lifecycle-routes.ts` exposes the authenticated lifecycle API. `server.ts` opens and reconciles the database before listening.
+- `agent-runtime.ts`, `agent-routes.ts`, `validation.ts`, and `sse.ts` connect existing run entry points and streams to durable records and cursors.
+- `lifecycle-store.test.ts` and `lifecycle-runtime.test.ts` cover store invariants and process restart. `agent.test.ts` and `sidecar.test.ts` close Windows SQLite handles before removing temporary fixtures.
+- `docs/architecture/contracts.json` inventories the public transport. `docs/architecture/ownership.json` records sidecar persistence ownership. The [coverage matrix](../../docs/006-architecture-coverage-append.md) links checks to the implementation.
 
-## Summary
+## Verified
 
-This document tracks the verification status for Foundation 006. During specification phase, this document records planned verification activities and open items.
+| Check | Result |
+|---|---|
+| Focused lifecycle suite | 9 passed. Includes cross-run, corrupt and incompatible checkpoints, terminal transition conflicts, complete approval binding, decision retries, expiry and cancellation, cursor order, cascades and recognized credential redaction. |
+| Authenticated Windows sidecar subprocess | Passed. Started a stalled fixture run over HTTP, saved its checkpoint, raced approval decisions, force-terminated the process, restarted against the same database, and observed one interruption event. Retrieved checkpoint context and verified the run remained interrupted. Reconnected with the prior SSE ID, then observed a later committed draft event on the same stream. Verified unauthorized, malformed, unknown, cross-session and deleted-session cursor handling. Also verified explicit interruption and rejection of deletion during an unfinished run. |
+| Relevant non-sandbox sidecar regressions | 34 passed in the targeted run. |
+| AI SDK regression suite | 59 passed. |
+| Windows sandbox unit and hardening regressions | 22 passed outside the Codex filesystem sandbox. Inside it, the native authorized-root walk returned access denied. |
+| Sidecar typecheck and repository lint | Passed. |
 
----
+## Open checks and limits
 
-## Verification Status
-
-| Requirement | Status | Evidence Required |
-|-------------|--------|-------------------|
-| FR-001: Persistence Scope | ✗ Pending | SQLite integration tests |
-| FR-002: Session/Run Lifecycle | ✗ Pending | State machine tests |
-| FR-003: Checkpoint/Recovery | ✗ Pending | Recovery scenario tests |
-| FR-004: Approval Infrastructure | ✗ Pending | Approval workflow tests |
-| FR-005: SSE Events | ✗ Pending | Event streaming tests |
-| FR-006: HTTP API | ✗ Pending | API contract tests |
-| NFR-001: Security | ✗ Pending | Security scan |
-| NFR-002: Reliability | ✗ Pending | Transaction tests |
-| NFR-003: Performance | ✗ Pending | Benchmark results |
-| NFR-004: Retention | ✗ Pending | Cleanup tests |
-
----
-
-## Open Items
-
-### Environmental Blockers
-
-None identified at specification phase.
-
-### Implementation Dependencies
-
-1. **Bun SQLite API**: Need to verify `bun:sqlite` is available
-2. **Database migrations**: Need to implement migration framework
-
----
-
-## Pre-Implementation Baseline
-
-Current state:
-- No session persistence
-- Runs only in-memory
-- No checkpoints
-- No durable approvals
-- SSE events only (no storage)
-
----
-
-## Planned Test Artifacts
-
-| Test File | Purpose |
-|-----------|---------|
-| `session-store.test.ts` | Unit tests for session persistence |
-| `run-store.test.ts` | Unit tests for run persistence |
-| `checkpoint-store.test.ts` | Unit tests for checkpoint CRUD |
-| `approval-store.test.ts` | Unit tests for approval lifecycle |
-| `event-store.test.ts` | Unit tests for event logging |
-| `restart-persistence.test.ts` | Integration test for sidecar restart |
-| `recovery.test.ts` | Integration test for run recovery |
-| `sse-events.test.ts` | SSE event streaming tests |
-| `security.test.ts` | Security property tests |
-
----
-
-## Next Steps
-
-1. Implement SQLite storage layer
-2. Write fixture-based tests
-3. Run verification against implementation
-4. Update this report with evidence
+- The repository architecture CLI is a placeholder and analyzes zero files. The architecture fixture import invokes the CLI exit path before test execution. Repository-wide typecheck also reports existing architecture script errors. The architecture gate remains open.
+- The broad desktop-inclusive test invocation reported UI assertion failures and then exhausted Bun memory. No desktop component was changed. This run provides no complete desktop regression result.
+- Runtime testing used a real Windows Bun sidecar with a fixture model. A packaged Tauri launch, Linux or macOS file-permission verification, and performance benchmarks remain unverified.
+- Arbitrary secrets in free-form conversation or drafts may lack recognizable patterns. Provider credentials stay in the vault. Tool argument and output projections are empty, and the approval fingerprint uses a separate owner-restricted key file. A party that obtains both the database and the key can test guesses.
+- A sidecar process has exclusive operational ownership of its data directory. The desktop supervisor is expected to enforce the single-process topology. Multi-process failover against one data directory is outside the verified scope.
+- The local bearer identifies one local decision actor. Approval dispatch consumption, automatic run resumption, automatic tool replay, and the full harness are deferred.

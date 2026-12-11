@@ -443,8 +443,9 @@ describe("Sidecar HTTP/SSE server", () => {
       { preconnect: (): void => {} },
     )
 
+    let server: SidecarServerHandle | undefined
     try {
-      const server = await startSidecarServer({
+      server = await startSidecarServer({
         token: TEST_TOKEN,
         dataDir,
         vault,
@@ -465,7 +466,6 @@ describe("Sidecar HTTP/SSE server", () => {
           },
         ],
       })
-      handles.push(server)
       const sidecarUrl = `http://127.0.0.1:${server.port}`
 
       const connectBuiltin = await fetch(`${sidecarUrl}/v1/providers/openai-compatible/connect`, {
@@ -542,6 +542,7 @@ describe("Sidecar HTTP/SSE server", () => {
       expect(outboundCalls).toBe(1)
       expect(seenUrls[0]).toBe("https://trusted-builtin.local/v1/chat/completions")
     } finally {
+      await server?.close()
       rmSync(dataDir, { recursive: true, force: true })
     }
   })

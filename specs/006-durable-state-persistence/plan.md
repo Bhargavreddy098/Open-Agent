@@ -84,7 +84,7 @@
 | AD-004 | Approval separate from authorization | Unified | Accepted |
 | AD-005 | Events ordered within run only | Global ordering | Accepted |
 | AD-006 | Soft delete for sessions | Hard delete | Accepted |
-| AD-007 | SHA-256 for input hash | No hash verification | Accepted |
+| AD-007 | HMAC-SHA-256 using an owner-restricted installation key outside SQLite | Unkeyed fingerprint | Accepted |
 
 ### State Ownership Rules
 
@@ -93,7 +93,7 @@
 | Session record | Sidecar `session-store.ts` | Desktop via HTTP, Run store |
 | Run record | Sidecar `run-store.ts` | Desktop via HTTP, Event store |
 | Checkpoint | Sidecar `checkpoint-store.ts` | Desktop via HTTP |
-| Approval | Sidecar `approval-store.ts` | Tool dispatch, Desktop |
+| Approval | Sidecar `approval-store.ts` | Authenticated API, future tool dispatch |
 | Event log | Sidecar `event-store.ts` | Desktop SSE, Recovery |
 
 ### Component Contracts
@@ -122,7 +122,7 @@ interface RunStore {
   update(runId: string, patch: Partial<RunRecord>): Promise<void>
   markInterrupted(runId: string, reason: string): Promise<void>
   list(sessionId: string): Promise<ReadonlyArray<RunRecord>>
-  recoverInterrupted(sessionId: string): Promise<RunRecoveryResult>
+  recover(runId: string, checkpointId?: string): Promise<RunRecoveryResult>
 }
 ```
 
@@ -144,7 +144,7 @@ interface ApprovalStore {
 
 This feature modifies:
 
-1. **Database files**: Adds `sessions.db`, `checkpoints.db`, `events.db` alongside existing JSON files
+1. **Database files**. One lifecycle SQLite database and its WAL files alongside existing provider and plugin JSON files.
 2. **Database permissions**: Restricts file access to sidecar process owner only
 
 No visual UI changes in `apps/desktop` as this is a backend-only foundation.
@@ -159,21 +159,41 @@ No visual UI changes in `apps/desktop` as this is a backend-only foundation.
 | Lint | ESLint with constitutional rules | `bun run lint` |
 | Unit Tests | Jest-style fixture tests | `bun run --cwd apps/sidecar test` |
 | Integration | Sidecar restart persistence | Manual + automated test |
-| Architecture | Dependency edge fixture | `bun run architecture:check` |
+| Architecture | Dependency edge fixture | Repository architecture gate and fixtures |
 
 ---
 
 ## 5. Non-Goals
 
 1. **No Agent Harness Implementation**: Full orchestration engine is deferred to future foundation
-2. **No Automatic Run Resumption**: Tool side effects not re-executed on recovery
+2. **Checkpoint context only**. Recovery leaves execution interrupted.
 3. **No Real-time Collaboration**: Multi-user approval workflows deferred
 4. **No External Database**: SQLite is file-based, not client/server
 5. **No Desktop UI Changes**: This is backend-only preparation
 
 ---
 
-## 6. Next Steps
+## 6. Implementation Design
+
+Use one sidecar-owned Bun SQLite database for lifecycle records and events. Apply versioned migrations before serving requests. Enable WAL and foreign keys, and commit state and events atomically. Keep existing provider and plugin JSON persistence.
+
+Before serving requests after restart, the sidecar marks unfinished runs interrupted and persists one interruption event per run. An explicit recovery request validates checkpoint ownership, integrity, schema compatibility and revision. Success returns validated checkpoint context for a future caller action. Both outcomes keep the run interrupted. Recovery starts no model execution, tool replay or external side effects.
+
+Bind each approval to the workspace, session, run, tool call, tool identity and HMAC-SHA-256 fingerprint of canonical validated arguments before redaction. Persist only the fingerprint and sanitized argument projection. Only pending requests can resolve. Identical decision retries return the stored decision without another event. Conflicting decisions fail. Future dispatch must atomically validate and consume an unexpired approval before execution. Dispatch enforcement, automatic continuation and end-to-end single-use verification are deferred.
+
+Use the existing authenticated sidecar router and SSE framing. Legacy run-start requests receive a sidecar-created session when they omit a session ID. Validate supplied session IDs before starting any execution. Preserve Foundation 005 authorization and sandboxing. AgentRunManager remains the execution owner and writes through the lifecycle store at existing run boundaries. Persist a run before execution starts. An explicit interrupt uses the existing cancellation machinery and records interruption before returning success. Startup reconciliation handles whichever nonterminal phase was last committed. Persist allowlisted run data and redacted tool summaries. Use one session-scoped lifecycle stream with durable cursors and replay. Preserve existing live agent streaming.
+
+Write failing Bun tests first for migration and restart, atomic transitions, invalid checkpoints, exact argument binding, expiration and concurrent decisions, and ordered replay. Run sidecar regression tests, typecheck, lint and architecture checks. Record the command results and actual authenticated sidecar restart evidence in the verification report and matrix.
+
+### Storage, deletion, and cursors
+
+Use an owner-restricted lifecycle directory for the database and its WAL/SHM files. Keep a separate random HMAC key file in that directory. A database-only disclosure does not provide the key for guessing low-entropy arguments. Restrict access to the entire directory. The desktop supervisor remains responsible for a single sidecar per data directory.
+
+Hard-delete sessions and child records atomically. Reject deletion during an unfinished run. Open replay streams close when their session disappears. Omit the cursor for full retained replay, return 400 for malformed IDs, 409 for unknown or foreign IDs under an existing session, and 404 when the session has been deleted. Use the same database cursor for replay and live polling.
+
+Persist text conversation and drafts with credential-pattern redaction. Provider credentials stay at the existing vault boundary. Tool payloads use an empty input and output projection by default, retaining only identifiers, outcome, and timestamps. Keep raw tool payloads and approval fingerprints out of the public lifecycle stream.
+
+## 7. Implementation Sequence
 
 1. Implement SQLite storage layer with schema migrations
 2. Create fixture-based unit tests

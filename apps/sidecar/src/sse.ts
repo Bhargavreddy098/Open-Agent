@@ -10,8 +10,8 @@ export interface SidecarSseError {
 
 const textEncoder = new TextEncoder()
 
-export const formatSseFrame = (event: string, data: unknown): Uint8Array =>
-  textEncoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+export const formatSseFrame = (event: string, data: unknown, id?: string): Uint8Array =>
+  textEncoder.encode(`${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
 
 /**
  * Normalizes any thrown value (AIError or runtime failure) into a SidecarSseError payload.

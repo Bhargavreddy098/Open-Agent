@@ -37,9 +37,9 @@ export interface CheckpointStore {
 
   /**
    * Validates a checkpoint's integrity.
-   * Checks version, timestamp, and state serializability.
+   * Checks ownership, revision, schema, digest and payload shape.
    */
-  validate(checkpointId: string): Promise<boolean>
+  validate(checkpointId: string, runId: string): Promise<boolean>
 
   /**
    * Deletes a checkpoint.
@@ -64,6 +64,7 @@ export interface CheckpointStore {
 
 // Types
 export interface CheckpointRecord {
+  readonly schemaVersion: number
   readonly id: string
   readonly runId: string
   readonly version: number
@@ -121,8 +122,8 @@ export interface MessageSummary {
 
 Checkpoints are created at:
 
-1. **Run start**: Version 1 after first message exchange
-2. **Tool execution**: After each tool completes (optional, configurable)
+1. **First completed turn**. Version 1 captures the first completed exchange.
+2. **Tool execution**. Tool summaries are included at the next turn boundary.
 3. **Turn boundaries**: After each assistant turn
 4. **Explicit**: Via API call for manual checkpoint
 
@@ -134,41 +135,11 @@ Checkpoints are created at:
 
 ## Validation Rules
 
-A checkpoint is valid if:
-
-1. `id` exists in database
-2. `version` is positive integer
-3. `state.turn` >= 0
-4. `state.conversation` is serializable
-5. `createdAt` timestamp is reasonable (< 24 hours ago)
-6. `runId` references existing run
-
-Invalid checkpoints are:
-- Quarantined (not deleted)
-- Logged for diagnostics
-- Not used for recovery
-
----
+Verify the requested run and session own the checkpoint. Require a positive revision bounded by the durable run revision counter and validate the decoded payload against its declared supported schema. Compare a SHA-256 digest covering payload bytes and immutable ID, ownership, revision and schema metadata. Allocate from the run counter so deletions never reuse revisions. Keep invalid rows for diagnosis and return a typed failure.
 
 ## Recovery Flow
 
-```
-1. Sidecar restarts
-2. Run marked "interrupted" in RunStore
-3. Client queries latest(runId)
-4. If exists and valid:
-   a. Load checkpoint state
-   b. Restore conversation from checkpoint
-   c. Set starting turn = checkpoint.turn + 1
-   d. SSE event: run-recovery
-5. If no valid checkpoint:
-   a. Mark run as "error"
-   b. Error message: "No valid checkpoint for recovery"
-```
-
-**No tool re-execution**: Recovery restores conversation state but does NOT re-run tools. The future harness will determine exact resumption semantics.
-
----
+Before serving requests after restart, the sidecar marks unfinished runs interrupted and persists one interruption event per run. An explicit recovery request validates checkpoint ownership, integrity, schema compatibility and revision. Success returns validated checkpoint context for a future caller action. Both outcomes keep the run interrupted. Recovery starts no model execution, tool replay or external side effects.
 
 ## Retention Policy
 
@@ -177,17 +148,7 @@ By default, checkpoints are retained until:
 1. Associated run is deleted
 2. Associated session is deleted (cascade)
 
-Optional cleanup policy:
-
-```typescript
-interface RetentionPolicy {
-  readonly maxCheckpointsPerRun?: number  // default: null (unlimited)
-  readonly maxAgeHours?: number           // default: null
-  readonly keepLastN?: number             // keep N most recent per run
-}
-```
-
-When limit exceeded: oldest checkpoints deleted first.
+Retain the latest 50 revisions per run. Remove older revisions without reusing their revision numbers.
 
 ---
 

@@ -195,3 +195,7 @@ These IDs extend, and do not replace, the FE/AI catalog. Each maps to existing c
 | ARCH10 | Automated Architectural Enforcement | Applicable | FE17, FE01 | SC-002, SC-008, SC-009 | Fixture suite, message-quality sampling, runtime budget | Pending |
 | ARCH11 | Extensibility and Future Harness Integration | Applicable | AI07, AI08, AI13, FE01 | SC-010 | Single-implementation-site and client-contract review | Pending |
 | ARCH12 | Backward Compatibility and Migration Safety | Applicable | FE10, FE17 | SC-007, SC-012 | Baseline comparison and additive-only diff review | Pending |
+
+### Foundation 006 durable state persistence
+
+[Foundation 006 coverage](006-architecture-coverage-append.md) links the sidecar implementation and Windows restart, checkpoint, approval and replay evidence. The [verification report](../specs/006-durable-state-persistence/verification-report.md) records the existing architecture gate blocker and open runtime checks.

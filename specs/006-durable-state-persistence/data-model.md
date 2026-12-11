@@ -18,7 +18,6 @@ interface SessionRecord {
   readonly state: SessionState
   readonly metadata: SessionMetadata
   readonly retentionExpiresAt?: number // optional TTL
-  readonly deletedAt?: number           // soft delete marker
 }
 
 type SessionState = 
@@ -119,7 +118,7 @@ interface ApprovalRecord {
   readonly toolCallId: string
   readonly toolName: string
   readonly sanitizedInput: unknown      // redacted input
-  readonly inputHash: string            // SHA-256 for verification
+  readonly inputHash: string            // HMAC-SHA-256 for verification
   readonly riskLevel: "low" | "medium" | "high"
   readonly status: ApprovalStatus
   readonly requestedAt: number
@@ -195,7 +194,6 @@ CREATE TABLE sessions (
   state TEXT NOT NULL CHECK(state IN ('starting', 'active', 'paused', 'interrupted', 'completed', 'cancelled', 'error')),
   metadata TEXT NOT NULL,  -- JSON
   retention_expires_at INTEGER,
-  deleted_at INTEGER,
   FOREIGN KEY(metadata) REFERENCES metadata_table(id)
 );
 
@@ -222,6 +220,7 @@ CREATE INDEX idx_runs_created ON runs(created_at);
 -- Approvals table
 CREATE TABLE approvals (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   tool_call_id TEXT NOT NULL,
   session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -242,13 +241,15 @@ CREATE TABLE approvals (
 CREATE INDEX idx_approvals_status ON approvals(status);
 CREATE INDEX idx_approvals_run ON approvals(run_id);
 CREATE INDEX idx_approvals_requested ON approvals(requested_at);
-CREATE UNIQUE INDEX idx_approvals_tool_hash ON approvals(tool_call_id, input_hash);
+CREATE INDEX idx_approvals_binding ON approvals(workspace_id, session_id, run_id, tool_call_id, tool_name, input_hash);
 
 -- Checkpoints table
 CREATE TABLE checkpoints (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   version INTEGER NOT NULL,
+  schema_version INTEGER NOT NULL,
+  integrity_digest TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   state TEXT NOT NULL,  -- JSON
   CONSTRAINT unique_run_version UNIQUE(run_id, version)
@@ -259,14 +260,13 @@ CREATE INDEX idx_checkpoints_created ON checkpoints(created_at);
 
 -- Events table
 CREATE TABLE events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id TEXT NOT NULL UNIQUE,
-  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL REFERENCES sessions(id),
+  run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   type TEXT NOT NULL,
   timestamp INTEGER NOT NULL,
-  payload TEXT NOT NULL,  -- JSON
-  position INTEGER NOT NULL  -- order within run
+  payload TEXT NOT NULL
 );
 
 CREATE INDEX idx_events_run_position ON events(run_id, position);
@@ -279,81 +279,7 @@ CREATE INDEX idx_events_timestamp ON events(timestamp);
 
 ## 3. State Diagrams
 
-### 3.1 Session State Machine
-
-```
-starting ──┐
-           │ runStarted
-           ▼
-        active ──────────────┐
-       │   │                 │
-       │   │ userAction        │ sidecarInterrupted
-       │   ▼                   │
-       │ paused ◄──────────────┘
-       │   │
-       │   │ resume, error, timeout
-       │   ▼
-       │ interrupted
-       │   │
-       │   │ recoveryAttempt, forceRecovery
-       │   ▼
-       │  active ────► (continues)
-       │
-       │ userEnd, maxTurns
-       ▼
-   completed ◄── error, cancelled
-   
-(terminal states: completed, cancelled, error)
-```
-
-### 3.2 Run State Machine
-
-```
-starting
-   │
-   │ runInitiated
-   ▼
- queued ───────────► running_model ───► running_tools ───┐
-                                                       │
-                                                       │ toolCompleted
-                                                       │
-                                                       ▼
-                                                   queued
-                                                   
-   │ userCancel
-   ▼
-cancelling ───► cancelled (terminal)
-
-running_model
-   │ modelFinished
-   ▼
-completed (terminal)
-
-running_model
-   │ maxTurnsReached
-   ▼
-max_turns (terminal)
-
-running_model
-   │ timeout
-   ▼
-timeout (terminal)
-
-running_model / running_tools
-   │ sidecarRestart, crash
-   ▼
-interrupted
-
-interrupted
-   │ recoveryAttempt
-   ▼
-running_model (continues from checkpoint)
-
-running_model / running_tools
-   │ error
-   ▼
-error (terminal)
-```
+Session and run transitions are defined in the [session store](contracts/session-store-api.md) and [run store](contracts/run-store-api.md) contracts. Startup reconciles unfinished runs to interrupted. Returning checkpoint context leaves session and run state unchanged.
 
 ---
 
@@ -366,18 +292,17 @@ error (terminal)
 | `session-start` | Client creates session | `{sessionId, metadata}` |
 | `session-state-change` | State transitions | `{sessionId, from, to, reason}` |
 | `session-update` | Metadata modified | `{sessionId, changes}` |
-| `session-delete` | Session deleted | `{sessionId}` |
 
 ### 4.2 Run Events
 
 | Event | Trigger | Payload |
 |-------|---------|---------|
-| `run-started` | Run begins execution | `{runId, sessionId, parameters}` |
+| `run-record-created` | Run record created | `{runId, sessionId, parameters}` |
 | `run-interrupted` | Unexpected termination | `{runId, reason, timestamp}` |
-| `run-recovery-attempt` | Recovery started | `{runId, fromCheckpointId}` |
-| `run-recovered` | Recovery succeeded | `{runId, fromCheckpointId}` |
-| `run-failed-recovery` | Recovery failed | `{runId, reason}` |
-| `run-completed` | Run finished normally | `{runId, result}` |
+| `run-recovery-attempt` | Explicit checkpoint context request | `{runId, attemptId, checkpointId?}` |
+| `run-recovered` | Validated checkpoint context is available | `{runId, attemptId, checkpointId}` |
+| `run-recovery-failed` | Checkpoint context validation failed | `{runId, attemptId, reason}` |
+| `run-record-updated` | Run transition committed | `{runId, result}` |
 
 ### 4.3 Approval Events
 
@@ -400,23 +325,9 @@ error (terminal)
 
 ## 5. Hash Functions
 
-### 5.1 Input Hashing (SHA-256)
+### 5.1 Approval Fingerprint
 
-Used to verify approval decisions against tool inputs:
-
-```typescript
-async function hashInput(input: unknown): Promise<string> {
-  const normalized = JSON.stringify(input, Object.keys(input).sort())
-  const encoder = new TextEncoder()
-  const data = encoder.encode(normalized)
-  const hash = await crypto.subtle.digest('SHA-256', data)
-  return Array.from(new Uint8Array(hash))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')
-}
-```
-
-**Security Note**: Hashing is NOT encryption. The hash only verifies the input matches what was approved. The original input is NOT recoverable from the hash.
+Use the [approval fingerprint contract](contracts/approval-store-api.md#fingerprint-and-sanitization). A fingerprint can reveal guesses about low-entropy values, so restrict access to it with the rest of the lifecycle data.
 
 ---
 
@@ -424,39 +335,7 @@ async function hashInput(input: unknown): Promise<string> {
 
 ### 6.1 Before Persistence
 
-All data must be sanitized before storage:
-
-| Field | Sanitization |
-|-------|--------------|
-| `apiKey`, `secret`, `token` | NEVER stored |
-| `password` | NEVER stored |
-| OAuth access/refresh tokens | NEVER stored |
-| `input` (tool input) | Sanitized via redaction config |
-| `content` (messages) | Stored as-is (user content) |
-
-### 6.2 Redaction Configuration
-
-Tool input sanitization is defined by tool type:
-
-```typescript
-interface RedactionRule {
-  readonly field: string    // path to field
-  readonly type: "redact" | "hash" | "remove"
-  readonly replacement?: string
-}
-
-const DEFAULT_REDACTION_RULES: Record<string, RedactionRule[]> = {
-  "file-read": [{ field: "path", type: "hash" }],  // only store hash for approval check
-  "file-write": [
-    { field: "path", type: "hash" },
-    { field: "content", type: "remove" }  // never store file contents
-  ],
-  "shell-exec": [
-    { field: "command", type: "hash" },
-    { field: "args", type: "hash" }
-  ]
-}
-```
+The sidecar saves conversation text and drafts after recognized credential pattern redaction. Tool execution records include identifiers, status, timestamps and empty sanitized input and output projections. Approval arguments are validated and fingerprinted before applying the empty projection. Provider credentials remain in the vault. The SQLite database, WAL, and SHM inherit the protected lifecycle directory's filesystem policy.
 
 ---
 

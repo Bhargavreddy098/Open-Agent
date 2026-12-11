@@ -47,13 +47,13 @@ Implement durable, versioned checkpoint storage with save, load, list, validatio
 | FR-003.C | Checkpoint validation works | fixture test | |
 | FR-003.D | Checkpoint deletion works | fixture test | |
 | FR-003.E | Runs marked interrupted on crash | recovery test | |
-| FR-003.F | No automatic tool replay | integration test | |
+| FR-003.F | Validated context leaves run interrupted and starts no execution | integration test | |
 
 ---
 
 ## FR-004: Approval Infrastructure
 
-Implement durable approval request and decision contracts with unique approval IDs, session IDs, run IDs, tool call IDs, workspace IDs, sanitized tool inputs, input hashes, risk classifications, reasons, timestamps, expiration, and resolution metadata. Support pending, approved, denied, expired, and cancelled statuses. Approval decisions must be single-use for the intended operation.
+Implement durable approval request and decision contracts with unique approval IDs, session IDs, run IDs, tool call IDs, workspace IDs, sanitized tool inputs, input hashes, risk classifications, reasons, timestamps, expiration, and resolution metadata. Support pending, approved, denied, expired, and cancelled statuses. Match the full approval binding and defer atomic consumption to future dispatch.
 
 | Criterion | Test | Status | Evidence |
 |-----------|------|--------|----------|
@@ -61,7 +61,7 @@ Implement durable approval request and decision contracts with unique approval I
 | FR-004.B | Grant decision recorded | fixture test | |
 | FR-004.C | Deny decision recorded | fixture test | |
 | FR-004.D | Expiration handled | fixture test | |
-| FR-004.E | Single-use guarantee | fixture test | |
+| FR-004.E | Full binding, idempotent retry and competing decisions | fixture test | |
 | FR-004.F | Input hash verification | fixture test | |
 
 ---

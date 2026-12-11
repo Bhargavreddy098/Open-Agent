@@ -14,7 +14,7 @@ Extends existing HTTP/SSE protocols with session, run, approval, and checkpoint 
 
 ## Event Schema Definition
 
-All events extend the base `AgentAugmentedModelEvent`:
+Durable lifecycle events use the envelopes below. The existing live agent stream keeps its current event shapes.
 
 ```typescript
 interface BaseEvent {
@@ -66,8 +66,8 @@ Emitted when a new session is created.
   timestamp: number,
   eventId: string,
   metadata: {
-    providerId: string,
-    modelId: string,
+    providerId?: string,
+    modelId?: string,
     workspaceId?: string
   }
 }
@@ -84,6 +84,7 @@ Emitted when session metadata or selection changes.
   timestamp: number,
   eventId: string,
   changes: {
+    draftUpdated?: boolean,
     title?: string,
     workspaceId?: string,
     selectedModel?: string
@@ -107,18 +108,7 @@ Emitted when session state transitions.
 }
 ```
 
-### SESSION-DELETE
-
-Emitted when session is deleted.
-
-```typescript
-{
-  type: "session-delete",
-  sessionId: string,
-  timestamp: number,
-  eventId: string
-}
-```
+Hard deletion removes the session stream and its events. Active subscribers close and later requests receive 404.
 
 ---
 
@@ -145,6 +135,10 @@ Emitted when run record is created in persistent store.
 }
 ```
 
+### RUN-RECORD-UPDATED
+
+Emitted for each committed run transition other than creation and interruption. Includes `runId`, `sessionId`, `eventId`, `timestamp`, and the changed status or result summary.
+
 ### RUN-INTERRUPTED
 
 Emitted when run is interrupted (sidecar restart, crash).
@@ -156,13 +150,13 @@ Emitted when run is interrupted (sidecar restart, crash).
   sessionId: string,
   timestamp: number,
   eventId: string,
-  reason: "sidecar_restart" | "crash" | "deployment_update"
+  reason: "sidecar_restart" | "requested"
 }
 ```
 
 ### RUN-RECOVERY-ATTEMPT
 
-Emitted when recovery is attempted.
+Records an explicit request for checkpoint context for an interrupted run.
 
 ```typescript
 {
@@ -171,13 +165,14 @@ Emitted when recovery is attempted.
   sessionId: string,
   timestamp: number,
   eventId: string,
-  fromCheckpointId: string
+  attemptId: string,
+  checkpointId?: string
 }
 ```
 
 ### RUN-RECOVERED
 
-Emitted when recovery succeeds.
+Records successful validation and availability of checkpoint context. Execution remains interrupted.
 
 ```typescript
 {
@@ -186,13 +181,14 @@ Emitted when recovery succeeds.
   sessionId: string,
   timestamp: number,
   eventId: string,
-  fromCheckpointId: string
+  attemptId: string,
+  checkpointId: string
 }
 ```
 
 ### RUN-RECOVERY-FAILED
 
-Emitted when recovery fails.
+Records the typed checkpoint validation failure. Execution remains interrupted.
 
 ```typescript
 {
@@ -201,7 +197,8 @@ Emitted when recovery fails.
   sessionId: string,
   timestamp: number,
   eventId: string,
-  reason: string
+  attemptId: string,
+  reason: RecoveryFailureCode
 }
 ```
 
@@ -211,7 +208,7 @@ Emitted when recovery fails.
 
 ### APPROVAL-REQUESTED
 
-Emitted when tool execution requires human approval.
+Emitted when an approval request is committed.
 
 ```typescript
 {
@@ -221,10 +218,11 @@ Emitted when tool execution requires human approval.
   sessionId: string,
   timestamp: number,
   eventId: string,
+  workspaceId: string,
+  toolCallId: string,
   toolName: string,
   riskLevel: "low" | "medium" | "high",
   sanitizedInput: unknown,
-  inputHash: string,
   expiresAt?: number
 }
 ```
@@ -314,6 +312,10 @@ Emitted when checkpoint is persisted.
 }
 ```
 
+### CHECKPOINT-DELETED
+
+Records explicit deletion and includes checkpoint, run, session and event IDs and a timestamp.
+
 ### CHECKPOINT-ERROR
 
 Emitted when checkpoint creation fails.
@@ -340,7 +342,7 @@ Emitted when checkpoint creation fails.
 | Scope | Ordering | Notes |
 |-------|----------|-------|
 | Per-run | Total order | `position` field ensures ordering within run |
-| Per-session | Causal order | Event order reflects session's timeline |
+| Per-session | Commit order | Durable position orders events within a session stream |
 | Cross-run | No guarantee | Runs are isolated; no cross-run ordering |
 | Global | No guarantee | Use eventId for dedup |
 
@@ -361,9 +363,11 @@ const eventId = crypto.randomUUID()
 Events are sent as Server-Sent Events:
 
 ```
+id: <event UUID>
 event: session-start
 data: {"type":"session-start","sessionId":"...","timestamp":...,"eventId":"...",...}
 
+id: <event UUID>
 event: approval-requested
 data: {"type":"approval-requested","approvalId":"...","runId":"...","sessionId":"...","toolName":"file-writer",...}
 ```
@@ -372,12 +376,7 @@ data: {"type":"approval-requested","approvalId":"...","runId":"...","sessionId":
 
 ## Reconnection Handling
 
-When SSE client reconnects:
-
-1. Client provides last event ID received
-2. Server can replay events from that point
-3. Events are idempotent (same eventId = same event)
-4. Client deduplicates by eventId
+Open the authenticated `GET /v1/sessions/:sessionId/events` stream. With no cursor, start at the oldest retained event. A reconnect uses `Last-Event-ID` and resumes strictly after that event within the same session. Return 400 for malformed cursors, 409 for unknown or cross-session cursors, and 404 for deleted sessions. Resolve the event UUID to its database position and read committed rows in increasing position for both replay and live delivery, so a concurrent commit cannot fall into a gap. Clients deduplicate by UUID. Recovery attempt and outcome events are committed together, with the attempt first. Session deletion removes its replay history.
 
 ---
 
@@ -387,14 +386,13 @@ Events are stored in `events` table:
 
 ```sql
 CREATE TABLE events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id TEXT NOT NULL UNIQUE,
-  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL REFERENCES sessions(id),
+  run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   type TEXT NOT NULL,
   timestamp INTEGER NOT NULL,
-  payload TEXT NOT NULL,  -- JSON, excluding binary fields
-  position INTEGER NOT NULL  -- order within run
+  payload TEXT NOT NULL  -- safe JSON
 );
 
 CREATE INDEX idx_events_run_position ON events(run_id, position);
@@ -409,7 +407,7 @@ CREATE INDEX idx_events_timestamp ON events(timestamp);
 
 - T-001: Each event type serializes correctly
 - T-002: Event ordering preserved within run
-- T-003: Event IDs are unique and sortable
+- T-003: Event UUIDs are unique and database positions order replay
 - T-004: Reconnection replay works correctly
 - T-005: Duplicate events handled idempotently
 - T-006: Invalid events rejected cleanly

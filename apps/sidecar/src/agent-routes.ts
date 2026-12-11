@@ -79,6 +79,7 @@ export const handleAgentRoutes = async (
       const { runId, stream } = deps.agentRunManager.startRun({
         model,
         messages,
+        ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
         ...(system !== undefined ? { system } : {}),
         ...(payload.maxTurns !== undefined ? { maxTurns: payload.maxTurns } : {}),
         ...(payload.maxDurationMs !== undefined ? { maxDurationMs: payload.maxDurationMs } : {}),

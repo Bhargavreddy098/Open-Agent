@@ -66,7 +66,7 @@ The system MUST persist the following data durably:
 
 1. **Conversation History**: Messages, timestamps, roles, content
 2. **Session Metadata**: Session ID, creation time, last activity, model/provider selections
-3. **Draft State**: Unfinished user drafts
+3. **Draft State**: Unfinished user drafts accessed through the authenticated session API
 4. **Run Records**: Run ID, status, parameters, duration, turns, usage
 5. **Tool Execution Records**: Sanitized tool inputs/outputs, timestamps
 6. **Approval Requests**: Request ID, tool call reference, input hash, risk level
@@ -98,7 +98,7 @@ error → (terminal)
 Run: starting → queued → running_model → running_tools → running_model | ...
 running_model → queued (tool calls)
 cancelled / timeout / max_turns / error → (terminal, but stored)
-interrupted → active | error (on recovery)
+interrupted remains interrupted during checkpoint recovery
 ```
 
 ### 2.3 Checkpoint Infrastructure (FR-003)
@@ -115,7 +115,8 @@ The system MUST provide:
 - Checkpoints are immutable once created
 - Automatic cleanup of older checkpoints when count exceeds threshold
 - NOT automatically replayed (side effects not re-executed)
-- Future harness handles exact resumption
+
+Before serving requests after restart, the sidecar marks unfinished runs interrupted and persists one interruption event per run. An explicit recovery request validates checkpoint ownership, integrity, schema compatibility and revision. Success returns validated checkpoint context for a future caller action. Both outcomes keep the run interrupted. Recovery starts no model execution, tool replay or external side effects.
 
 ### 2.4 Approval Infrastructure (FR-004)
 
@@ -131,7 +132,7 @@ The system MUST provide:
 - `requestedAt`, `expiresAt`: Timestamps
 - `decision`, `decidedBy`, `decidedAt`: Resolution
 
-**Single-Use Guarantee**: Approval decisions apply only to the exact tool call with matching arguments. Modified or unrelated calls require new approval.
+Bind each approval to the workspace, session, run, tool call, tool identity and HMAC-SHA-256 fingerprint of canonical validated arguments before redaction. Persist only the fingerprint and sanitized argument projection. Only pending requests can resolve. Identical decision retries return the stored decision without another event. Conflicting decisions fail. Future dispatch must atomically validate and consume an unexpired approval before execution. Dispatch enforcement, automatic continuation and end-to-end single-use verification are deferred.
 
 ### 2.5 Event Contracts (FR-005)
 
@@ -141,18 +142,22 @@ The system MUST provide:
 // Session lifecycle
 interface SessionStartEvent { type: "session-start", sessionId: string, ... }
 interface SessionUpdateEvent { type: "session-update", sessionId: string, state: SessionState, ... }
-interface SessionEndEvent { type: "session-end", sessionId: string, terminalState: SessionState, ... }
+interface SessionStateChangeEvent { type: "session-state-change", sessionId: string, ... }
 
 // Run persistence events
 interface RunRecordCreatedEvent { type: "run-record-created", runId: string, sessionId: string, ... }
 interface RunRecordUpdatedEvent { type: "run-record-updated", runId: string, partial: Partial<RunRecord>, ... }
 interface RunInterruptedEvent { type: "run-interrupted", runId: string, reason: string, ... }
-interface RunRecoveryEvent { type: "run-recovery", runId: string, recovered: boolean, ... }
+interface RunRecoveryAttemptEvent { type: "run-recovery-attempt", attemptId: string, ... }
+interface RunRecoveredEvent { type: "run-recovered", attemptId: string, ... }
+interface RunRecoveryFailedEvent { type: "run-recovery-failed", attemptId: string, ... }
 
 // Approval events
 interface ApprovalRequestedEvent { type: "approval-requested", approvalId: string, ... }
 interface ApprovalGrantedEvent { type: "approval-granted", approvalId: string, ... }
 interface ApprovalDeniedEvent { type: "approval-denied", approvalId: string, ... }
+interface ApprovalExpiredEvent { type: "approval-expired", approvalId: string, ... }
+interface ApprovalCancelledEvent { type: "approval-cancelled", approvalId: string, ... }
 
 // Checkpoint events
 interface CheckpointCreatedEvent { type: "checkpoint-created", checkpointId: string, runId: string, ... }
@@ -166,8 +171,11 @@ interface CheckpointErrorEvent { type: "checkpoint-error", error: { code: string
 ```
 GET    /v1/sessions                           List sessions
 GET    /v1/sessions/:sessionId                Get session details
+GET    /v1/sessions/:sessionId/events         Stream durable lifecycle events
 POST   /v1/sessions                           Create session
-DELETE /v1/sessions/:sessionId                Delete session (cascade)
+PUT    /v1/sessions/:sessionId/draft          Save draft
+PUT    /v1/sessions/:sessionId/state          Transition session state
+DELETE /v1/sessions/:sessionId                Hard-delete idle session and child records
 
 GET    /v1/runs                               List runs (with pagination)
 GET    /v1/runs/:runId                        Get run details
@@ -212,8 +220,8 @@ POST   /v1/approvals/:approvalId/decisions    Record decision
 ### NFR-004: Retention
 
 - Default: Sessions retained until explicit deletion
-- Optional: Configurable TTL-based cleanup job
-- Cascading delete: Session deletion removes related runs, checkpoints, approvals, events
+- Expiration applies to approvals. Session TTL cleanup is deferred. Checkpoints retain up to 50 revisions per run.
+- Hard deletion removes session-owned records and replay history in one transaction. Sessions with unfinished runs return a conflict. No deletion event survives in the purged stream.
 
 ---
 
@@ -221,7 +229,7 @@ POST   /v1/approvals/:approvalId/decisions    Record decision
 
 ### AD-001: SQLite Backend
 
-**Decision**: Use Bun's native SQLite driver (`bun:sqlite`) for persistence.
+Use one sidecar-owned Bun SQLite database for lifecycle records and events. Apply versioned migrations before serving requests. Enable WAL and foreign keys, and commit state and events atomically. Keep existing provider and plugin JSON persistence.
 
 **Rationale**:
 - No additional dependencies required (Bun built-in)
@@ -276,82 +284,7 @@ POST   /v1/approvals/:approvalId/decisions    Record decision
 
 ## 5. Data Model
 
-### 5.1 Session Record
-
-```sql
-CREATE TABLE sessions (
-  id TEXT PRIMARY KEY,           -- uuid
-  created_at INTEGER NOT NULL,   -- epoch ms
-  updated_at INTEGER NOT NULL,   -- epoch ms
-  state TEXT NOT NULL,           -- starting|active|paused|interrupted|completed|cancelled|error
-  metadata TEXT,                 -- JSON with provider/model/selections
-  retention_expires_at INTEGER,  -- optional TTL
-  deleted_at INTEGER             -- soft delete marker
-);
-```
-
-### 5.2 Run Record
-
-```sql
-CREATE TABLE runs (
-  id TEXT PRIMARY KEY,           -- uuid
-  session_id TEXT NOT NULL REFERENCES sessions(id),
-  started_at INTEGER,            -- null until run-start
-  finished_at INTEGER,           -- null until terminal
-  status TEXT NOT NULL,          -- running_model|running_tools|completed|...|interrupted
-  parameters TEXT,               -- JSON with model, messages, tools, limits
-  result TEXT,                   -- JSON with final message, usage, finish reason
-  FOREIGN KEY(session_id) REFERENCES sessions(id)
-);
-```
-
-### 5.3 Approval Record
-
-```sql
-CREATE TABLE approvals (
-  id TEXT PRIMARY KEY,           -- uuid
-  run_id TEXT NOT NULL REFERENCES runs(id),
-  tool_call_id TEXT NOT NULL,
-  session_id TEXT NOT NULL REFERENCES sessions(id),
-  tool_name TEXT NOT NULL,
-  sanitized_input TEXT NOT NULL,
-  input_hash TEXT NOT NULL,      -- SHA-256 for verification
-  risk_level TEXT NOT NULL,      -- low|medium|high
-  status TEXT NOT NULL,          -- pending|approved|denied|expired|cancelled
-  requested_at INTEGER NOT NULL,
-  expires_at INTEGER,
-  decided_at INTEGER,            -- null if pending/cancelled/expired
-  decided_by TEXT,               -- user ID
-  decision TEXT,                 -- approved|denied
-  reason TEXT                    -- optional justification
-);
-```
-
-### 5.4 Checkpoint Record
-
-```sql
-CREATE TABLE checkpoints (
-  id TEXT PRIMARY KEY,           -- uuid
-  run_id TEXT NOT NULL REFERENCES runs(id),
-  version INTEGER NOT NULL,      -- monotonic per run
-  created_at INTEGER NOT NULL,
-  state TEXT NOT NULL,           -- JSON snapshot
-  UNIQUE(run_id, version)
-);
-```
-
-### 5.5 Event Log
-
-```sql
-CREATE TABLE events (
-  id TEXT PRIMARY KEY,           -- uuid or run-specific sequence
-  run_id TEXT NOT NULL REFERENCES runs(id),
-  session_id TEXT NOT NULL REFERENCES sessions(id),
-  type TEXT NOT NULL,
-  timestamp INTEGER NOT NULL,
-  payload TEXT NOT NULL          -- JSON
-);
-```
+See the [lifecycle data model](data-model.md) for the shared database schema.
 
 ---
 

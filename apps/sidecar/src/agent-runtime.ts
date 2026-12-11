@@ -27,6 +27,7 @@ import {
   type AgentTurnFinishEvent,
   type AgentTurnStartEvent,
 } from "./agent-types.ts"
+import type { LifecycleStore } from "./lifecycle-store.ts"
 import { SidecarRequestError } from "./model-resolver.ts"
 import { formatSseFrame, normalizeSseError, type SidecarSseError } from "./sse.ts"
 
@@ -44,9 +45,11 @@ export interface AgentRunManagerOptions {
   readonly client: AIClient
   readonly toolRegistry: AgentToolRegistry
   readonly limits?: Partial<AgentRuntimeLimits>
+  readonly lifecycle?: LifecycleStore
 }
 
 export interface StartAgentRunOptions {
+  readonly sessionId?: string
   readonly model: ModelRecord<"language", Record<string, unknown>>
   readonly messages: ReadonlyArray<Message>
   readonly system?: string
@@ -140,7 +143,10 @@ export class AgentRunManager {
   private readonly activeRuns = new Map<string, ActiveAgentRun>()
   private readonly terminalStatuses = new Map<string, AgentRunTerminalStatus>()
 
+  private readonly lifecycle: LifecycleStore | undefined
+
   constructor(options: AgentRunManagerOptions) {
+    this.lifecycle = options.lifecycle
     this.client = options.client
     this.toolRegistry = options.toolRegistry
     this.limits = resolveAgentRuntimeLimits(options.limits)
@@ -180,11 +186,16 @@ export class AgentRunManager {
     if (activeRun.abortCause === undefined) {
       activeRun.abortCause = cause
     }
-    if (cause === "cancelled" && !isAgentRunTerminalStatus(activeRun.status)) {
-      activeRun.status = "cancelling"
-    }
-    if (!activeRun.abortController.signal.aborted) {
-      activeRun.abortController.abort(createAbortError(`Agent run ${cause}`))
+    try {
+      if (activeRun.abortCause === "cancelled" && activeRun.status !== "cancelling" &&
+        !isAgentRunTerminalStatus(activeRun.status)) {
+        this.lifecycle?.transition(activeRun.runId, "cancelling")
+        activeRun.status = "cancelling"
+      }
+    } finally {
+      if (!activeRun.abortController.signal.aborted) {
+        activeRun.abortController.abort(createAbortError(`Agent run ${cause}`))
+      }
     }
   }
 
@@ -217,6 +228,25 @@ export class AgentRunManager {
       completionPromise,
     }
 
+    const lifecycle = this.lifecycle
+    if (lifecycle) {
+      const sessionId = options.sessionId ?? lifecycle.createSession("local").id
+      const session = lifecycle.session(sessionId)
+      if (!session) throw new SidecarRequestError(404, "SESSION_NOT_FOUND", "Session not found")
+      if (session.state !== "active" && session.state !== "starting") {
+        throw new SidecarRequestError(409, "SESSION_INACTIVE", "Session is not active")
+      }
+      if (session.state === "starting") lifecycle.transitionSession(sessionId, "active")
+      const parameters = {
+        model: options.model.id, provider: options.model.provider,
+        maxTurns: effectiveMaxTurns, maxDurationMs: effectiveMaxDurationMs,
+        tools: [...allowedToolNames],
+      }
+      lifecycle.createRun(sessionId, runId, parameters, options.messages
+        .filter(message => message.role === "user" || message.role === "assistant")
+        .map(message => ({ role: message.role, content: Message.text(message) })))
+      lifecycle.transition(runId, "queued")
+    }
     this.activeRuns.set(runId, activeRun)
 
     let streamClosed = false
@@ -288,6 +318,7 @@ export class AgentRunManager {
             }
 
             currentTurn += 1
+            lifecycle?.transition(runId, "running_model")
             activeRun.status = "running_model"
             const turnStartEvent: AgentTurnStartEvent = {
               type: "turn-start",
@@ -404,6 +435,16 @@ export class AgentRunManager {
               finish: resolvedFinish,
               ...(turnUsage !== undefined ? { usage: turnUsage } : {}),
             }
+            lifecycle?.recordMessage(runId, { role: "assistant", content: Message.text(assistantMsg) })
+            if (!abortController.signal.aborted && lifecycle) {
+              lifecycle.saveCheckpoint(runId, {
+                turn: currentTurn,
+                conversation: [...conversationMessages, assistantMsg]
+                  .filter(message => message.role === "user" || message.role === "assistant")
+                  .map(message => ({ role: message.role, content: Message.text(message) })),
+                toolResults: lifecycle.toolResults(runId),
+              })
+            }
             safeEnqueue("turn-finish", turnFinishEvent)
 
             if (calls.length === 0 || resolvedFinish.reason === "length") {
@@ -416,6 +457,7 @@ export class AgentRunManager {
               break
             }
 
+            lifecycle?.transition(runId, "running_tools")
             activeRun.status = "running_tools"
             conversationMessages.push(assistantMsg)
 
@@ -430,6 +472,7 @@ export class AgentRunManager {
                 allowedToolNames,
                 abortController.signal,
               )
+              lifecycle?.recordTool(runId, result.id, result.name, result.isError ?? false)
               if (abortController.signal.aborted) {
                 break
               }
@@ -474,6 +517,16 @@ export class AgentRunManager {
             }
           }
 
+          try {
+            lifecycle?.transition(runId, terminalStatus, undefined, {
+              turns: currentTurn,
+              durationMs: Math.max(0, Date.now() - startedAt),
+              ...(totalUsage === undefined ? {} : { usage: totalUsage }),
+            })
+          } catch {
+            terminalStatus = "error"
+            terminalError = { kind: "persistence-error", message: "Unable to record run status", isRetryable: false }
+          }
           this.finalizeRun(runId, terminalStatus)
 
           const runFinishEvent: AgentRunFinishEvent = {
@@ -507,6 +560,13 @@ export class AgentRunManager {
     })
 
     return { runId, stream }
+  }
+
+  interruptRun(runId: string): boolean {
+    const run = this.activeRuns.get(runId)
+    if (!run || run.abortCause || !this.lifecycle?.transition(runId, "interrupted", "requested")) return false
+    this.triggerAbort(run, "disconnect")
+    return true
   }
 
   cancelRun(runId: string): AgentRunCancelResponse {

@@ -18,10 +18,13 @@
       "ownerModule": "apps/sidecar/src/agent-runtime.ts",
       "ownerSymbol": "AgentRunManager",
       "ownerLayer": "sidecar",
-      "persistence": "memory",
-      "consumerContract": "SSE run-start / turn-start / tool-result / turn-finish / run-finish; POST /v1/agent/runs/:runId/cancel",
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Existing agent live SSE and authenticated durable runs",
       "status": "implemented",
-      "evidence": ["apps/sidecar/src/agent-runtime.ts", "apps/sidecar/test/agent.test.ts"]
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
     },
     {
       "id": "harness-orchestration",
@@ -109,31 +112,42 @@
     },
     {
       "id": "session-lifecycle",
-      "displayName": "Session lifecycle (per-run today)",
-      "ownerModule": "apps/sidecar/src/agent-runtime.ts",
-      "ownerSymbol": "StartAgentRunOptions",
+      "displayName": "Session records, conversation and drafts",
+      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
-      "persistence": "memory",
-      "consumerContract": "POST /v1/agent/run request lifecycle; cancel route; run-finish terminal status",
-      "status": "partial",
-      "evidence": ["apps/sidecar/src/agent-runtime.ts", "apps/sidecar/test/agent.test.ts"]
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Authenticated sessions, state, draft and replay routes",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
     },
     {
       "id": "checkpoint-coordination",
-      "displayName": "Checkpoints and resume coordination",
-      "ownerModule": "declared:apps/sidecar/src/checkpoint-coordinator.ts",
-      "ownerSymbol": "CheckpointCoordinator",
+      "displayName": "Versioned checkpoint storage and context recovery",
+      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
-      "persistence": "future:checkpoint",
-      "consumerContract": "Future checkpoint/resume route and events",
-      "status": "deferred",
-      "evidence": [],
-      "deferred": {
-        "reason": "No checkpoint or resume capability.",
-        "accountableOwner": "Sidecar maintainers",
-        "reviewTrigger": "First long-running task requirement",
-        "targetFoundation": "Checkpoint foundation"
-      }
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Authenticated checkpoint and run recovery routes",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
+    },
+    {
+      "id": "approval-lifecycle",
+      "displayName": "Durable approval requests and decisions",
+      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerSymbol": "LifecycleStore",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Authenticated approval routes and session lifecycle events",
+      "status": "implemented",
+      "evidence": ["apps/sidecar/src/lifecycle-store.ts", "apps/sidecar/test/lifecycle-runtime.test.ts"]
     },
     {
       "id": "provider-records",

@@ -1,3 +1,9 @@
+import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
+import { join } from "node:path"
+import { LifecycleStore } from "./lifecycle-store.ts"
+import { handleLifecycleRoutes } from "./lifecycle-routes.ts"
 import { handleAgentRoutes } from "./agent-routes.ts"
 import { AgentRunManager } from "./agent-runtime.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent-tools.ts"
@@ -34,6 +40,8 @@ export interface HealthResponse {
 }
 
 export interface SidecarAppOptions {
+  readonly lifecycle?: LifecycleStore
+  readonly approvalFingerprintKey?: Uint8Array
   readonly token: string
   readonly client?: AIClient
   readonly defaultModel?: ModelRecord<"language", Record<string, unknown>>
@@ -114,8 +122,8 @@ const buildCorsHeaders = (origin: string | null): Record<string, string> =>
   origin !== null
     ? {
         "Access-Control-Allow-Origin": origin,
-        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
         Vary: "Origin",
       }
     : {}
@@ -306,6 +314,17 @@ export const createSidecarApp = (
       }
     }
 
+    if (options.lifecycle && options.approvalFingerprintKey) {
+      try {
+        const lifecycleResponse = await handleLifecycleRoutes(
+          request, url, corsHeaders, options.lifecycle, agentRunManager, options.approvalFingerprintKey,
+        )
+        if (lifecycleResponse) return lifecycleResponse
+      } catch {
+        return jsonErrorResponse(500, "LIFECYCLE_ERROR", "Lifecycle operation failed", corsHeaders)
+      }
+    }
+
     const agentResponse = await handleAgentRoutes(request, url, corsHeaders, {
       agentRunManager,
       resolverOptions,
@@ -325,6 +344,25 @@ export const createSidecarApp = (
 
     return jsonErrorResponse(404, "NOT_FOUND", `Route ${request.method} ${url.pathname} not found`, corsHeaders)
   }
+}
+
+const windowsSystemDirectory = (): string => join(process.env.SystemRoot ?? "C:\\Windows", "System32")
+
+function protectLifecycleDirectory(directory: string): void {
+  if (!lstatSync(directory).isDirectory()) throw new Error("Invalid lifecycle directory")
+  if (process.platform !== "win32") {
+    chmodSync(directory, 0o700)
+    return
+  }
+  const systemDirectory = windowsSystemDirectory()
+  const identity = execFileSync(join(systemDirectory, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8", windowsHide: true,
+  })
+  const sid = /,"(S-1-(?:\d+-)*\d+)"/.exec(identity)?.[1]
+  if (!sid) throw new Error("Unable to identify the lifecycle storage owner")
+  execFileSync(join(systemDirectory, "icacls.exe"), [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`], {
+    windowsHide: true, stdio: "pipe",
+  })
 }
 
 /**
@@ -371,13 +409,46 @@ export const startSidecarServer = async (
       ? { enableFixtureTools: options.enableFixtureTools }
       : {}),
   })
+  const directory = join(dataStore.dataDir, "lifecycle")
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  protectLifecycleDirectory(directory)
+  const keyPath = join(directory, "approval-key")
+  try {
+    writeFileSync(keyPath, randomBytes(32), { flag: "wx", mode: 0o600 })
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error
+  }
+  const databasePath = join(directory, "lifecycle.sqlite")
+  for (const path of [keyPath, databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
+    const stats = lstatSync(path, { throwIfNoEntry: false })
+    if (!stats) continue
+    if (!stats.isFile() || stats.nlink !== 1) throw new Error("Invalid lifecycle database file")
+    if (process.platform === "win32") {
+      execFileSync(join(windowsSystemDirectory(), "icacls.exe"), [path, "/reset"], { windowsHide: true, stdio: "pipe" })
+    } else {
+      chmodSync(path, 0o600)
+    }
+  }
+  const approvalFingerprintKey = readFileSync(keyPath)
+  if (approvalFingerprintKey.length !== 32) throw new Error("Invalid approval key")
+  try {
+    writeFileSync(databasePath, "", { flag: "wx", mode: 0o600 })
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error
+  }
+  const lifecycle = new LifecycleStore(databasePath)
+  lifecycle.reconcile()
+  lifecycle.expireApprovals()
   const agentRunManager = new AgentRunManager({
+    lifecycle,
     client,
     toolRegistry: agentToolRegistry,
     ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
   })
 
   const handler = createSidecarApp({
+    lifecycle,
+    approvalFingerprintKey,
     token: options.token,
     client,
     pluginRegistry,
@@ -394,21 +465,35 @@ export const startSidecarServer = async (
   const server = Bun.serve({
     hostname: options.host ?? "127.0.0.1",
     port: options.port ?? 0,
-    fetch: handler,
+    fetch(request, nativeServer) {
+      if (request.method === "GET" && /^\/v1\/sessions\/[^/]+\/events$/.test(new URL(request.url).pathname)) {
+        nativeServer.timeout(request, 0)
+      }
+      return handler(request)
+    },
   })
 
+  const expirationTimer = setInterval(() => {
+    try {
+      lifecycle.expireApprovals()
+    } catch {
+      console.error("Lifecycle approval expiration sweep failed")
+    }
+  }, 1_000)
   boundPort = server.port ?? 0
 
   return {
     host: "127.0.0.1",
     port: boundPort,
     close: async (): Promise<void> => {
+      clearInterval(expirationTimer)
       authWorkflows.disposeAll()
       try {
         await agentRunManager.disposeAll()
       } finally {
         try {
           await server.stop(true)
+          lifecycle.close()
         } finally {
           try {
             await pluginRegistry.disposeAll()

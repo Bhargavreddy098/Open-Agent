@@ -67,10 +67,10 @@ export interface SessionStore {
   ): Promise<SessionRecord>
 
   /**
-   * Marks session for deletion (soft delete).
+   * Marks session for deletion (hard delete).
    * @param id Session identifier
    */
-  delete(id: string): Promise<boolean>
+  delete(sessionId: string): Promise<boolean>
 
   /**
    * Lists sessions with optional filtering.
@@ -123,7 +123,7 @@ export interface SessionListFilter {
 
 | From | To | Allowed |
 |------|-----|---------|
-| starting | active | ✓ (run started) |
+| starting | active | First run or explicit activation |
 | active | paused | ✓ (user pause) |
 | active | interrupted | ✓ (sidecar crash) |
 | active | completed | ✓ (session ended) |
@@ -131,8 +131,8 @@ export interface SessionListFilter {
 | active | cancelled | ✓ (user cancel) |
 | paused | active | ✓ (resume) |
 | paused | interrupted | ✓ (sidecar crash) |
-| interrupted | active | ✓ (recovery) |
-| interrupted | error | ✓ (recovery fail) |
+| interrupted | active | Explicit session activation |
+| interrupted | error | Explicit lifecycle error |
 
 **Forbidden transitions**:
 - `completed` → any (terminal)
@@ -154,7 +154,7 @@ export interface SessionListFilter {
 ## Persistence Rules
 
 1. `updatedAt` updated on every mutation
-2. `deletedAt` set on soft delete; `get()` returns undefined for deleted sessions
+2. `deletedAt` set on hard delete; `get()` returns undefined for deleted sessions
 3. `retentionExpiresAt` used for automatic cleanup job
 4. No raw credentials stored
 
@@ -164,6 +164,6 @@ export interface SessionListFilter {
 
 - T-001: Valid state transitions accept
 - T-002: Invalid state transitions reject
-- T-003: Soft delete prevents read, allows count
+- T-003: hard delete prevents read, allows count
 - T-004: Metadata partial updates work
 - T-005: List filter combinations work correctly

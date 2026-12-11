@@ -931,15 +931,15 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       { preconnect: (): void => {} },
     )
 
+    let server: SidecarServerHandle | undefined
     try {
-      const server = await startSidecarServer({
+      server = await startSidecarServer({
         token: TEST_TOKEN,
         dataDir,
         vault,
         client: AI.make({ fetch: mockFetch }),
         enableFixtureTools: true,
       })
-      handles.push(server)
       const baseUrl = `http://127.0.0.1:${server.port}`
 
       const connectRes = await fetch(`${baseUrl}/v1/providers/openai-compatible/connect`, {
@@ -1028,6 +1028,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
 
       expect(outboundCalls).toBe(0)
     } finally {
+      await server?.close()
       rmSync(dataDir, { recursive: true, force: true })
     }
   })

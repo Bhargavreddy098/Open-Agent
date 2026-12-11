@@ -26,11 +26,11 @@ export interface ApprovalStore {
 
   /**
    * Records an approval decision.
-   * Must be idempotent - duplicate decisions ignored.
+   * Identical retries return the stored decision.
    */
   decide(
     decision: ApprovalDecision,
-  ): Promise<void>
+  ): Promise<ApprovalRecord>
 
   /**
    * Retrieves approval by ID.
@@ -48,13 +48,9 @@ export interface ApprovalStore {
   cancel(approvalId: string): Promise<void>
 
   /**
-   * Checks if an approval is valid for a tool call.
-   * Verifies both existence and input hash match.
+   * Checks exact binding and expiration without consuming an approval.
    */
-  validate(
-    toolCallId: string,
-    inputHash: string,
-  ): Promise<boolean>
+  validate(approvalId: string, binding: ApprovalBinding): Promise<boolean>
 
   /**
    * Reconciles pending approvals after interruption.
@@ -68,13 +64,17 @@ export interface ApprovalStore {
 // Types
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled"
 
-export interface ApprovalRequest {
+export interface ApprovalBinding {
+  readonly workspaceId: string
   readonly runId: string
   readonly sessionId: string
   readonly toolCallId: string
   readonly toolName: string
-  readonly sanitizedInput: unknown
   readonly inputHash: string
+}
+
+export interface ApprovalRequest extends ApprovalBinding {
+  readonly sanitizedInput: unknown
   readonly riskLevel: "low" | "medium" | "high"
   readonly requestedAt: number
   readonly expiresAt?: number
@@ -88,14 +88,9 @@ export interface ApprovalDecision {
   readonly reason?: string
 }
 
-export interface ApprovalRecord {
+export interface ApprovalRecord extends ApprovalBinding {
   readonly id: string
-  readonly runId: string
-  readonly sessionId: string
-  readonly toolCallId: string
-  readonly toolName: string
   readonly sanitizedInput: unknown
-  readonly inputHash: string
   readonly riskLevel: "low" | "medium" | "high"
   readonly status: ApprovalStatus
   readonly requestedAt: number
@@ -119,102 +114,23 @@ export interface ApprovalReconciliation {
 
 ## Approval Lifecycle
 
-```
-                    ┌─────────────┐
-                    │  pending    │◄─────┐
-                    └─────┬───────┘      │
-                          │ approved     │
-                          ▼              │
-                    ┌─────────────┐      │
-                    │  approved   │      │
-                    └─────────────┘      │
-                          │              │
-                          │ tool executed│
-                          ▼              │
-                    ┌─────────────┐      │
-                    │   used      │──────┘
-                    └─────────────┘      
-                          ▲             
-                          │ denied       
-                    ┌─────┴───────┐     
-                    │  denied     │     
-                    └─────────────┘     
-                          ▲             
-                          │ timeout      
-                    ┌─────┴───────┐     
-                    │  expired    │     
-                    └─────────────┘     
-                          ▲             
-                          │ cancel       
-                    ┌─────┴───────┐     
-                    │ cancelled   │     
-                    └─────────────┘     
-```
+Pending requests can become approved, denied, expired or cancelled. Use sidecar time and trusted caller identity. If a pending request is due at decision time, commit expiration and its event, then reject the decision. Approved records are eligible only before the expiry deadline.
 
----
+## Exact Binding and Future Dispatch
 
-## Single-Use Guarantee
+Bind each approval to the workspace, session, run, tool call, tool identity and HMAC-SHA-256 fingerprint of canonical validated arguments before redaction. Persist only the fingerprint and sanitized argument projection. Only pending requests can resolve. Identical decision retries return the stored decision without another event. Conflicting decisions fail. Future dispatch must atomically validate and consume an unexpired approval before execution. Dispatch enforcement, automatic continuation and end-to-end single-use verification are deferred.
 
-An approval decision applies ONLY when:
+## Fingerprint and Sanitization
 
-1. `approvalId` matches exactly
-2. `toolCallId` matches exactly  
-3. `inputHash` matches exactly (SHA-256)
-
-**Test Case**: If tool call is modified (even by one character), `inputHash` changes → approval no longer valid → new approval required.
-
----
-
-## Integration with Tool Dispatch
-
-Tool dispatch checks approval before execution:
+The sidecar validates arguments against the tool schema and derives the fingerprint itself. Canonical JSON sorts object keys recursively, preserves array order and JSON types, and rejects non-JSON values.
 
 ```typescript
-// In tool-dispatch.ts
-const approval = await approvalStore.get(toolCall.approvalId)
-if (approval?.status === "approved" && approval.inputHash === inputHash) {
-  // execute tool
-} else {
-  // deny with "approval required" error
-}
+const canonical = canonicalizeValidatedJson([workspaceId, sessionId, runId, toolCallId, toolName, validatedArgs])
+const inputHash = createHmac("sha256", installationKey).update(canonical).digest("hex")
+const sanitizedInput = projectAllowedFields(validatedArgs)
 ```
 
----
-
-## Security Rules
-
-1. **Never store raw inputs**: Only `sanitizedInput` and `inputHash`
-2. **Only hashed verification**: `validate()` uses hash comparison, never returns input
-3. **Sanitization before request**: Input must be sanitized/redacted before `request()`
-4. **Decision immutability**: Once decided, approval record is append-only (no edits)
-
----
-
-## Input Sanitization
-
-Before calling `approvalStore.request()`:
-
-```typescript
-function sanitizeToolInput(
-  toolName: string,
-  input: unknown,
-): { sanitized: unknown; hash: string } {
-  // Apply redaction rules
-  const sanitized = applyRedactionRules(toolName, input)
-  
-  // Calculate hash for verification
-  const hash = JSON.stringify(sanitized)
-  
-  return { sanitized, hash }
-}
-```
-
-Redaction rules:
-- `file-read`: Hash path only, no content
-- `file-write`: Hash path, remove content
-- `shell-exec`: Hash command and args, no output
-
----
+The current tool argument projection is empty. The sidecar keeps the installation key outside SQLite and omits the fingerprint from HTTP and SSE responses. No caller may supply a fingerprint or a sanitized projection.
 
 ## Error Codes
 
@@ -234,6 +150,6 @@ Redaction rules:
 - T-003: Deny decision recording
 - T-004: Expiration handling
 - T-005: Input hash verification
-- T-006: Single-use guarantee (modified input rejected)
+- T-006: Exact binding mismatches and concurrent decisions
 - T-007: Interrupted run reconciliation
 - T-008: Concurrent decision handling (idempotent)

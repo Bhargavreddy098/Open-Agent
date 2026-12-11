@@ -25,6 +25,7 @@ export interface ChatStreamPayload {
 }
 
 export interface AgentRunPayload extends ChatStreamPayload {
+  readonly sessionId?: string
   readonly maxTurns?: number
   readonly maxDurationMs?: number
   readonly tools?: ReadonlyArray<string>
@@ -270,6 +271,10 @@ const parsePositiveIntegerField = (value: unknown, fieldName: string): number | 
  */
 export const parseAgentRunPayload = (rawText: string): AgentRunPayload => {
   const { decoded, payload } = parseBaseChatRequest(rawText)
+  const sessionId = decoded.sessionId
+  if (sessionId !== undefined && (typeof sessionId !== "string" || sessionId.length === 0 || sessionId.length > 128)) {
+    throw new SidecarRequestError(400, "INVALID_REQUEST", "Invalid session ID")
+  }
   const maxTurns = parsePositiveIntegerField(decoded.maxTurns, "maxTurns")
   const maxDurationMs = parsePositiveIntegerField(decoded.maxDurationMs, "maxDurationMs")
 
@@ -304,6 +309,7 @@ export const parseAgentRunPayload = (rawText: string): AgentRunPayload => {
 
   return {
     ...payload,
+    ...(sessionId === undefined ? {} : { sessionId }),
     ...(maxTurns !== undefined ? { maxTurns } : {}),
     ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
     ...(tools !== undefined ? { tools } : {}),

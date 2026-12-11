@@ -72,11 +72,11 @@ export interface RunStore {
   cancel(runId: string): Promise<RunRecord>
 
   /**
-   * Recovers an interrupted run from checkpoint.
-   * Returns success/failure and checkpoint used.
+   * Returns validated checkpoint context while keeping the run interrupted.
    */
   recover(
     runId: string,
+    checkpointId?: string,
   ): Promise<RunRecoveryResult>
 
   /**
@@ -138,11 +138,14 @@ export interface RunResult {
   }
 }
 
-export interface RunRecoveryResult {
-  readonly recovered: boolean
-  readonly checkpointId?: string
-  readonly reason?: string
-}
+export type RecoveryFailureCode =
+  | "CHECKPOINT_NOT_FOUND"
+  | "CHECKPOINT_INVALID"
+  | "CHECKPOINT_INCOMPATIBLE"
+
+export type RunRecoveryResult =
+  | { readonly recovered: true; readonly attemptId: string; readonly checkpoint: CheckpointRecord }
+  | { readonly recovered: false; readonly attemptId: string; readonly reason: RecoveryFailureCode }
 
 export interface RunListFilter {
   readonly status?: RunStatus
@@ -167,7 +170,7 @@ The `RunStore` and `AgentRunManager` coordinate:
 
 1. **Run Creation**: `AgentRunManager.startRun()` calls `RunStore.create()` and returns the runId
 2. **Run Status**: `AgentRunManager` emits events → `EventStore` records them → `RunStore.update()` applies latest status
-3. **Interruption**: On sidecar restart, `AgentRunManager` recovers from `RunStore.listInterrupted()`
+3. **Interruption**. Reconcile unfinished records during startup before accepting requests.
 4. **Completion**: `AgentRunManager` calls `RunStore.complete()` on terminal events
 
 ### Synchronization Rules
@@ -183,17 +186,9 @@ The `RunStore` and `AgentRunManager` coordinate:
 
 ## Recovery Semantics
 
-When sidecar restarts:
+Before serving requests after restart, the sidecar marks unfinished runs interrupted and persists one interruption event per run. An explicit recovery request validates checkpoint ownership, integrity, schema compatibility and revision. Success returns validated checkpoint context for a future caller action. Both outcomes keep the run interrupted. Recovery starts no model execution, tool replay or external side effects.
 
-1. Query `listInterrupted()` for runs in interrupted state
-2. For each interrupted run:
-   - If checkpoint exists: call `recover()` → returns `RunRecoveryResult`
-   - If no checkpoint: mark as `error` with reason "no checkpoint available"
-3. SSE event `run-recovery` sent for each attempt
-4. Successful recovery: run continues from checkpoint
-5. Failed recovery: run marked `error`, user notified
-
-**No automatic tool replay**: After recovery, the run continues with conversation history but does NOT re-execute previous tool calls.
+Eligible requests target an existing interrupted run. Select the named checkpoint or the newest revision if omitted. Missing, corrupt, incompatible and foreign checkpoints return typed failures. Persist an attempt and exactly one outcome in the same transaction, correlated by attempt ID.
 
 ---
 
