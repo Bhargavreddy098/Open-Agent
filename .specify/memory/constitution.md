@@ -1,22 +1,10 @@
 <!--
 Sync Impact Report
-- Version change: 1.2.0 -> 1.3.0
-- Preserved principles: Core Principles I-VII, Architectural Boundaries & Security Constraints, Development Workflow & Quality Gates, and Governance are preserved without weakening any existing contract, security invariant, or approved architectural decision.
-- Modified sections:
-  - Core Principle IV & VII: Added cross-references linking Core Principles IV and VII to the new Frontend Engineering, Design Governance & Verification Principles (I-X).
-  - Development Workflow & Quality Gates: Added mandatory Design System, Accessibility (WCAG 2.2 AA), Actual Desktop Runtime Verification, and Evidence-Based Completion requirements.
-  - Governance: Expanded compliance scope to Core Principles I-VII and Frontend Principles I-X.
-- Added sections:
-  - Frontend Engineering, Design Governance & Verification Principles (Principles I-X: Design System First, Component Reusability, UI/UX Consistency, Frontend Architectural Integrity, Accessibility by Default, Performance and Rendering Stability, Specification-Driven Development, Actual Runtime Verification, Evidence-Based Completion, Documented Design Decisions).
-- Removed sections: None.
-- Dependent templates & instructions updated (per user amendment directive):
-  - .specify/templates/overrides/spec-template.md
-  - .specify/templates/overrides/plan-template.md
-  - .specify/templates/overrides/tasks-template.md
-  - .specify/templates/overrides/checklist-template.md
-  - .specify/workflows/speckit/workflow.yml
-  - AGENTS.md
-  - apps/desktop/AGENTS.md
+- Version change: 1.3.0 -> 1.4.0
+- Modified principles: None.
+- Added sections: Workspace Skills for Implementation, under Development Workflow & Quality Gates.
+- Removed governance sections: None.
+- Dependent templates: No changes required. Existing Constitution Checks apply the new rule.
 - Follow-up TODOs: None.
 -->
 
@@ -210,6 +198,29 @@ Approved visual, interaction, and architectural decisions MUST be maintained in 
   6. Actual Desktop Runtime, Accessibility & Visual Verification (for features with frontend impact: verified in the supported Tauri v2 WebView2 desktop runtime connected to the authenticated sidecar, covering keyboard-only navigation, WCAG 2.2 AA contrast/scaling/reduced-motion checks, zero console/page errors, and approved visual tolerances/deviations).
 - **Incremental Delivery**: Specifications, plans, and task lists MUST decompose work into end-to-end vertical slices and pass a Constitution Check before implementation begins.
 
+### Workspace Skills for Implementation
+
+Coding agents MUST use only repository-local skills in `.agents/skills/` as skill guidance for
+OpenAgent implementation and coding style. Before editing code, agents MUST read the `SKILL.md`
+files that match the touched layers and behaviors, along with the applicable `AGENTS.md` files and
+existing code. This Constitution and approved contracts govern which skill examples can be applied.
+Required repository tools, including the Astryx CLI and the repository's browsing workflow, still
+apply.
+
+| Scope | Workspace skills and required patterns |
+| --- | --- |
+| AI SDK (`packages/ai`) | Use `effect` for Effect Schema, services, typed errors, streams, and the plain Promise/AsyncIterable boundary. |
+| Bun sidecar (`apps/sidecar`) | Use `api-design-principles` for HTTP/SSE contracts and `error-handling-patterns` for typed failures. Apply `auth-implementation-patterns` to authentication and `openapi-spec-generation` when maintaining an OpenAPI contract. Follow the sidecar's strict ESM TypeScript conventions and authenticated loopback boundary. |
+| React desktop (`apps/desktop/src`) | Use `vercel-composition-patterns` for React composition, `design-system-patterns` for Astryx components and theme tokens, and `accessibility-compliance` for interactions. Apply `frontend-design` to new or redesigned surfaces and `responsive-design` to layout changes. Keep Tailwind within Core Principle IV. |
+| Rust shell (`apps/desktop/src-tauri`) | Use `rust-async-patterns` for Tokio tasks, cancellation, and shutdown. Preserve typed Tauri IPC errors and least-privilege capabilities. |
+| Cross-layer work and verification | Use `migration` for compatibility-sensitive transitions, `mcp-builder` when building an MCP server, and `verify-openagent` for implementation verification. Apply `wcag-audit-patterns` and `screen-reader-testing` when those checks are in scope. Use the local Spec Kit skills for feature workflow gates. |
+
+The plan's Constitution Check MUST identify the applied skills for each affected layer and the
+conventions reviewers can verify in code and tests. For maintenance work without a feature plan,
+record the same information in the change review. If no local skill covers a topic, record the
+gap and follow the closest established repository pattern. Any external skill proposed to fill
+that gap MUST be reviewed and added to `.agents/skills/` before it guides implementation.
+
 ### Feature Compliance Gates
 
 Each gate MUST pass before work advances. Changes to scope or contracts MUST reopen affected gates. Feature records MAY link to shared evidence.
@@ -228,4 +239,4 @@ This Constitution supersedes all other local coding conventions and architectura
 - **Versioning Policy**: Constitution revisions follow semantic versioning (`MAJOR.MINOR.PATCH`): `MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or materially expanded guidance, and `PATCH` for non-semantic clarifications or wording fixes.
 - **Compliance Review**: All PRs and design reviews MUST verify process isolation, `@openagent/ai` package purity, credential redaction, typed error handling, least-privilege Tauri capabilities, design-system/Astryx and WCAG 2.2 AA compliance, actual Desktop runtime verification, and green fixture-first test/Rust gates. Any justified exception MUST be recorded explicitly in the feature plan's Complexity Tracking table (and Visual Deviation Register for visual/accessibility variances) before implementation.
 
-**Version**: 1.3.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-09
+**Version**: 1.4.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-11
