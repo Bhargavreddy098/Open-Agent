@@ -1,3 +1,7 @@
+import { handleConnectionRoutes } from "./connection-routes.ts"
+import { ProviderConnectionService } from "./gateway/connection-service.ts"
+import { SqliteConnectionStore } from "./gateway/connection-store.ts"
+import { resolveSecretVault, type SidecarSecretVault } from "./secret-vault.ts"
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
@@ -16,6 +20,7 @@ import {
   type ModelResolverOptions,
 } from "./model-resolver.ts"
 import { handleProviderRoutes } from "./provider-routes.ts"
+import { loadProviderCatalog, managementClient } from "./gateway/catalog-service.ts"
 import { createSseResponseStream } from "./sse.ts"
 import { resolveSidecarDataDir } from "./storage.ts"
 import { parseChatStreamPayload, toSdkInputFields } from "./validation.ts"
@@ -35,6 +40,7 @@ export interface HealthResponse {
 }
 
 export interface SidecarAppOptions {
+  readonly connections?: ProviderConnectionService
   readonly lifecycle?: LifecycleStore
   readonly approvalFingerprintKey?: Uint8Array
   readonly token: string
@@ -42,6 +48,8 @@ export interface SidecarAppOptions {
   readonly resolverOptions?: ModelResolverOptions
   readonly dataDir?: string
   readonly fetchImpl?: typeof globalThis.fetch
+  readonly vault?: SidecarSecretVault
+  readonly gatewayManagementEnv?: Readonly<Record<string, string | undefined>>
   readonly getPort?: () => number
   readonly agentTools?: ReadonlyArray<HostAgentTool>
   readonly enableFixtureTools?: boolean
@@ -58,6 +66,8 @@ export interface SidecarServerOptions {
   readonly resolverOptions?: ModelResolverOptions
   readonly dataDir?: string
   readonly fetchImpl?: typeof globalThis.fetch
+  readonly vault?: SidecarSecretVault
+  readonly gatewayManagementEnv?: Readonly<Record<string, string | undefined>>
   readonly agentTools?: ReadonlyArray<HostAgentTool>
   readonly enableFixtureTools?: boolean
   readonly agentLimits?: Partial<AgentRuntimeLimits>
@@ -179,7 +189,11 @@ export const createSidecarApp = (
       ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
     })
 
-  const resolverOptions = options.resolverOptions ?? {}
+  const connections = options.connections
+  const resolverOptions: ModelResolverOptions = {
+    ...options.resolverOptions,
+    ...(connections ? { resolveCredential: connections.resolveCredential.bind(connections) } : {}),
+  }
 
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get("origin")
@@ -233,14 +247,7 @@ export const createSidecarApp = (
 
       try {
         const payload = parseChatStreamPayload(rawText)
-        const model = await resolveSidecarModel(
-          {
-            ...(payload.provider !== undefined ? { provider: payload.provider } : {}),
-            ...(payload.model !== undefined ? { model: payload.model } : {}),
-            ...(payload.baseURL !== undefined ? { baseURL: payload.baseURL } : {}),
-          },
-          resolverOptions,
-        )
+        const model = await resolveSidecarModel(payload, resolverOptions)
         const sdkInput = toSdkInputFields(payload)
         const sseStream = createSseResponseStream({
           client,
@@ -285,7 +292,15 @@ export const createSidecarApp = (
       return agentResponse
     }
 
-    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, resolverOptions, options.fetchImpl)
+    if (url.pathname.startsWith("/v1/provider-connections")) {
+      return handleConnectionRoutes(request, url.pathname, corsHeaders, connections)
+    }
+
+    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
+      ...resolverOptions,
+      loadProviderCatalog: () =>
+        loadProviderCatalog(options.gatewayManagementEnv ?? process.env, options.fetchImpl),
+    }, options.fetchImpl)
     if (providerResponse !== null) {
       return providerResponse
     }
@@ -365,12 +380,28 @@ export const startSidecarServer = async (
     ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
   })
 
+  let store: SqliteConnectionStore | undefined
+  let connections: ProviderConnectionService | undefined
+  try {
+    const gateway = managementClient(options.gatewayManagementEnv ?? process.env, options.fetchImpl)
+    if (gateway) {
+      const vault = resolveSecretVault(options)
+      store = new SqliteConnectionStore(databasePath)
+      connections = new ProviderConnectionService(store, gateway, vault)
+    }
+  } catch {
+    console.error("Provider management or secure storage unavailable")
+  }
   const handler = createSidecarApp({
+    ...(connections ? { connections } : {}),
     lifecycle,
     approvalFingerprintKey,
     token: options.token,
     client,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.gatewayManagementEnv !== undefined
+      ? { gatewayManagementEnv: options.gatewayManagementEnv }
+      : {}),
     agentToolRegistry,
     agentRunManager,
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
@@ -381,6 +412,7 @@ export const startSidecarServer = async (
     hostname: options.host ?? "127.0.0.1",
     port: options.port ?? 0,
     fetch(request, nativeServer) {
+      if (request.url.includes("/v1/provider-connections")) nativeServer.timeout(request, 0)
       if (request.method === "GET" && /^\/v1\/sessions\/[^/]+\/events$/.test(new URL(request.url).pathname)) {
         nativeServer.timeout(request, 0)
       }
@@ -407,6 +439,7 @@ export const startSidecarServer = async (
       } finally {
         try {
           await server.stop(true)
+          store?.close()
           lifecycle.close()
         } finally {
           if (ownsClient) await client.dispose()

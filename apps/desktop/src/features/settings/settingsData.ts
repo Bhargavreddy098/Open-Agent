@@ -157,8 +157,8 @@ export const PANEL_GROUPS: ReadonlyArray<PanelGroup> = [
     panels: [
       {
         id: "models",
-        label: "Models",
-        description: "Bifrost gateway and model selection.",
+        label: "Models & Providers",
+        description: "Provider connections and model selection.",
         icon: ModelsIcon,
       },
       {
@@ -200,7 +200,7 @@ export interface SearchableSetting {
 export const SEARCHABLE_SETTINGS: ReadonlyArray<SearchableSetting> = [
   {
     title: "Providers",
-    description: "Choose a model from the Bifrost gateway",
+    description: "Connect providers and choose a model",
     panel: "models",
     icon: ModelsIcon,
   },

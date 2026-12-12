@@ -302,3 +302,18 @@ Backend-only alignment of `packages/` (`@openagent/ai`) code style, logic, and c
 | AI14 | Not Applicable | Runtime-readiness projection is a sidecar/desktop concern with no SDK surface change. | - | - | - | - | - | - |
 | AI15 | Applicable | Untrusted model/tool content is modeled as data, never instructions to execute. | [FR-002](../specs/012-packages-constitution-refactor/spec.md#functional-requirements) | Planned | SC-002 | Content/schema fixtures | Pending | - |
 | AI16 | Applicable | Run budgets and redacted terminal errors are SDK-enforced behavior. | [FR-001](../specs/012-packages-constitution-refactor/spec.md#functional-requirements) | Planned | SC-002 | Budget/error fixtures | Pending | - |
+
+### Provider connections 4.8.2-4.8.8
+
+| Criteria | Implementation and decision | Evidence |
+| --- | --- | --- |
+| FE01, FE02, FE03, FE04, FE05 | App selection and provider hooks share connection IDs. Astryx rows use stable keys. | provider-ui, chat-session, chat-streaming |
+| FE06, FE07, FE08 | Validate public records and models, invalidate on mutation, reconcile lost responses without retrying writes. | provider-connection-routes, provider-ui |
+| FE09, FE13 | Bound model list scrolling, discard obsolete results, close SQLite on shutdown. | provider-ui, provider-connections |
+| FE10, FE15 | Protected metadata and scoped OS vault entries. Credentials excluded from local preferences. | provider-connections, bifrost-resolver |
+| FE11, FE12 | No optimistic connection or background authorization. Refresh and recovery require explicit actions. | provider-connections |
+| FE14, FE16, FE17 | Astryx controls, disabled unsupported providers, shared Chat and Agent resolution. | Native fixture and automated suites. Full accessibility and performance audits remain open. |
+
+See [connection contracts and recovery](provider-connections.md). Live gateway management compatibility requires separate credentials.
+
+Verification for the 4.8.2–4.8.8 working tree on 2026-12-12 covered the native Windows Tauri app with an isolated mock gateway and the Rust vault. Connecting, discovering a model, selecting it, Chat, Agent, a full process restart, another Chat request and disconnect succeeded. The final test cleanup and selection changes were verified by automation. Typecheck, lint and the standalone frontend build passed. The root suite recorded 232 passes, two skips and two live SDK failures from a rejected gateway credential (HTTP 401). Live TokenRouter onboarding remains open.

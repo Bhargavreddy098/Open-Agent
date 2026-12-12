@@ -1,12 +1,33 @@
 import { gatewayConfig, type ModelResolverOptions, SidecarRequestError } from "./model-resolver.ts"
+import type { ProviderCatalogResponse } from "./gateway/contracts.ts"
+
+export interface ProviderRouteDependencies extends ModelResolverOptions {
+  readonly loadProviderCatalog?: () => Promise<ProviderCatalogResponse | null>
+}
 
 export async function handleProviderRoutes(
   request: Request,
   url: URL,
   headers: Record<string, string>,
-  options: ModelResolverOptions,
+  options: ProviderRouteDependencies,
   fetchImpl = globalThis.fetch,
 ): Promise<Response | null> {
+  if (request.method === "GET" && url.pathname === "/v1/providers/catalog") {
+    try {
+      const catalog = await options.loadProviderCatalog?.()
+      if (!catalog) {
+        return Response.json({
+          error: { code: "GATEWAY_NOT_CONFIGURED", message: "Provider management is not configured" },
+        }, { status: 503, headers })
+      }
+      return Response.json(catalog, { headers: { ...headers, "Cache-Control": "no-store" } })
+    } catch {
+      return Response.json({
+        error: { code: "GATEWAY_UNAVAILABLE", message: "Unable to load provider catalog" },
+      }, { status: 502, headers })
+    }
+  }
+
   const list = request.method === "GET" && url.pathname === "/v1/providers"
   const models = request.method === "GET" && url.pathname === "/v1/providers/bifrost/models"
   const refresh = request.method === "POST" && url.pathname === "/v1/providers/bifrost/models/refresh"

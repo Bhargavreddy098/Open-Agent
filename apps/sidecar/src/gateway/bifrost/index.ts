@@ -26,3 +26,4 @@ export type {
     BifrostScopedVirtualKey,
     BifrostSyncVirtualKeyInput,
 } from "./contracts.ts"
+export { validateProviderBaseURL, validateCustomProviderId, validateCustomBaseProvider, validateKeyId, validateModelPermissions } from "./schemas.ts"

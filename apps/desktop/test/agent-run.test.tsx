@@ -2,7 +2,9 @@ import { ensureDomGlobals } from "./dom-env.ts"
 
 ensureDomGlobals()
 
-await import("./setup.ts")
+const { cleanupDesktopTest } = await import("./setup.ts")
+const { afterEach } = await import("bun:test")
+afterEach(cleanupDesktopTest)
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
@@ -78,10 +80,10 @@ function createBaseFetch(
 ): typeof globalThis.fetch {
   return createFetchStub(async (input, init) => {
     const path = new URL(String(input)).pathname
-    if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-    if (path === "/v1/providers/bifrost/models") {
+    if (path === "/v1/provider-connections") return Response.json({ connections: [connectedProvider].map(connectionFixture) })
+    if (path === "/v1/provider-connections/bifrost/models") {
       return Response.json({
-        providerId: "bifrost",
+        stale: false, providerId: "bifrost",
         models: [{ id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" }],
         fetchedAt: Date.now(),
         source: "remote",
@@ -115,6 +117,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
 
     const modeGroup = view.getByRole("radiogroup", { name: "Execution mode" })
@@ -134,7 +137,7 @@ describe("Agent run desktop UI & transport integration", () => {
     await waitFor(() => expect(agentPayloads).toHaveLength(1))
     expect(requestedPaths).toEqual(["/v1/agent/run"])
     expect(agentPayloads[0]).toEqual({
-      provider: "bifrost",
+      connectionId: "bifrost",
       model: "gpt-4o",
       prompt: "Inspect project status",
     })
@@ -266,6 +269,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     fireEvent.click(view.getByRole("radio", { name: "Agent" }))
 
@@ -367,7 +371,8 @@ describe("Agent run desktop UI & transport integration", () => {
         </Theme>,
       )
 
-      await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
+      await chooseFixtureModel(view)
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
       fireEvent.click(view.getByRole("radio", { name: "Agent" }))
       const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
       fireEvent.change(prompt, { target: { value: `Test ${testCase.status}` } })
@@ -443,6 +448,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
 
@@ -495,7 +501,7 @@ describe("Agent run desktop UI & transport integration", () => {
     await act(async () => {
       pending = hook.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "EOF test")
     })
-    expect(sentAgentRequests[0]).toEqual({ provider: "bifrost", model: "gpt-4o", prompt: "EOF test" })
+    expect(sentAgentRequests[0]).toEqual({ connectionId: "bifrost", model: "gpt-4o", prompt: "EOF test" })
 
     await act(async () => {
       capturedOnEvent?.({
@@ -574,7 +580,7 @@ describe("Agent run desktop UI & transport integration", () => {
     const client = createSidecarClient({ ipc, fetchImpl: fetchStub })
     const events: Array<StreamEvent> = []
     await client.runAgent(
-      { provider: "bifrost", model: "gpt-4o", prompt: "Hi" },
+      { connectionId: "bifrost", model: "gpt-4o", prompt: "Hi" },
       { signal: new AbortController().signal, onEvent: (ev) => events.push(ev) },
     )
     expect(events).toHaveLength(1)
@@ -608,6 +614,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     fireEvent.click(view.getByRole("radio", { name: "Agent" }))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
@@ -646,3 +653,15 @@ describe("Agent run desktop UI & transport integration", () => {
     view.unmount()
   })
 })
+
+function connectionFixture(p: { providerId: string; name: string; status: string }) {
+  return { id: p.providerId, displayName: p.name, providerId: "openai", status: p.status, kind: "builtin", modelIds: ["gpt-4o"] }
+}
+
+async function chooseFixtureModel(view: ReturnType<typeof render>) {
+  const trigger = view.getByRole("button", { name: /select model/i })
+  await waitFor(() => expect(trigger.hasAttribute("disabled") || trigger.getAttribute("aria-disabled") === "true").toBe(false))
+  fireEvent.click(trigger)
+  const picker = within(await view.findByRole("dialog", { name: /select model and provider/i }))
+  fireEvent.click(await picker.findByText("gpt-4o"))
+}

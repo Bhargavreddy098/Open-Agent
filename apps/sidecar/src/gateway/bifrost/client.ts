@@ -20,6 +20,7 @@ import {
     parseProviderList,
     parseProviderRecord,
     parseKeyRecord,
+    validateProviderBaseURL,
     validateProviderId,
     validateKeyId,
     parseKeyDiscoveryStatus,
@@ -44,6 +45,12 @@ import {
     assertModelsAccessible,
     assertModelPermissionsMatch,
 } from "./virtual-keys.ts"
+class MissingResource extends Error {}
+function record(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid management record")
+    return value as Record<string, unknown>
+}
+
 export class BifrostManagementClient {
     async createCustomProvider(
         input: BifrostCreateCustomProviderInput,
@@ -117,7 +124,7 @@ export class BifrostManagementClient {
 
     private async request(
         path: string,
-        method: "GET" | "POST" | "PUT" = "GET",
+        method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
         body?: Readonly<Record<string, unknown>>,
         timeoutMs = 15_000,
     ): Promise<unknown> {
@@ -151,6 +158,7 @@ export class BifrostManagementClient {
             throw new Error("Bifrost management request failed")
         }
 
+        if (response.status === 404 && method === "GET") throw new MissingResource()
         if (!response.ok) {
             throw new Error(
                 `Bifrost management API returned HTTP ${response.status}`,
@@ -158,6 +166,7 @@ export class BifrostManagementClient {
         }
 
         try {
+            if (method === "DELETE") return
             return await response.json()
         } catch {
             throw new Error("Invalid Bifrost management JSON response")
@@ -351,5 +360,60 @@ export class BifrostManagementClient {
         )
 
         return updated
+    }
+
+    async verifyEndpoint(provider: string, baseURL?: string, customBase?: string) {
+        const data = record(await this.request("/api/providers/" + validateProviderId(provider)))
+        const config = data.network_config == null ? {} : record(data.network_config)
+        const custom = data.custom_provider_config == null ? undefined : record(data.custom_provider_config)
+        const url = config.base_url
+        if (data.name !== provider || (url != null && typeof url !== "string") ||
+            (url ? validateProviderBaseURL(String(url)) : undefined) !== baseURL ||
+            (custom !== undefined) !== (customBase !== undefined) || custom?.base_provider_type !== customBase) {
+            throw new Error("Provider endpoint does not match")
+        }
+    }
+
+    async revokeOwned(provider: string, name: string, keyId?: string, virtualId?: string) {
+        const path = "/api/providers/" + validateProviderId(provider) + "/keys"
+        let payload: unknown
+        try {
+            payload = await this.request(path)
+        } catch (error) {
+            if (!(error instanceof MissingResource) || (await this.listProviders()).some(p => p.name === provider)) throw error
+            payload = []
+        }
+        const keys = Array.isArray(payload) ? payload : record(payload).keys
+        const total = Array.isArray(payload) ? undefined : record(payload).total
+        if (!Array.isArray(keys) || (total !== undefined && total !== keys.length)) throw new Error("Incomplete key list")
+        const matches = keys.map(parseKeyRecord).filter(k => k.name === name || k.id === keyId)
+        const key = matches[0]
+        if (matches.length > 1 || (key && (key.name !== name || (keyId && key.id !== keyId)))) {
+            throw new Error("Key ownership mismatch")
+        }
+        const id = key?.id ?? keyId
+        if (!id) return
+        validateKeyId(id)
+        const root = "/api/governance/virtual-keys"
+        if (!virtualId) {
+            const expected = "openagent-" + id
+            const result = record(await this.request(root + "?search=" + expected + "&limit=100"))
+            const entries = result.virtual_keys
+            if (!Array.isArray(entries) || entries.length >= 100) throw new Error("Incomplete virtual key list")
+            const found = entries.map(record).filter(k => k.name === expected)
+            if (found.length > 1 || (found[0] && typeof found[0].id !== "string")) throw new Error("Ambiguous virtual key")
+            if (found[0]) virtualId = validateKeyId(String(found[0].id))
+        }
+        if (virtualId) {
+            const target = root + "/" + validateKeyId(virtualId)
+            try {
+                const current = parseScopedVirtualKey(await this.request(target), { provider, keyId: id, modelIds: [] })
+                if (current.id !== virtualId) throw new Error("Virtual key ownership mismatch")
+                await this.request(target, "DELETE")
+            } catch (error) {
+                if (!(error instanceof MissingResource)) throw error
+            }
+        }
+        if (key) await this.request(path + "/" + id, "DELETE")
     }
 }

@@ -878,6 +878,24 @@ Chat, Responses and Images. `minimax({ baseURL })` replaces every API's base, in
 use `https://api.minimax.cn/v1` for the mainland China platform. `minimax().image("image-01")` (also
 `@openagent/ai/providers/minimax/images`) generates images; see [MiniMax images](#minimax-images).
 
+## Bifrost
+
+`bifrost` is the OpenAgent Bifrost gateway provider. It requires a `baseURL` (set via `BIFROST_BASE_URL`)
+and authenticates with `BIFROST_VIRTUAL_KEY`, sent as the `x-bf-vk` header with no prefix. Only Chat Completions
+is exposed as the language API; the sidecar (`apps/sidecar`) uses this provider exclusively for model routing.
+
+```ts
+import { bifrost } from "@openagent/ai/providers"
+
+const provider = bifrost({
+  baseURL: process.env.BIFROST_BASE_URL!,
+})
+const model = provider.model("gpt-4o-mini")
+```
+
+The provider reads `BIFROST_VIRTUAL_KEY` from the environment when `apiKey` is omitted. Package entrypoint:
+`@openagent/ai/providers/bifrost`.
+
 ## Meta
 
 Use Meta's direct [Model API](https://dev.meta.ai/docs/overview) with `META_API_KEY`:
@@ -1871,7 +1889,7 @@ const gateway = cloudflareAIGateway({ accountId, gatewayApiKey: process.env.CLOU
 
 For a provider that needs no key, such as a local server, pass `apiKey: false`: the package skips the environment lookup and sends no auth header (Amazon Bedrock and Google Vertex keep their own auth).
 
-Included LLM providers: OpenAI, Anthropic, Google (Gemini), Google Vertex, Amazon Bedrock (Converse and Mantle), Azure OpenAI, Alibaba, Baseten, Cerebras, Cohere, Cloudflare AI Gateway, Cloudflare Workers AI, DeepInfra, DeepSeek, DigitalOcean, Fireworks, Groq, Meta, MiniMax, Mistral, Moonshot, OpenRouter, TogetherAI, Venice, Vercel AI Gateway, xAI, Z.ai, and Z.ai Coding Plan. TypeSafe AI exposes decision models only. OpenCode serves every API format its models use (see [OpenCode](#opencode)). Generic Chat Completions, Responses, and Anthropic Messages-compatible entrypoints support custom endpoints.
+Included LLM providers: OpenAI, Anthropic, Google (Gemini), Google Vertex, Amazon Bedrock (Converse and Mantle), Azure OpenAI, Alibaba, Baseten, Bifrost, Cerebras, Cohere, Cloudflare AI Gateway, Cloudflare Workers AI, DeepInfra, DeepSeek, DigitalOcean, Fireworks, Groq, Meta, MiniMax, Mistral, Moonshot, OpenRouter, TogetherAI, Venice, Vercel AI Gateway, xAI, Z.ai, and Z.ai Coding Plan. TypeSafe AI exposes decision models only. OpenCode serves every API format its models use (see [OpenCode](#opencode)). Generic Chat Completions, Responses, and Anthropic Messages-compatible entrypoints support custom endpoints.
 
 Each named provider owns its module, endpoint and authentication. Providers with the same wire format share the protocol module's API:
 

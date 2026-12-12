@@ -40,7 +40,7 @@ export function buildProviderRoster(
     canonicalName: provider.name,
     displayName: aliases?.[provider.providerId] || provider.name,
     statusLabel: PROVIDER_STATUS_LABELS[provider.status],
-    supportedAuthModes: [],
+    supportedAuthModes: provider.supportedAuthModes.filter(mode => mode !== "none"),
     modelCount: catalogs[provider.providerId]?.catalog?.models.length ?? 0,
   }))
 }

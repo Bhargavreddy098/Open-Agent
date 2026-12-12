@@ -66,14 +66,7 @@ export const handleAgentRoutes = async (
         }
       }
 
-      const model = await resolveSidecarModel(
-        {
-          ...(payload.provider !== undefined ? { provider: payload.provider } : {}),
-          ...(payload.model !== undefined ? { model: payload.model } : {}),
-          ...(payload.baseURL !== undefined ? { baseURL: payload.baseURL } : {}),
-        },
-        deps.resolverOptions,
-      )
+      const model = await resolveSidecarModel(payload, deps.resolverOptions)
 
       const { messages, system } = toAgentInitialInput(payload)
       const { runId, stream } = deps.agentRunManager.startRun({

@@ -2,12 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { AI } from "@openagent/ai"
+import { AI, Secret } from "@openagent/ai"
 import { startSidecarServer, type SidecarServerHandle } from "../src/server.ts"
 
 const resolverOptions = {
-  env: { BIFROST_BASE_URL: "https://gateway.invalid/v1", BIFROST_VIRTUAL_KEY: "sk-test" },
-  defaultModelId: "custom/model",
+  env: { BIFROST_BASE_URL: "https://gateway.invalid/v1" }, resolveCredential: async () => ({ providerId: "custom", apiKey: Secret.make("sk-test") }),
 }
 
 interface ParsedSseEvent {
@@ -248,7 +247,7 @@ describe("Sidecar HTTP/SSE server", () => {
         Authorization: `Bearer ${TEST_TOKEN}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
+      body: JSON.stringify({ connectionId: "fixture", model: "model",
         messages: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
         system: "Be concise",
       }),
@@ -268,7 +267,7 @@ describe("Sidecar HTTP/SSE server", () => {
         Authorization: `Bearer ${TEST_TOKEN}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ prompt: "trigger error" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "trigger error" }),
     })
     expect(errRes.status).toBe(200)
     const errEvents = await parseSseStream(errRes)
@@ -288,7 +287,7 @@ describe("Sidecar HTTP/SSE server", () => {
         Authorization: `Bearer ${TEST_TOKEN}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ prompt: "cancel me" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "cancel me" }),
       signal: abortController.signal,
     }).catch((err: unknown) => err)
 
@@ -389,7 +388,7 @@ describe("Sidecar HTTP/SSE server", () => {
         Authorization: `Bearer ${TEST_TOKEN}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ prompt: "Prompt café 世界 🚀" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Prompt café 世界 🚀" }),
     })
 
     expect(res.status).toBe(200)

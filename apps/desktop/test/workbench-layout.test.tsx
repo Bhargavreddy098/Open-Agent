@@ -2,7 +2,9 @@ import { ensureDomGlobals } from "./dom-env.ts"
 
 ensureDomGlobals()
 
-await import("./setup.ts")
+const { cleanupDesktopTest } = await import("./setup.ts")
+const { afterEach } = await import("bun:test")
+afterEach(cleanupDesktopTest)
 const { setTestViewport } = await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
 const { fireEvent, render, waitFor, within } = await import("@testing-library/react")
@@ -23,7 +25,7 @@ import type { ProviderSummary, SidecarConnection, SidecarStatus } from "../src/c
 
 const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
-): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
+): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => { } })
 
 describe("Reference workbench layout & token contract", () => {
   test("starts with the Neutral preset in system mode", () => {
@@ -132,11 +134,11 @@ describe("Reference workbench layout & token contract", () => {
       getSidecarConnection: async () => conn,
       getSidecarStatus: async () => status,
       restartSidecar: async () => conn,
-      openExternalUrl: async () => {},
+      openExternalUrl: async () => { },
     }
     const fetchMock = createFetchStub(async (input) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers })
+      if (path === "/v1/provider-connections") return Response.json({ connections: providers.map(connectionFixture) })
       if (path === "/v1/plugins") return Response.json({ plugins: [] })
       return new Response(null, { status: 404 })
     })
@@ -225,7 +227,7 @@ describe("Reference workbench layout & token contract", () => {
     view.unmount()
   })
 
-  test("renders the Settings dialog with a provider dropdown and a 640px-capped form", async () => {
+  test("renders the Settings dialog with a responsive provider master-detail layout", async () => {
     const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50401", token: "tok-set" }
     const status: SidecarStatus = { state: "running", port: 50401, restartCount: 0, lastError: null }
 
@@ -239,15 +241,40 @@ describe("Reference workbench layout & token contract", () => {
 
     const sectionNav = within(settingsDialog).getByRole("navigation", { name: "Settings sections" })
     expect(
-      within(sectionNav).getByRole("button", { name: "Models" }).getAttribute("aria-current"),
+      within(sectionNav).getByRole("button", { name: "Models & Providers" }).getAttribute("aria-current"),
     ).toBe("page")
 
     expect(within(settingsDialog).queryByRole("navigation", { name: "Providers" })).toBeNull()
     expect(within(settingsDialog).queryByRole("combobox", { name: /provider/i })).toBeNull()
 
-    const modelsPanel = within(settingsDialog).getByRole("tabpanel", { name: "Models" })
-    expect(modelsPanel.innerHTML).toContain("max-w-settings-form")
+    const modelsPanel = within(settingsDialog).getByRole("tabpanel", { name: "Models & Providers" })
+    const providerPanel = within(modelsPanel)
 
+    expect(
+      providerPanel.getByRole("complementary", {
+        name: "Providers",
+      }),
+    ).toBeTruthy()
+
+    expect(
+      providerPanel.getByRole("region", {
+        name: "Provider details",
+      }),
+    ).toBeTruthy()
+
+    expect(
+      providerPanel.getByRole("searchbox", {
+        name: "Search providers",
+      }),
+    ).toBeTruthy()
+
+    expect(
+      modelsPanel.className,
+    ).toContain("@container/providers")
+
+    expect(
+      modelsPanel.innerHTML,
+    ).toContain("grid-cols-[220px_minmax(0,1fr)]")
     expect(within(sectionNav).queryByRole("button", { name: "Plugins" })).toBeNull()
 
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
@@ -261,3 +288,7 @@ describe("Reference workbench layout & token contract", () => {
     view.unmount()
   })
 })
+
+function connectionFixture(p: { providerId: string; name: string; status: string }) {
+  return { id: p.providerId, displayName: p.name, providerId: "openai", status: p.status, kind: "builtin", modelIds: ["gpt-4o"] }
+}

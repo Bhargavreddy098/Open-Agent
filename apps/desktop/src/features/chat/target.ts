@@ -6,10 +6,12 @@ export function resolveEffectiveChatTarget(
   selection: ChatModelSelection | undefined,
   catalogs: Catalogs,
 ): EffectiveChatTarget | undefined {
-  const provider = roster.find((entry) => entry.providerId === "bifrost" && entry.status === "connected")
+  if (!selection) return undefined
+  const provider = roster.find((entry) => entry.providerId === selection.provider && entry.status === "connected")
   if (!provider) return undefined
-  const catalog = catalogs.bifrost?.catalog
-  const selected = selection?.provider === "bifrost" ? selection.model : undefined
-  const model = selected || provider.defaultModel || catalog?.models[0]?.id
-  return model ? { provider, model, ...(catalog ? { catalog } : {}) } : undefined
+  const entry = catalogs[provider.providerId]
+  const catalog = entry?.catalog
+  if (!catalog || entry.error || entry.isLoading || catalog.stale || catalog.providerId !== provider.providerId ||
+    !catalog.models.some(m => m.id === selection.model && m.provider === provider.providerId)) return undefined
+  return { provider, model: selection.model, catalog }
 }

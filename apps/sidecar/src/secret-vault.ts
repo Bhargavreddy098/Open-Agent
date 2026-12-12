@@ -54,6 +54,7 @@ export class HttpSecretVault implements SidecarSecretVault {
     readonly token: string
     readonly fetchImpl?: typeof globalThis.fetch
   }) {
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(options.baseUrl)) throw new Error("Invalid vault endpoint")
     this.baseUrl = options.baseUrl.replace(/\/+$/, "")
     this.token = options.token
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
@@ -63,6 +64,8 @@ export class HttpSecretVault implements SidecarSecretVault {
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`, {
         method: "GET",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
         headers: {
           Authorization: `Bearer ${this.token}`,
         },
@@ -88,6 +91,8 @@ export class HttpSecretVault implements SidecarSecretVault {
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`, {
         method: "PUT",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
         headers: {
           Authorization: `Bearer ${this.token}`,
           "Content-Type": "application/json",
@@ -113,6 +118,8 @@ export class HttpSecretVault implements SidecarSecretVault {
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`, {
         method: "DELETE",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
         headers: {
           Authorization: `Bearer ${this.token}`,
         },
@@ -151,5 +158,5 @@ export const resolveSecretVault = (options?: {
       ...(options?.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     })
   }
-  return new InMemorySecretVault()
+  throw new SecretVaultError("VAULT_UNAVAILABLE", "Secure storage unavailable")
 }

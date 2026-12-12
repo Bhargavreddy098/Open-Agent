@@ -9,14 +9,14 @@ const token = "foundation-006-runtime-token"
 async function start(dataDir: string) {
   const child = Bun.spawn({
     cmd: [process.execPath, "--eval", `
-      import { AI } from "@openagent/ai"
+      import { AI, Secret } from "@openagent/ai"
       import { startSidecarServer } from "./src/server.ts"
       const fetchModel = Object.assign(() => new Promise(() => {}), { preconnect() {} })
       const handle = await startSidecarServer({
         dataDir: process.env.OPENAGENT_DATA_DIR,
         token: process.env.OPENAGENT_SIDECAR_TOKEN,
         client: AI.make({ fetch: fetchModel }),
-        resolverOptions: { env: { BIFROST_BASE_URL: "https://fixture.invalid/v1", BIFROST_VIRTUAL_KEY: "test" }, defaultModelId: "test" },
+        resolverOptions: { env: { BIFROST_BASE_URL: "https://fixture.invalid/v1" }, resolveCredential: async () => ({ providerId: "custom", apiKey: Secret.make("sk-test") }) },
         enableFixtureTools: true,
       })
       console.log(handle.port)
@@ -73,7 +73,7 @@ test("authenticated sidecar recovers context after forced process termination an
     await initialReader.cancel()
 
     const running = await runtime.api("/v1/agent/run", {
-      method: "POST", body: JSON.stringify({ sessionId: id, prompt: "Remember this message" }),
+      method: "POST", body: JSON.stringify({ connectionId: "fixture", model: "model", sessionId: id, prompt: "Remember this message" }),
     })
     expect(running.status).toBe(200)
     const runId = running.headers.get("x-openagent-run-id")
@@ -137,7 +137,7 @@ test("authenticated sidecar recovers context after forced process termination an
       await reader.cancel()
     }
     const secondRun = await runtime.api("/v1/agent/run", {
-      method: "POST", body: JSON.stringify({ sessionId: id, prompt: "Interrupt this run" }),
+      method: "POST", body: JSON.stringify({ connectionId: "fixture", model: "model", sessionId: id, prompt: "Interrupt this run" }),
     })
     const secondId = secondRun.headers.get("x-openagent-run-id")
     if (!secondId) throw new Error("Missing second run ID")

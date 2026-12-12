@@ -16,3 +16,4 @@ export {
 export type { ProvenanceLabel, Catalogs, LoadCatalog } from "./catalogs.ts"
 
 export { SettingsModelsTab } from "./components/SettingsModelsTab.tsx"
+export { useProviderConnections, type ConnectionControls } from "./useProviderConnections.ts"

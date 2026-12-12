@@ -2,14 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { AI } from "@openagent/ai"
+import { AI, Secret } from "@openagent/ai"
 import { AgentRunManager } from "../src/agent-runtime.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "../src/agent-tools.ts"
 import { createSidecarApp, startSidecarServer, type SidecarServerHandle } from "../src/server.ts"
 
 const resolverOptions = {
-  env: { BIFROST_BASE_URL: "https://gateway.invalid/v1", BIFROST_VIRTUAL_KEY: "sk-test" },
-  defaultModelId: "gpt-4o-mini",
+  env: { BIFROST_BASE_URL: "https://gateway.invalid/v1" }, resolveCredential: async () => ({ providerId: "custom", apiKey: Secret.make("sk-test") }),
 }
 
 interface ParsedSseEvent {
@@ -214,7 +213,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const res = await fetch(`http://127.0.0.1:${server.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({
+      body: JSON.stringify({ connectionId: "fixture", model: "model",
         prompt: "Echo hello agent",
         system: "Use fixture_echo when asked to echo.",
         tools: ["fixture_echo"],
@@ -364,7 +363,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const res = await fetch(`http://127.0.0.1:${server.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Run multi-step sequence" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Run multi-step sequence" }),
     })
     expect(res.status).toBe(200)
     const events = await parseSseResponse(res)
@@ -474,7 +473,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const res = await fetch(`http://127.0.0.1:${server.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Try broken tool calls" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Try broken tool calls" }),
     })
 
     expect(res.status).toBe(200)
@@ -532,7 +531,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const maxTurnsRes = await fetch(`http://127.0.0.1:${server.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Loop forever", maxTurns: 2 }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Loop forever", maxTurns: 2 }),
     })
     expect(maxTurnsRes.status).toBe(200)
     const maxTurnEvents = await parseSseResponse(maxTurnsRes)
@@ -573,7 +572,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const timeoutRes = await fetch(`http://127.0.0.1:${timeoutServer.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Slow tool", maxDurationMs: 60 }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Slow tool", maxDurationMs: 60 }),
     })
     expect(timeoutRes.status).toBe(200)
     const timeoutEvents = await parseSseResponse(timeoutRes)
@@ -635,7 +634,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const sseRes = await fetch(`http://127.0.0.1:${server1.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Hang on model" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Hang on model" }),
     })
     expect(sseRes.status).toBe(200)
     const runId = sseRes.headers.get("x-openagent-run-id")!
@@ -713,7 +712,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const sseRes2 = await fetch(`http://127.0.0.1:${server2.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Run slow cooperative tool" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Run slow cooperative tool" }),
     })
     expect(sseRes2.status).toBe(200)
     const runId2 = sseRes2.headers.get("x-openagent-run-id")!
@@ -781,7 +780,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const req = new Request("http://127.0.0.1:12345/v1/agent/run", {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Disconnect mid-model" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Disconnect mid-model" }),
       signal: abortController.signal,
     })
     const res1 = await app(req)
@@ -838,7 +837,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       new Request("http://127.0.0.1:12345/v1/agent/run", {
         method: "POST",
         headers: authHeaders,
-        body: JSON.stringify({ prompt: "Cancel stream reader" }),
+        body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Cancel stream reader" }),
       }),
     )
     expect(res2.status).toBe(200)
@@ -873,7 +872,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const res = await fetch(`http://127.0.0.1:${server.port}/v1/agent/run`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ prompt: "Trigger error" }),
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "Trigger error" }),
     })
     expect(res.status).toBe(200)
     const events = await parseSseResponse(res)

@@ -7,6 +7,7 @@ import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef } from "react"
 import {
   SettingsModelsTab,
+  type ConnectionControls,
   type AliasValidationResult,
   type Catalogs,
   type LoadCatalog,
@@ -22,6 +23,7 @@ import { SettingsSidecarTab } from "./SettingsSidecarTab.tsx"
 export type SettingsTab = "models" | "sidecar"
 
 export interface SettingsViewProps {
+  readonly controls?: ConnectionControls
   readonly activeTab: SettingsTab
   readonly onTabChange: (tab: SettingsTab) => void
   readonly roster: ReadonlyArray<ProviderRosterEntry>
@@ -50,7 +52,7 @@ export interface SettingsViewProps {
 }
 
 const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsTab; readonly label: string }> = [
-  { id: "models", label: "Models" },
+  { id: "models", label: "Models & Providers" },
   { id: "sidecar", label: "Sidecar" },
 ]
 
@@ -105,6 +107,7 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
           }
         >
           <SettingsModelsTab
+            controls={props.controls}
             roster={roster}
             hasLoadedProviders={hasLoadedProviders}
             providerLoadStatus={providerLoadStatus}

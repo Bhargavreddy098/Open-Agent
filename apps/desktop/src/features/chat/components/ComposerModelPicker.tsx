@@ -45,13 +45,7 @@ export function ComposerModelPicker({
   const groups = connected
     .map((provider) => {
       const entry = catalogs[provider.providerId]
-      const catalogIds = entry?.catalog?.models.map(({ id }) => id) ?? []
-      const ids =
-        catalogIds.length > 0
-          ? catalogIds
-          : provider.defaultModel
-            ? [provider.defaultModel]
-            : []
+      const ids = entry?.error || entry?.catalog?.stale ? [] : entry?.catalog?.models.map(({ id }) => id) ?? []
       const models = ids.filter((id) =>
         `${provider.displayName} ${provider.canonicalName} ${provider.providerId} ${id}`
           .toLowerCase()
@@ -182,7 +176,7 @@ export function ComposerModelPicker({
 
   const triggerLabel = target
     ? `${target.provider.displayName} / ${target.model}`
-    : "No model ready"
+    : "Select model"
 
   return (
     <Popover

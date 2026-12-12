@@ -1,13 +1,15 @@
-import type { AIClient, ModelRecord } from "@openagent/ai"
+import { Secret, type AIClient, type ModelRecord } from "@openagent/ai"
 import { bifrost } from "@openagent/ai/providers"
 
 export interface ModelResolutionInput {
+  readonly connectionId?: string
   readonly provider?: string
   readonly model?: string
   readonly baseURL?: string
 }
 
 export interface ModelResolverOptions {
+  readonly resolveCredential?: (id: string, model: string) => Promise<{ providerId: string; apiKey: Secret }>
   readonly defaultModelId?: string
   readonly env?: Readonly<Record<string, string | undefined>>
 }
@@ -28,35 +30,42 @@ export const isSupportedProvider = (value: string): value is "bifrost" => value 
 
 export function gatewayConfig(options: ModelResolverOptions = {}) {
   const env = options.env ?? process.env
-  const baseURL = env.BIFROST_BASE_URL?.trim().replace(/\/+$/, "")
+
   const apiKey = env.BIFROST_VIRTUAL_KEY?.trim()
   const defaultModel = (options.defaultModelId ?? env.OPENAGENT_DEFAULT_MODEL)?.trim()
   if (!apiKey) {
     throw new SidecarRequestError(400, "MODEL_NOT_CONFIGURED", "Missing BIFROST_VIRTUAL_KEY configuration")
   }
+  return { baseURL: inferenceURL(env), apiKey, defaultModel }
+}
+
+function inferenceURL(env: Readonly<Record<string, string | undefined>>) {
+  const baseURL = env.BIFROST_BASE_URL?.trim().replace(/\/+$/, "")
   const url = baseURL && URL.canParse(baseURL) ? new URL(baseURL) : undefined
   if (!baseURL || !url || url.username || url.password || url.search || url.hash ||
       !(url.protocol === "https:" || (url.protocol === "http:" &&
         ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) {
     throw new SidecarRequestError(400, "INVALID_REQUEST", "Set BIFROST_BASE_URL to an HTTPS or loopback gateway URL")
   }
-  return { baseURL, apiKey, defaultModel }
+  return baseURL
 }
 
 export const resolveSidecarModel = async (
   input: ModelResolutionInput,
   options?: ModelResolverOptions,
 ): Promise<ModelRecord<"language", Record<string, unknown>>> => {
-  if (input.baseURL !== undefined || (input.provider !== undefined && !isSupportedProvider(input.provider))) {
-    throw new SidecarRequestError(400, "INVALID_REQUEST", "Only the configured Bifrost gateway is supported")
+  if (input.baseURL !== undefined || input.provider !== undefined) {
+    throw new SidecarRequestError(400, "INVALID_REQUEST", "Select a provider connection")
   }
-  const { baseURL, apiKey, defaultModel } = gatewayConfig(options)
-  const model = input.model?.trim() ?? defaultModel
-  if (!model) throw new SidecarRequestError(400, "MODEL_NOT_CONFIGURED", "Model is required for Bifrost")
-  return bifrost({ baseURL, apiKey }).model(model)
-}
-
-export interface SidecarRuntimeConfig {
-  readonly client: AIClient
-  readonly resolverOptions: ModelResolverOptions
+  const model = input.model?.trim()
+  if (!input.connectionId || !model || !options?.resolveCredential) {
+    throw new SidecarRequestError(400, "MODEL_NOT_CONFIGURED", "Select a connected provider and model")
+  }
+  const baseURL = inferenceURL(options.env ?? process.env)
+  try {
+    const { providerId, apiKey } = await options.resolveCredential(input.connectionId, model)
+    return bifrost({ baseURL, apiKey: Secret.value(apiKey) }).model(providerId + "/" + model)
+  } catch {
+    throw new SidecarRequestError(403, "MODEL_NOT_ALLOWED", "Connection or model unavailable")
+  }
 }

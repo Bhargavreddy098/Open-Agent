@@ -1,3 +1,5 @@
+export * from "./connections.ts"
+
 export interface SidecarConnection {
   readonly baseUrl: string
   readonly token: string
@@ -218,6 +220,7 @@ export interface DiscoveredModelRecord {
 }
 
 export interface DiscoveredModelCatalog {
+  readonly stale?: boolean
   readonly providerId: string
   readonly models: ReadonlyArray<DiscoveredModelRecord>
   readonly fetchedAt: number

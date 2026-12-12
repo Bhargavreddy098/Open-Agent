@@ -228,7 +228,7 @@ export function useChatSession(deps: {
       !controller.signal.aborted
 
     const requestPayload = {
-      provider: target.providerId,
+      connectionId: target.providerId,
       model: target.model,
       ...(history.length > 0
         ? { messages: [...history, { role: "user" as const, content: trimmed }] }

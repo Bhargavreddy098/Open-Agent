@@ -2,7 +2,9 @@ import { ensureDomGlobals } from "./dom-env.ts"
 
 ensureDomGlobals()
 
-await import("./setup.ts")
+const { cleanupDesktopTest } = await import("./setup.ts")
+const { afterEach } = await import("bun:test")
+afterEach(cleanupDesktopTest)
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { StrictMode } = await import("react")
@@ -24,7 +26,7 @@ import type {
 const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
-describe("Bifrost model settings", () => {
+describe("Provider settings", () => {
   test("renders Sidecar diagnostics panel, serializes restart, handles error/stopped states, and enforces zero-call browser preview (US6)", async () => {
     let conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50540", token: "tok-s1" }
     let status: SidecarStatus = { state: "error", port: null, restartCount: 2, lastError: "Sidecar exited unexpectedly" }
@@ -49,7 +51,7 @@ describe("Bifrost model settings", () => {
 
     const fetchMock = createFetchStub(async (input) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers: [] })
+      if (path === "/v1/provider-connections") return Response.json({ connections: [] })
       return new Response("not found", { status: 404 })
     })
 
@@ -120,7 +122,7 @@ describe("Bifrost model settings", () => {
     expect(psw.getByText("Unavailable")).toBeTruthy()
     expect(psw.getByText("Unavailable in browser preview")).toBeTruthy()
     expect(psw.queryByRole("button", { name: "Restart Sidecar" })).toBeNull()
-    fireEvent.click(psw.getByRole("button", { name: "Models" }))
+    fireEvent.click(psw.getByRole("button", { name: "Models & Providers" }))
     expect(psw.getAllByText("Browser preview").length).toBeGreaterThanOrEqual(1)
     expect(previewIpcCalls).toBe(0)
     expect(previewFetchCalls).toBe(0)
@@ -153,7 +155,7 @@ describe("Bifrost model settings", () => {
 
     const fetchMock = createFetchStub(async (input) => {
       const url = new URL(String(input))
-      if (url.pathname === "/v1/providers") {
+      if (url.pathname === "/v1/provider-connections") {
         listCalls += 1
         if (shouldFail) {
           return new Response(
@@ -161,11 +163,11 @@ describe("Bifrost model settings", () => {
             { status: 500, headers: { "Content-Type": "application/json" } },
           )
         }
-        return Response.json({ providers })
+        return Response.json({ connections: providers.map(connectionFixture) })
       }
-      if (url.pathname === "/v1/providers/bifrost/models") {
+      if (url.pathname === "/v1/provider-connections/bifrost/models") {
         return Response.json({
-          providerId: "bifrost",
+          stale: false, providerId: "bifrost",
           models: [{ id: "gpt-4o", provider: "bifrost", kind: "language" }],
           fetchedAt: Date.now(),
           source: "remote",
@@ -182,7 +184,7 @@ describe("Bifrost model settings", () => {
 
     // Chat empty state shows explicit error + Retry instead of zero-connected-providers copy
     expect(await view.findByText(/could not load providers/i)).toBeTruthy()
-    expect(view.getByText(/sidecar vault unavailable/i)).toBeTruthy()
+    expect(view.getByText(/secure storage/i)).toBeTruthy()
     expect(view.queryByText(/connect a provider and select a model in settings/i)).toBeNull()
     expect(view.getByRole("button", { name: "Retry" })).toBeTruthy()
 
@@ -190,17 +192,17 @@ describe("Bifrost model settings", () => {
     fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
     const sw = within(await view.findByRole("dialog", { name: "Settings" }))
     expect(sw.getByText(/could not load providers/i)).toBeTruthy()
-    expect(within(sw.getByRole("tabpanel", { name: "Models" })).getByText(/sidecar vault unavailable/i)).toBeTruthy()
+    expect(within(sw.getByRole("tabpanel", { name: "Models & Providers" })).getByText(/secure storage/i)).toBeTruthy()
 
     shouldFail = false
     const callsBeforeRetry = listCalls
     fireEvent.click(sw.getByRole("button", { name: "Retry" }))
     await waitFor(() => expect(listCalls).toBeGreaterThan(callsBeforeRetry))
     await waitFor(() => expect(sw.queryByText(/could not load providers/i)).toBeNull())
-    expect(await sw.findByText("gpt-4o")).toBeTruthy()
+    fireEvent.click(await sw.findByText("Show models"))
+    fireEvent.click(await sw.findByText("gpt-4o"))
 
     // Return to Chat -> target is ready and error is gone
-    fireEvent.click(sw.getByRole("button", { name: "Close" }))
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     view.unmount()
   })
@@ -365,57 +367,6 @@ describe("Bifrost model settings", () => {
       expect(strictHook.result.current.aliases.bifrost).toBe("Primary Gateway")
       expect(strictHook.result.current.persistenceWarning).toBeTruthy()
       strictHook.unmount()
-
-      // UI renders non-blocking warning while still allowing manual model selection to succeed
-      const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50570", token: "tok-alias-warn" }
-      const status: SidecarStatus = { state: "running", port: 50570, restartCount: 0, lastError: null }
-      const ipc: SidecarIpcBridge = {
-        getSidecarConnection: async () => conn,
-        getSidecarStatus: async () => status,
-        restartSidecar: async () => conn,
-        openExternalUrl: async () => {},
-      }
-      const providers: ReadonlyArray<ProviderSummary> = [
-        {
-          providerId: "bifrost",
-          name: "Bifrost",
-          source: "builtin",
-          authMode: "none",
-          supportedAuthModes: ["apiKey"],
-          status: "connected",
-        },
-      ]
-      const fetchMock = createFetchStub(async (input) => {
-        const url = new URL(String(input))
-        if (url.pathname === "/v1/providers") return Response.json({ providers })
-
-        if (url.pathname === "/v1/providers/bifrost/models/refresh") {
-          return Response.json({
-            providerId: "bifrost",
-            models: [{ id: "gpt-4o", provider: "bifrost", kind: "language" }],
-            fetchedAt: Date.now(),
-            source: "remote",
-          })
-        }
-        return new Response("not found", { status: 404 })
-      })
-
-      const view = render(
-        <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
-          <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
-        </Theme>,
-      )
-      const sw = within(await view.findByRole("dialog", { name: "Settings" }))
-      const nameInput = await sw.findByLabelText("Gateway display name") as HTMLInputElement
-      fireEvent.change(nameInput, { target: { value: "Alias Fail Test" } })
-      fireEvent.blur(nameInput)
-      expect(await sw.findByText(/could not save provider display name/i)).toBeTruthy()
-
-      expect(sw.queryByText(/OAuth|API key/i)).toBeNull()
-      fireEvent.change(sw.getByLabelText("Model ID"), { target: { value: "custom/model" } })
-      fireEvent.click(sw.getByRole("button", { name: "Use in chat" }))
-      await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("custom/model"))
-      view.unmount()
     } finally {
       if (origStorageDesc) {
         Object.defineProperty(globalThis, "localStorage", origStorageDesc)
@@ -429,4 +380,67 @@ describe("Bifrost model settings", () => {
     }
   })
 
+})
+
+function connectionFixture(p: { providerId: string; name: string; status: string }) {
+  return { id: p.providerId, displayName: p.name, providerId: "openai", status: p.status, kind: "builtin", modelIds: ["gpt-4o"] }
+}
+
+test("custom connection uses the live catalog and never replays a lost creation response", async () => {
+  const conn = { baseUrl: "http://127.0.0.1:50000", token: "test" }
+  const ipc: SidecarIpcBridge = {
+    getSidecarConnection: async () => conn, restartSidecar: async () => conn,
+    getSidecarStatus: async () => ({ state: "running", restartCount: 0 }), openExternalUrl: async () => {},
+  }
+  const sent: unknown[] = []
+  const fetchImpl = createFetchStub(async (url, init) => {
+    if (String(url).endsWith("/catalog")) return Response.json({ providers: [
+      { id: "azure", displayName: "Azure", kind: "builtin", configured: true },
+      { id: "openai", displayName: "OpenAI", kind: "builtin", configured: true },
+    ] })
+    if (init?.method === "POST") {
+      sent.push(JSON.parse(String(init.body)))
+      throw new Error("response lost")
+    }
+    return Response.json({ connections: [] })
+  })
+  const view = render(<Theme theme={themes[defaultThemeSlug]} mode="system">
+    <App ipc={ipc} fetchImpl={fetchImpl} defaultProvidersOpen />
+  </Theme>)
+  try {
+    const sw = within(await view.findByRole("dialog", { name: "Settings" }))
+    const azure = await sw.findByRole("button", { name: /Azure/ })
+    expect(azure.hasAttribute("disabled") || azure.getAttribute("aria-disabled") === "true").toBe(true)
+    expect(sw.getByRole("button", { name: "OpenAI" })).toBeTruthy()
+    fireEvent.click(sw.getByRole("button", { name: /Add Custom Provider/ }))
+    for (const [label, value] of [["Provider identifier", "router"], ["Display name", "My Router"],
+      ["Base URL", "https://example.com"], ["API key", "private-fixture"]] as const) {
+      fireEvent.change(sw.getByLabelText(label), { target: { value } })
+    }
+    fireEvent.click(sw.getByRole("button", { name: "Connect & Fetch Models" }))
+    await sw.findByText(/Could not confirm/)
+    expect(sent).toEqual([{ providerId: "router", displayName: "My Router", baseURL: "https://example.com",
+      customBaseProvider: "openai", apiKey: "private-fixture" }])
+    expect(sw.queryByLabelText("API key")).toBeNull()
+    expect(view.container.innerHTML).not.toContain("private-fixture")
+  } finally { view.unmount() }
+})
+
+test("same-name models stay bound to the selected connection and reject stale or removed models", async () => {
+  const { resolveEffectiveChatTarget } = await import("../src/features/chat/index.ts")
+  const { buildProviderRoster } = await import("../src/features/providers/index.ts")
+  const roster = buildProviderRoster(["a", "b"].map(providerId => ({
+    name: providerId, providerId, status: "connected", authMode: "apiKey", supportedAuthModes: ["apiKey"], source: "builtin",
+  })), {})
+  const entry = (provider: string) => ({ isLoading: false, catalog: { providerId: provider, fetchedAt: 1, source: "remote" as const,
+    models: [{ provider, id: "same", kind: "language" as const }] } })
+  const catalogs = { a: entry("a"), b: entry("b") }
+  const selection = { provider: "b", model: "same" }
+  expect(resolveEffectiveChatTarget(roster, selection, catalogs)?.provider.providerId).toBe("b")
+  expect(resolveEffectiveChatTarget(roster.slice(0, 1), selection, catalogs)).toBeUndefined()
+  expect(resolveEffectiveChatTarget(roster, undefined, catalogs)).toBeUndefined()
+  for (const change of [{ stale: true }, { models: [] }]) {
+    expect(resolveEffectiveChatTarget(roster, selection, { ...catalogs, b: { isLoading: false,
+      catalog: { ...catalogs.b.catalog, ...change } } })).toBeUndefined()
+  }
 })

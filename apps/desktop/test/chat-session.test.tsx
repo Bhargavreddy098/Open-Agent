@@ -2,7 +2,9 @@ import { ensureDomGlobals } from "./dom-env.ts"
 
 ensureDomGlobals()
 
-await import("./setup.ts")
+const { cleanupDesktopTest } = await import("./setup.ts")
+const { afterEach } = await import("bun:test")
+afterEach(cleanupDesktopTest)
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
@@ -82,7 +84,7 @@ describe("App-owned chat session (US1)", () => {
       pendingSend = result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "  First turn  ")
     })
     expect(result.current.status).toBe("streaming")
-    expect(sentRequests[0]).toEqual({ provider: "bifrost", model: "gpt-4o", prompt: "First turn" })
+    expect(sentRequests[0]).toEqual({ connectionId: "bifrost", model: "gpt-4o", prompt: "First turn" })
 
     // Duplicate send while streaming is ignored
     await act(async () => {
@@ -117,7 +119,7 @@ describe("App-owned chat session (US1)", () => {
     })
     expect(result.current.usage).toBeUndefined()
     expect(sentRequests[1]).toEqual({
-      provider: "bifrost",
+      connectionId: "bifrost",
       model: "gpt-4o",
       messages: [
         { role: "user", content: "First turn" },
@@ -168,10 +170,10 @@ describe("App-owned chat session (US1)", () => {
     let streamHandle!: ReturnType<typeof createControlledStream>
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers: [provider] })
-      if (path === "/v1/providers/bifrost/models") {
+      if (path === "/v1/provider-connections") return Response.json({ connections: [provider].map(connectionFixture) })
+      if (path === "/v1/provider-connections/bifrost/models") {
         return Response.json({
-          providerId: "bifrost",
+          stale: false, providerId: "bifrost",
           models: [{ id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" }],
           fetchedAt: Date.now(),
           source: "remote",
@@ -194,6 +196,7 @@ describe("App-owned chat session (US1)", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = (await view.findByPlaceholderText("Ask OpenAgent…")) as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "Stream across surfaces" } })
@@ -457,3 +460,15 @@ describe("App-owned chat session (US1)", () => {
     unmount()
   })
 })
+
+function connectionFixture(p: { providerId: string; name: string; status: string }) {
+  return { id: p.providerId, displayName: p.name, providerId: "openai", status: p.status, kind: "builtin", modelIds: ["gpt-4o"] }
+}
+
+async function chooseFixtureModel(view: ReturnType<typeof render>) {
+  const trigger = view.getByRole("button", { name: /select model/i })
+  await waitFor(() => expect(trigger.hasAttribute("disabled") || trigger.getAttribute("aria-disabled") === "true").toBe(false))
+  fireEvent.click(trigger)
+  const picker = within(await view.findByRole("dialog", { name: /select model and provider/i }))
+  fireEvent.click(await picker.findByText("gpt-4o"))
+}

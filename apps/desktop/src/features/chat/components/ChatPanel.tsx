@@ -64,6 +64,7 @@ export function ChatPanel({
   })
 
   const latestRef = useRef({
+    roster,
     isModelPickerOpen,
     isRuntimeReady,
     session,
@@ -71,6 +72,7 @@ export function ChatPanel({
     onOpenModelSettings,
   })
   latestRef.current = {
+    roster,
     isModelPickerOpen,
     isRuntimeReady,
     session,
@@ -90,7 +92,7 @@ export function ChatPanel({
         latest.session.status === "idle"
       ) {
         event.preventDefault()
-        if (latest.target) setIsModelPickerOpen((open) => !open)
+        if (latest.roster.some(p => p.status === "connected")) setIsModelPickerOpen((open) => !open)
         else latest.onOpenModelSettings()
       } else if (
         event.key === "Escape" &&

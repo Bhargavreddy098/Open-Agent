@@ -55,7 +55,7 @@ To remove this block, run `astryx init --remove-agents`, which removes it from t
 - **Zero Raw Secret Retention**: Never persist, cache in state/storage, log, or display raw API keys, OAuth access/refresh tokens, or `clientSecret` values in React components; transient API key inputs must clear immediately on submission.
 - **Native Shell Authority**: Communicate with `@openagent/ai` exclusively through the authenticated Bun sidecar (`apps/sidecar`) over HTTP/SSE, and delegate native lifecycle or external URL launching strictly through typed Tauri IPC commands in `src/transport/tauri-ipc.ts`.
 
-## Frontend Governance & Verification Standards (Constitution v1.5.0)
+## Frontend Governance & Verification Standards (Constitution v1.6.0)
 
 All edits under `apps/desktop` MUST satisfy Constitution Core Principles I–VIII and Frontend Principles I–X:
 

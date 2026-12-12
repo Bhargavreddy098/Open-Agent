@@ -16,118 +16,31 @@ describe("Sidecar Bifrost model resolution", () => {
         expect(isSupportedProvider("bifrost")).toBe(true)
     })
 
-    test("resolves a gateway model using trusted configuration", async () => {
-        const model = await resolveSidecarModel(
-            {
-                provider: "bifrost",
-                model: "custom-provider/example-model",
-            },
-            { env },
-        )
+    const resolveCredential = async (id: string, model: string) => {
+        if (id !== "mine" || model !== "deepseek/model-a") throw new Error()
+        return { providerId: "tokenrouter", apiKey: Secret.make("scoped") }
+    }
+    const options = { env, resolveCredential }
+    const target = { connectionId: "mine", model: "deepseek/model-a" }
 
+    test("routes nested IDs with the scoped credential", async () => {
+        const model = await resolveSidecarModel(target, options)
         expect(model.provider).toBe("bifrost")
-        expect(model.id).toBe("custom-provider/example-model")
-        expect(model.api.name).toBe("chat-completions")
+        expect(model.id).toBe("tokenrouter/deepseek/model-a")
         expect(model.baseURL).toBe(env.BIFROST_BASE_URL)
-        expect(Secret.isSecret(model.apiKey)).toBe(true)
-
-        const compiled = compileRequest({
-            model,
-            prompt: "Hello",
-        })
-
+        expect(Secret.isSecret(model.apiKey) && Secret.value(model.apiKey)).toBe("scoped")
+        const compiled = compileRequest({ model, prompt: "hello" })
         expect(compiled.headers["x-bf-vk"]).toBe("<redacted>")
         expect(compiled.headers.authorization).toBeUndefined()
     })
 
-    test("supports dynamic model selection", async () => {
-        const modelIds = [
-            "openai/example-model",
-            "anthropic/example-model",
-            "gemini/example-model",
-            "custom-provider/example-model",
-        ]
-
-        for (const modelId of modelIds) {
-            const model = await resolveSidecarModel(
-                {
-                    provider: "bifrost",
-                    model: modelId,
-                },
-                { env },
-            )
-
-            expect(model.id).toBe(modelId)
+    test("never falls back to a global credential", async () => {
+        for (const input of [{}, { model: "example" }, { ...target, connectionId: "other" },
+            { ...target, model: "other" }, { ...target, baseURL: "https://untrusted.example" },
+            { ...target, provider: "bifrost" }, { ...target, provider: "openai" }]) {
+            await expect(resolveSidecarModel(input, options)).rejects.toThrow()
         }
-    })
-
-    test("rejects request-level gateway URL overrides", async () => {
-        await expect(
-            resolveSidecarModel(
-                {
-                    provider: "bifrost",
-                    model: "custom/example-model",
-                    baseURL: "https://untrusted.example/v1",
-                },
-                { env },
-            ),
-        ).rejects.toMatchObject({
-            status: 400,
-            code: "INVALID_REQUEST",
-        })
-    })
-
-    test("rejects missing virtual key", async () => {
-        await expect(
-            resolveSidecarModel(
-                {
-                    provider: "bifrost",
-                    model: "custom/example-model",
-                },
-                {
-                    env: {
-                        BIFROST_BASE_URL: env.BIFROST_BASE_URL,
-                    },
-                },
-            ),
-        ).rejects.toMatchObject({
-            status: 400,
-            code: "MODEL_NOT_CONFIGURED",
-        })
-    })
-
-    test("rejects missing gateway URL", async () => {
-        await expect(
-            resolveSidecarModel(
-                {
-                    provider: "bifrost",
-                    model: "custom/example-model",
-                },
-                {
-                    env: {
-                        BIFROST_VIRTUAL_KEY: env.BIFROST_VIRTUAL_KEY,
-                    },
-                },
-            ),
-        ).rejects.toMatchObject({
-            status: 400,
-            code: "INVALID_REQUEST",
-        })
-    })
-
-    test("rejects direct providers even with credentials and defaults", async () => {
-        for (const provider of ["openai", "anthropic", "google", "openai-compatible", "anthropic-compatible", "plugin"]) {
-            expect(isSupportedProvider(provider)).toBe(false)
-            await expect(resolveSidecarModel({ provider, model: "test" }, {
-                env: { ...env, OPENAI_API_KEY: "test" },
-            })).rejects.toMatchObject({ code: "INVALID_REQUEST" })
-        }
-    })
-
-    test("defaults to the gateway and refuses a missing virtual key", async () => {
-        expect((await resolveSidecarModel({}, { env, defaultModelId: "custom/test" })).provider).toBe("bifrost")
-        await expect(resolveSidecarModel({ model: "test" }, {
-            env: { OPENAI_API_KEY: "test" },
-        })).rejects.toMatchObject({ code: "MODEL_NOT_CONFIGURED" })
+        await expect(resolveSidecarModel(target, { env })).rejects.toThrow()
+        await expect(resolveSidecarModel(target, { resolveCredential, env: {} })).rejects.toThrow()
     })
 })

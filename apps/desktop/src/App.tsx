@@ -10,14 +10,13 @@ import { SettingsDialog, type PanelId } from "./features/settings/index.ts"
 import {
   buildProviderRoster,
   useModelCatalogs,
+  useProviderConnections,
   useProviderAliases,
 } from "./features/providers/index.ts"
 import { ErrorBoundary, Sidebar } from "./components/index.ts"
 import { isMacPlatform } from "./platform/index.ts"
 import { createSidecarClient, createTauriIpcBridge, type SidecarIpcBridge } from "./transport/index.ts"
 import type {
-  ProviderLoadStatus,
-  ProviderSummary,
   SidecarStatus,
 } from "./contracts/index.ts"
 
@@ -33,10 +32,6 @@ export interface AppProps {
 export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps): React.JSX.Element {
   const [surface, setSurface] = useState<Surface>(defaultProvidersOpen ? "settings" : "chat")
   const [settingsPanel, setSettingsPanel] = useState<PanelId>("models")
-  const [providers, setProviders] = useState<ReadonlyArray<ProviderSummary>>([])
-  const [providerLoadStatus, setProviderLoadStatus] = useState<ProviderLoadStatus>("idle")
-  const [providerLoadError, setProviderLoadError] = useState<string>()
-  const hasLoadedProviders = providerLoadStatus === "success"
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [selection, setSelection] = useState<ChatModelSelection | undefined>()
   const [status, setStatus] = useState<SidecarStatus>({ state: "starting", restartCount: 0 })
@@ -98,30 +93,17 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
     }
   }, [ipcBridge, isPreview, isRestarting])
 
-  const reloadProviders = useCallback(
-    async (isCurrent: () => boolean = () => true): Promise<void> => {
-      if (isCurrent()) {
-        setProviderLoadStatus("loading")
-        setProviderLoadError(undefined)
-      }
-      try {
-        const next = await client.listProviders()
-        if (isCurrent()) {
-          setProviders(next.filter((provider) => provider.providerId === "bifrost"))
-          setProviderLoadStatus("success")
-          setProviderLoadError(undefined)
-        }
-      } catch (error: unknown) {
-        if (isCurrent()) {
-          setProviderLoadStatus("error")
-          setProviderLoadError(
-            error instanceof Error ? error.message : "Could not load providers from the local runtime",
-          )
-        }
-      }
-    },
-    [client],
-  )
+  const controls = useProviderConnections(client, clearAllCatalogs)
+  const { providers, providerLoadStatus, reloadProviders } = controls
+  const hasLoadedProviders = providerLoadStatus === "success"
+  const providerLoadError = providerLoadStatus === "error" ? "Check provider management and secure storage." : undefined
+
+  useEffect(() => {
+    if (!selection || !hasLoadedProviders) return
+    const entry = catalogs[selection.provider]
+    if (!providers.some(p => p.providerId === selection.provider) ||
+      (entry?.catalog && !entry.catalog.models.some(m => m.id === selection.model))) setSelection(undefined)
+  }, [selection, hasLoadedProviders, providers, catalogs])
 
   useEffect(() => {
     if (isPreview || status.state !== "running") return
@@ -147,8 +129,8 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
   )
 
   const effectiveTarget = useMemo(
-    () => resolveEffectiveChatTarget(roster, selection, catalogs),
-    [roster, selection, catalogs],
+    () => controls.busy || status.state !== "running" ? undefined : resolveEffectiveChatTarget(roster, selection, catalogs),
+    [roster, selection, catalogs, controls.busy, status.state],
   )
 
   const handleUseModelInChat = useCallback((providerId: string, modelId: string): void => {
@@ -172,7 +154,6 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
       client.clearCachedConnection()
       clearAllCatalogs()
       setRestartVersion((version) => version + 1)
-      await reloadProviders()
     } catch (error: unknown) {
       setRestartError(error instanceof Error ? error.message : "Could not restart the sidecar")
     } finally {
@@ -257,6 +238,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
         onActivePanelChange={setSettingsPanel}
         runtime={{
           roster,
+          controls,
           hasLoadedProviders,
           providerLoadStatus,
           providerLoadError,

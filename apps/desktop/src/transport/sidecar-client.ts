@@ -1,3 +1,5 @@
+import { parseConnections, parseProviderCatalog, parseModels, type ProviderCatalogResponse,
+  type ProviderConnection, type ConnectionInput } from "../contracts/index.ts"
 import type {
   DiscoveredModelCatalog,
   ProviderSummary,
@@ -9,6 +11,7 @@ import type {
 import type { SidecarIpcBridge } from "./tauri-ipc.ts"
 
 export type ChatStreamRequest = {
+  readonly connectionId?: string
   readonly system?: string
   readonly provider?: string
   readonly model?: string
@@ -36,6 +39,10 @@ export interface StreamChatOptions {
 }
 
 export interface SidecarClient {
+  listProviderCatalog(): Promise<ProviderCatalogResponse>
+  listConnections(): Promise<ProviderConnection[]>
+  connectProvider(input: ConnectionInput): Promise<void>
+  changeConnection(id: string, action: "rotate" | "recover" | "disconnect", apiKey?: string): Promise<void>
   streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void>
   runAgent(request: AgentRunRequest, options: StreamChatOptions): Promise<void>
   cancelAgentRun(runId: string): Promise<AgentRunCancelResult>
@@ -175,18 +182,20 @@ export const createSidecarClient = (deps: {
       const headers = normalizeSidecarHeaders(conn.token, init.body !== undefined, init.headers)
       return fetchFn(`${conn.baseUrl}${path}`, {
         method: init.method,
+        redirect: "error",
         headers,
         ...(init.body !== undefined ? { body: init.body } : {}),
         ...(init.signal !== undefined ? { signal: init.signal } : {}),
       })
     }
 
+    const mutation = path.startsWith("/v1/provider-connections") && init.method !== "GET"
     let response: Response
     let conn = await getConnection(false)
 
     try {
       response = await sendOnce(conn)
-      if (response.status === 401 && !init.signal?.aborted) {
+      if (response.status === 401 && !mutation && !init.signal?.aborted) {
         cachedConnection = null
         conn = await getConnection(true)
         response = await sendOnce(conn)
@@ -196,6 +205,7 @@ export const createSidecarClient = (deps: {
         return null
       }
       cachedConnection = null
+      if (mutation) throw new Error("Connection status unknown. Reload providers before retrying.")
       conn = await getConnection(true)
       response = await sendOnce(conn)
     }
@@ -314,20 +324,26 @@ export const createSidecarClient = (deps: {
       return data.providers
     },
 
+    async listProviderCatalog() {
+      return parseProviderCatalog(await requestJson("/v1/providers/catalog", "GET"))
+    },
+    async listConnections() {
+      return parseConnections(await requestJson("/v1/provider-connections", "GET"))
+    },
+    async connectProvider(input) {
+      await requestJson("/v1/provider-connections", "POST", input)
+    },
+    async changeConnection(id, action, apiKey) {
+      const path = "/v1/provider-connections/" + encodeURIComponent(id)
+      if (action === "disconnect") await requestJson(path, "DELETE")
+      else await requestJson(path + "/" + action, "POST", action === "rotate" ? { apiKey } : undefined)
+    },
     async listProviderModels(
       providerId: string,
       refresh = false,
     ): Promise<DiscoveredModelCatalog> {
-      if (refresh) {
-        return requestJson<DiscoveredModelCatalog>(
-          `/v1/providers/${encodeURIComponent(providerId)}/models/refresh`,
-          "POST",
-        )
-      }
-      return requestJson<DiscoveredModelCatalog>(
-        `/v1/providers/${encodeURIComponent(providerId)}/models`,
-        "GET",
-      )
+      const path = "/v1/provider-connections/" + encodeURIComponent(providerId) + "/models"
+      return parseModels(await requestJson(refresh ? path + "/refresh" : path, refresh ? "POST" : "GET"), providerId)
     },
 
     async streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void> {

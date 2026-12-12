@@ -2,7 +2,9 @@ import { ensureDomGlobals } from "./dom-env.ts"
 
 ensureDomGlobals()
 
-await import("./setup.ts")
+const { cleanupDesktopTest } = await import("./setup.ts")
+const { afterEach } = await import("bun:test")
+afterEach(cleanupDesktopTest)
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
@@ -96,12 +98,12 @@ describe("Desktop React streaming foundation", () => {
     const seenPayloads: Array<Record<string, unknown>> = []
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") {
-        return Response.json({ providers: [connectedProvider, disconnectedProvider] })
+      if (path === "/v1/provider-connections") {
+        return Response.json({ connections: [connectedProvider, disconnectedProvider].map(connectionFixture) })
       }
-      if (path === "/v1/providers/bifrost/models") {
+      if (path === "/v1/provider-connections/bifrost/models") {
         return Response.json({
-          providerId: "bifrost",
+          stale: false, providerId: "bifrost",
           models: [
             { id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" },
             { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "bifrost", kind: "language" },
@@ -128,8 +130,8 @@ describe("Desktop React streaming foundation", () => {
     )
 
     // Wait for provider + target readiness, then open upward searchable model picker (disconnected providers excluded)
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const pickerButton = await view.findByRole("button", { name: /select model/i })
+    await waitFor(() => expect(pickerButton.hasAttribute("disabled") || pickerButton.getAttribute("aria-disabled") === "true").toBe(false))
     fireEvent.click(pickerButton)
     const pickerDialog = await view.findByRole("dialog", { name: /select model and provider/i })
     expect(within(pickerDialog).getByText("Bifrost")).toBeTruthy()
@@ -165,7 +167,7 @@ describe("Desktop React streaming foundation", () => {
     expect(view.getByRole("button", { name: /copy/i })).toBeTruthy()
     expect(view.getByText("6 tokens")).toBeTruthy()
     expect(seenPayloads[0]).toEqual({
-      provider: "bifrost",
+      connectionId: "bifrost",
       model: "gpt-4o-mini",
       prompt: "Hello",
     })
@@ -198,9 +200,9 @@ describe("Desktop React streaming foundation", () => {
     const fetchUrls: Array<string> = []
     const fetchMock = createFetchStub(async (input) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/bifrost/models") {
-        return Response.json({ providerId: "bifrost", models: [], fetchedAt: Date.now(), source: "static-fallback" })
+      if (path === "/v1/provider-connections") return Response.json({ connections: [connectedProvider].map(connectionFixture) })
+      if (path === "/v1/provider-connections/bifrost/models") {
+        return Response.json({ stale: false, providerId: "bifrost", models: [{ id: "gpt-4o", provider: "bifrost", kind: "language" }], fetchedAt: Date.now(), source: "cache" })
       }
       fetchAttempt += 1
       fetchUrls.push(String(input))
@@ -222,6 +224,7 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Hello" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -243,9 +246,9 @@ describe("Desktop React streaming foundation", () => {
     const activeStreams: Array<ReturnType<typeof createControlledSseResponse>> = []
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/bifrost/models") {
-        return Response.json({ providerId: "bifrost", models: [], fetchedAt: Date.now(), source: "static-fallback" })
+      if (path === "/v1/provider-connections") return Response.json({ connections: [connectedProvider].map(connectionFixture) })
+      if (path === "/v1/provider-connections/bifrost/models") {
+        return Response.json({ stale: false, providerId: "bifrost", models: [{ id: "gpt-4o", provider: "bifrost", kind: "language" }], fetchedAt: Date.now(), source: "cache" })
       }
       init?.signal?.addEventListener(
         "abort",
@@ -266,6 +269,7 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Stop via Esc" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -328,7 +332,7 @@ describe("Desktop React streaming foundation", () => {
     const setupButton = previewView.getByRole("button", { name: /choose a model/i })
     fireEvent.click(setupButton)
     const settingsDialog = await previewView.findByRole("dialog", { name: "Settings" })
-    expect(within(settingsDialog).getByRole("tabpanel", { name: "Models" })).toBeTruthy()
+    expect(within(settingsDialog).getByRole("tabpanel", { name: "Models & Providers" })).toBeTruthy()
     expect(fetches).toBe(0)
   })
 
@@ -382,10 +386,10 @@ describe("Desktop React streaming foundation", () => {
 
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/bifrost/models") {
+      if (path === "/v1/provider-connections") return Response.json({ connections: [connectedProvider].map(connectionFixture) })
+      if (path === "/v1/provider-connections/bifrost/models") {
         return Response.json({
-          providerId: "bifrost",
+          stale: false, providerId: "bifrost",
           models: [{ id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" }],
           fetchedAt: Date.now(),
           source: "remote",
@@ -418,6 +422,7 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Mid-stream restart" } })
@@ -467,10 +472,10 @@ describe("Desktop React streaming foundation", () => {
     let activeStream!: ReturnType<typeof createControlledSseResponse>
     const fetchMock = createFetchStub(async (input) => {
       const path = new URL(String(input)).pathname
-      if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/bifrost/models") {
+      if (path === "/v1/provider-connections") return Response.json({ connections: [connectedProvider].map(connectionFixture) })
+      if (path === "/v1/provider-connections/bifrost/models") {
         return Response.json({
-          providerId: "bifrost",
+          stale: false, providerId: "bifrost",
           models: [
             { id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" },
             { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "bifrost", kind: "language" },
@@ -500,6 +505,7 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
+    await chooseFixtureModel(view)
     await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Turn 1" } })
@@ -535,3 +541,15 @@ describe("Desktop React streaming foundation", () => {
     view.unmount()
   })
 })
+
+function connectionFixture(p: { providerId: string; name: string; status: string }) {
+  return { id: p.providerId, displayName: p.name, providerId: "openai", status: p.status, kind: "builtin", modelIds: ["gpt-4o"] }
+}
+
+async function chooseFixtureModel(view: ReturnType<typeof render>) {
+  const trigger = view.getByRole("button", { name: /select model/i })
+  await waitFor(() => expect(trigger.hasAttribute("disabled") || trigger.getAttribute("aria-disabled") === "true").toBe(false))
+  fireEvent.click(trigger)
+  const picker = within(await view.findByRole("dialog", { name: /select model and provider/i }))
+  fireEvent.click(await picker.findByText("gpt-4o"))
+}

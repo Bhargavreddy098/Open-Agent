@@ -19,6 +19,7 @@ export interface ChatStreamPayload {
   readonly prompt?: string
   readonly messages?: ReadonlyArray<ChatInputMessage>
   readonly system?: string
+  readonly connectionId?: string
   readonly provider?: string
   readonly model?: string
   readonly baseURL?: string
@@ -205,6 +206,10 @@ const parseBaseChatRequest = (
     system = decoded.system
   }
 
+  const { connectionId } = decoded
+  if (connectionId !== undefined && (typeof connectionId !== "string" || !/^[a-z0-9_-]{1,64}$/.test(connectionId))) {
+    throw new SidecarRequestError(400, "INVALID_REQUEST", "Invalid connection ID")
+  }
   let provider: string | undefined
   if (decoded.provider !== undefined) {
     if (typeof decoded.provider !== "string" || !VALID_PROVIDER_ID_PATTERN.test(decoded.provider)) {
@@ -239,6 +244,7 @@ const parseBaseChatRequest = (
       ...(prompt !== undefined ? { prompt } : {}),
       ...(messages !== undefined ? { messages } : {}),
       ...(system !== undefined ? { system } : {}),
+      ...(connectionId !== undefined ? { connectionId } : {}),
       ...(provider !== undefined ? { provider } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(baseURL !== undefined ? { baseURL } : {}),

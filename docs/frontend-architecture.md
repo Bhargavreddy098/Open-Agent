@@ -74,3 +74,11 @@ Dependency direction is `App → features → transport → contracts`, with `fe
 | AI14 | Sandbox synchronization | UI depends on runtime readiness or teardown | Project sidecar-owned status with identity and explicit unavailable states | Polling adds load and events can lag; avoid treating stale ready as authorization | Deliver a stale ready event after teardown and verify execution stays denied. |
 | AI15 | Untrusted AI content | Model, tool or workspace text reaches views or actions | Render content as data and authorize effects at the runtime boundary | Rich rendering needs sanitization; avoid treating generated instructions as approval | Render inert markup and simulated tool instructions; assert zero script or unauthorized effects. |
 | AI16 | Run budgets and telemetry | Runs consume tokens, time, tools or storage | Enforce bounded resources in the runtime and emit redacted terminal reasons | Strict caps truncate useful work; avoid UI-only limits or prompt logging | Exceed each configured budget and assert bounded work, cleanup and a correlated reason. |
+
+## Models and providers
+
+[Provider connections](provider-connections.md) use a single authenticated Sidecar. The App owns the current connection and model selection. The provider hooks own connection reads and mutations, transient search and catalog refresh. The roster and picker use the opaque connection ID as their grouping key. The visible name comes from connection metadata. Only an explicit selection in a current catalog enables sending.
+
+The password input is mounted only while editing. A mutation clears the input, disables duplicate submission and reloads the connection list even on an ambiguous response. Catalog registration cannot enable inference. The transport validates public records, and the Sidecar checks the selected model again before reading its scoped credential. The agent runtime receives a resolved SDK model.
+
+The Settings panel uses Astryx stacks, labeled inputs and buttons. Search filters by display name or provider identifier. The compatible API choice exposes pressed state. A separate confirmation precedes disconnect. Model lists have bounded overflow, stale entries are disabled and errors are announced.
