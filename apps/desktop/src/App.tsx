@@ -11,13 +11,11 @@ import {
   buildProviderRoster,
   useModelCatalogs,
   useProviderAliases,
-  useProviderAuthSession,
 } from "./features/providers/index.ts"
 import { ErrorBoundary, Sidebar } from "./components/index.ts"
 import { isMacPlatform } from "./platform/index.ts"
 import { createSidecarClient, createTauriIpcBridge, type SidecarIpcBridge } from "./transport/index.ts"
 import type {
-  DiscoveredModelCatalog,
   ProviderLoadStatus,
   ProviderSummary,
   SidecarStatus,
@@ -35,9 +33,6 @@ export interface AppProps {
 export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps): React.JSX.Element {
   const [surface, setSurface] = useState<Surface>(defaultProvidersOpen ? "settings" : "chat")
   const [settingsPanel, setSettingsPanel] = useState<PanelId>("models")
-  const [selectedProviderId, setSelectedProviderId] = useState<string | undefined>()
-  const [hasManualProviderSelection, setHasManualProviderSelection] = useState(false)
-  const [hasAppliedConnectedDefault, setHasAppliedConnectedDefault] = useState(false)
   const [providers, setProviders] = useState<ReadonlyArray<ProviderSummary>>([])
   const [providerLoadStatus, setProviderLoadStatus] = useState<ProviderLoadStatus>("idle")
   const [providerLoadError, setProviderLoadError] = useState<string>()
@@ -58,7 +53,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
       }),
     [ipcBridge, fetchImpl],
   )
-  const { catalogs, loadCatalog, clearCatalog, clearAllCatalogs } = useModelCatalogs(client)
+  const { catalogs, loadCatalog, clearAllCatalogs } = useModelCatalogs(client)
   const { aliases, persistenceWarning, commitAlias, clearPersistenceWarning } = useProviderAliases()
   const session = useChatSession({ client: () => client })
   const isRestartingRef = useRef(false)
@@ -112,7 +107,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
       try {
         const next = await client.listProviders()
         if (isCurrent()) {
-          setProviders(next)
+          setProviders(next.filter((provider) => provider.providerId === "bifrost"))
           setProviderLoadStatus("success")
           setProviderLoadError(undefined)
         }
@@ -147,7 +142,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
   }, [providers, catalogs, loadCatalog, status.state, isRestarting, isPreview])
 
   const roster = useMemo(
-    () => buildProviderRoster(providers, catalogs, aliases, { includeBuiltinDefaults: true }),
+    () => buildProviderRoster(providers, catalogs, aliases),
     [providers, catalogs, aliases],
   )
 
@@ -156,68 +151,15 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
     [roster, selection, catalogs],
   )
 
-  // Reconcile explicit selection when a previously selected provider disconnects or disappears
-  useEffect(() => {
-    if (!selection) return
-    const selectedEntry = roster.find((entry) => entry.providerId === selection.provider)
-    if (selectedEntry && selectedEntry.status !== "connected" && effectiveTarget) {
-      setSelection({
-        provider: effectiveTarget.provider.providerId,
-        model: effectiveTarget.model,
-      })
-    } else if (selectedEntry && selectedEntry.status !== "connected" && !effectiveTarget) {
-      setSelection(undefined)
-    }
-  }, [effectiveTarget, roster, selection])
-
-  const handleModelsImported = useCallback(
-    (providerId: string, catalog: DiscoveredModelCatalog): void => {
-      const firstModel = catalog.models[0]?.id
-      if (!firstModel) return
-      if (!effectiveTarget) {
-        setSelection({ provider: providerId, model: firstModel })
-      }
-    },
-    [effectiveTarget],
-  )
-
-  const authSession = useProviderAuthSession({
-    client,
-    reloadProviders,
-    loadCatalog,
-    onModelsImported: handleModelsImported,
-  })
-
   const handleUseModelInChat = useCallback((providerId: string, modelId: string): void => {
     setSelection({ provider: providerId, model: modelId })
     setSurface("chat")
   }, [])
 
-  const handleSelectSettingsProvider = useCallback(
-    (providerId: string | undefined, manual = true): void => {
-      setSelectedProviderId(providerId)
-      if (manual) {
-        setHasManualProviderSelection(true)
-      }
-    },
-    [],
-  )
-
   const openModelSettings = useCallback((): void => {
     setSettingsPanel("models")
     setSurface("settings")
   }, [])
-
-  const handlePluginRegistryChange = useCallback(
-    async (removedPluginId?: string): Promise<void> => {
-      if (removedPluginId) {
-        clearCatalog(removedPluginId)
-        authSession.clearProviderSession(removedPluginId)
-      }
-      await reloadProviders()
-    },
-    [authSession, clearCatalog, reloadProviders],
-  )
 
   const restartSidecar = async (): Promise<void> => {
     if (isPreview || isRestartingRef.current) return
@@ -225,7 +167,6 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
     setIsRestarting(true)
     setRestartError(undefined)
     session.stop("restart")
-    authSession.clearAllSessions()
     try {
       await ipcBridge.restartSidecar()
       client.clearCachedConnection()
@@ -315,11 +256,6 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
         activePanel={settingsPanel}
         onActivePanelChange={setSettingsPanel}
         runtime={{
-          selectedProviderId,
-          hasManualProviderSelection,
-          hasAppliedConnectedDefault,
-          onMarkAppliedConnectedDefault: () => setHasAppliedConnectedDefault(true),
-          onSelectProvider: handleSelectSettingsProvider,
           roster,
           hasLoadedProviders,
           providerLoadStatus,
@@ -328,15 +264,8 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
           onCommitAlias: commitAlias,
           aliasPersistenceWarning: persistenceWarning,
           onDismissAliasPersistenceWarning: clearPersistenceWarning,
-          client,
-          ipc: ipcBridge,
           catalogs,
           loadCatalog,
-          clearCatalog,
-          authSession,
-          reloadProviders,
-          onPluginRegistryChange: handlePluginRegistryChange,
-          onModelsImported: handleModelsImported,
           onUseModelInChat: handleUseModelInChat,
           sidecarStatus: status,
           isPreview,

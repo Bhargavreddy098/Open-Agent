@@ -97,11 +97,8 @@ describe("@openagent/ai root zero-Effect-leakage boundary", () => {
     expect(apis.Messages.name).toBe("messages")
     expect(apis.Gemini.name).toBe("generate-content")
 
-    expect(typeof providers.openai).toBe("function")
-    expect(typeof providers.anthropic).toBe("function")
-    expect(typeof providers.google).toBe("function")
-    expect(typeof providers.openaiCompatible).toBe("function")
-    expect(typeof providers.anthropicCompatible).toBe("function")
+    expect(typeof providers.bifrost).toBe("function")
+    expect(providers).not.toHaveProperty("openai")
     expect(typeof providers.Provider.make).toBe("function")
 
     // Keep unused type imports referenced cleanly

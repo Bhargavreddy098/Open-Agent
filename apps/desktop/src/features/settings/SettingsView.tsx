@@ -10,29 +10,20 @@ import {
   type AliasValidationResult,
   type Catalogs,
   type LoadCatalog,
-  type ProviderAuthSessionController,
   type ProviderRosterEntry,
 } from "../providers/index.ts"
 import { settingsShortcutLabel } from "../../platform/index.ts"
-import type { SidecarClient, SidecarIpcBridge } from "../../transport/index.ts"
 import type {
-  DiscoveredModelCatalog,
   ProviderLoadStatus,
   SidecarStatus,
 } from "../../contracts/index.ts"
-import { PluginsPanel } from "../plugins/index.ts"
 import { SettingsSidecarTab } from "./SettingsSidecarTab.tsx"
 
-export type SettingsTab = "models" | "plugins" | "sidecar"
+export type SettingsTab = "models" | "sidecar"
 
 export interface SettingsViewProps {
   readonly activeTab: SettingsTab
   readonly onTabChange: (tab: SettingsTab) => void
-  readonly selectedProviderId: string | undefined
-  readonly hasManualProviderSelection?: boolean | undefined
-  readonly hasAppliedConnectedDefault?: boolean | undefined
-  readonly onMarkAppliedConnectedDefault?: (() => void) | undefined
-  readonly onSelectProvider: (providerId: string | undefined, manual?: boolean) => void
   readonly roster: ReadonlyArray<ProviderRosterEntry>
   readonly hasLoadedProviders: boolean
   readonly providerLoadStatus?: ProviderLoadStatus | undefined
@@ -41,15 +32,8 @@ export interface SettingsViewProps {
   readonly onCommitAlias: (providerId: string, raw: string) => AliasValidationResult
   readonly aliasPersistenceWarning?: string | undefined
   readonly onDismissAliasPersistenceWarning?: (() => void) | undefined
-  readonly client: SidecarClient
-  readonly ipc: SidecarIpcBridge
   readonly catalogs: Catalogs
   readonly loadCatalog: LoadCatalog
-  readonly clearCatalog: (providerId: string) => void
-  readonly authSession: ProviderAuthSessionController
-  readonly reloadProviders: () => Promise<void>
-  readonly onPluginRegistryChange: (removedPluginId?: string) => Promise<void>
-  readonly onModelsImported: (providerId: string, catalog: DiscoveredModelCatalog) => void
   readonly onUseModelInChat: (providerId: string, modelId: string) => void
   readonly sidecarStatus: SidecarStatus
   readonly isPreview: boolean
@@ -67,16 +51,11 @@ export interface SettingsViewProps {
 
 const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsTab; readonly label: string }> = [
   { id: "models", label: "Models" },
-  { id: "plugins", label: "Plugins" },
   { id: "sidecar", label: "Sidecar" },
 ]
 
 /**
  * Settings inside the main panel.
- *
- * Horizontal Models / Plugins / Sidecar tabs replace the old settings rail. The provider
- * choice lives in a dropdown at the top of the Models form, so the form keeps the full
- * content width instead of sharing it with a permanent provider column.
  *
  * Embedded in the settings dialog (`variant="embedded"`), the dialog's own navigation selects
  * the tab, so the header and tab list are omitted and only the body is rendered. Embedded
@@ -86,11 +65,6 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
   const {
     activeTab,
     onTabChange,
-    selectedProviderId,
-    hasManualProviderSelection = false,
-    hasAppliedConnectedDefault = false,
-    onMarkAppliedConnectedDefault,
-    onSelectProvider,
     roster,
     hasLoadedProviders,
     providerLoadStatus = "idle",
@@ -99,15 +73,8 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
     onCommitAlias,
     aliasPersistenceWarning,
     onDismissAliasPersistenceWarning,
-    client,
-    ipc,
     catalogs,
     loadCatalog,
-    clearCatalog,
-    authSession,
-    reloadProviders,
-    onPluginRegistryChange,
-    onModelsImported,
     onUseModelInChat,
     sidecarStatus,
     isPreview,
@@ -143,44 +110,16 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
             providerLoadStatus={providerLoadStatus}
             providerLoadError={providerLoadError}
             onRetryProviders={onRetryProviders}
-            selectedProviderId={selectedProviderId}
-            hasManualProviderSelection={hasManualProviderSelection}
-            hasAppliedConnectedDefault={hasAppliedConnectedDefault}
-            {...(onMarkAppliedConnectedDefault ? { onMarkAppliedConnectedDefault } : {})}
-            onSelectProvider={onSelectProvider}
             onCommitAlias={onCommitAlias}
             {...(aliasPersistenceWarning !== undefined ? { aliasPersistenceWarning } : {})}
             {...(onDismissAliasPersistenceWarning
               ? { onDismissAliasPersistenceWarning }
               : {})}
-            client={client}
-            ipc={ipc}
             catalogs={catalogs}
             loadCatalog={loadCatalog}
-            clearCatalog={clearCatalog}
-            authSession={authSession}
-            reloadProviders={reloadProviders}
-            onModelsImported={onModelsImported}
             onUseModelInChat={onUseModelInChat}
             isPreview={isPreview}
             isRuntimeReady={isRuntimeReady}
-          />
-        </Stack>
-      )}
-
-      {activeTab === "plugins" && (
-        <Stack
-          className={
-            isEmbedded
-              ? "h-full min-h-0 w-full overflow-y-auto overscroll-contain"
-              : "mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain"
-          }
-        >
-          <PluginsPanel
-            client={client}
-            isPreview={isPreview}
-            isReady={isRuntimeReady}
-            onRegistryChange={onPluginRegistryChange}
           />
         </Stack>
       )}

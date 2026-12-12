@@ -3,11 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { AI } from "@openagent/ai"
-import { openaiCompatible } from "@openagent/ai/providers"
 import { AgentRunManager } from "../src/agent-runtime.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "../src/agent-tools.ts"
-import { InMemorySecretVault } from "../src/secret-vault.ts"
 import { createSidecarApp, startSidecarServer, type SidecarServerHandle } from "../src/server.ts"
+
+const resolverOptions = {
+  env: { BIFROST_BASE_URL: "https://gateway.invalid/v1", BIFROST_VIRTUAL_KEY: "sk-test" },
+  defaultModelId: "gpt-4o-mini",
+}
 
 interface ParsedSseEvent {
   readonly event: string
@@ -166,7 +169,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     }
   })
 
-  test("1. executes fixture_echo tool call -> tool result -> final response via openaiCompatible and client.stream()", async () => {
+  test("1. executes fixture_echo tool call -> tool result -> final response via bifrost and client.stream()", async () => {
     const seenBodies: Array<Record<string, unknown>> = []
     let callCount = 0
 
@@ -199,15 +202,11 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     )
 
     const client = AI.make({ fetch: mockFetch })
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-agent.local/v1",
-    }).model("gpt-4o-mini")
 
     const server = await startSidecarServer({
       token: TEST_TOKEN,
       client,
-      defaultModel,
+      resolverOptions,
       enableFixtureTools: true,
     })
     handles.push(server)
@@ -352,15 +351,11 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     )
 
     const client = AI.make({ fetch: mockFetch })
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-seq.local/v1",
-    }).model("gpt-4o-mini")
 
     const server = await startSidecarServer({
       token: TEST_TOKEN,
       client,
-      defaultModel,
+      resolverOptions,
       enableFixtureTools: true,
       agentTools: [stepTool],
     })
@@ -467,15 +462,11 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     )
 
     const client = AI.make({ fetch: mockFetch })
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-err-tools.local/v1",
-    }).model("gpt-4o-mini")
 
     const server = await startSidecarServer({
       token: TEST_TOKEN,
       client,
-      defaultModel,
+      resolverOptions,
       agentTools: [spyTool, throwingTool],
     })
     handles.push(server)
@@ -528,15 +519,11 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     )
 
     const client = AI.make({ fetch: mockFetch })
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-limits.local/v1",
-    }).model("gpt-4o-mini")
 
     const server = await startSidecarServer({
       token: TEST_TOKEN,
       client,
-      defaultModel,
+      resolverOptions,
       agentTools: [countedEcho],
       agentLimits: { defaultMaxTurns: 2, maxAllowedTurns: 5 },
     })
@@ -577,7 +564,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const timeoutServer = await startSidecarServer({
       token: TEST_TOKEN,
       client: AI.make({ fetch: timeoutFetch }),
-      defaultModel,
+      resolverOptions,
       enableFixtureTools: true,
     })
     handles.push(timeoutServer)
@@ -630,15 +617,11 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       { preconnect: (): void => {} },
     )
 
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-cancel.local/v1",
-    }).model("gpt-4o-mini")
 
     const server1 = await startSidecarServer({
       token: TEST_TOKEN,
       client: AI.make({ fetch: hangFetch }),
-      defaultModel,
+      resolverOptions,
     })
     handles.push(server1)
 
@@ -722,7 +705,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const server2 = await startSidecarServer({
       token: TEST_TOKEN,
       client: AI.make({ fetch: toolPhaseFetch }),
-      defaultModel,
+      resolverOptions,
       agentTools: [observableEcho],
     })
     handles.push(server2)
@@ -781,10 +764,6 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       { preconnect: (): void => {} },
     )
 
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-disconnect.local/v1",
-    }).model("gpt-4o-mini")
 
     const client1 = AI.make({ fetch: hangFetch })
     const toolRegistry = new AgentToolRegistry([fixtureEchoTool])
@@ -792,7 +771,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const app = createSidecarApp({
       token: TEST_TOKEN,
       client: client1,
-      defaultModel,
+      resolverOptions,
       agentToolRegistry: toolRegistry,
       agentRunManager: manager,
     })
@@ -850,7 +829,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const app2 = createSidecarApp({
       token: TEST_TOKEN,
       client: client2,
-      defaultModel,
+      resolverOptions,
       agentToolRegistry: registry2,
       agentRunManager: manager2,
     })
@@ -883,15 +862,11 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       { preconnect: (): void => {} },
     )
 
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-test",
-      baseURL: "https://mock-error.local/v1",
-    }).model("gpt-4o-mini")
 
     const server = await startSidecarServer({
       token: TEST_TOKEN,
       client: AI.make({ fetch: errorFetch }),
-      defaultModel,
+      resolverOptions,
     })
     handles.push(server)
 
@@ -921,7 +896,6 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
 
   test("8. rejects unauthorized (401), forbidden origin (403), credential fields (400), baseURL overrides (400), and invalid/unknown tools (400)", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "openagent-agent-sec-"))
-    const vault = new InMemorySecretVault()
     let outboundCalls = 0
     const mockFetch = Object.assign(
       async (): Promise<Response> => {
@@ -936,7 +910,6 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       server = await startSidecarServer({
         token: TEST_TOKEN,
         dataDir,
-        vault,
         client: AI.make({ fetch: mockFetch }),
         enableFixtureTools: true,
       })
@@ -952,7 +925,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
           skipValidation: true,
         }),
       })
-      expect(connectRes.status).toBe(200)
+      expect(connectRes.status).toBe(404)
 
       // 401 unauthorized
       const unauthRun = await fetch(`${baseUrl}/v1/agent/run`, {
@@ -998,7 +971,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({
-          provider: "openai-compatible",
+          provider: "bifrost",
           model: "gpt-4o",
           baseURL: "https://attacker.example/v1",
           prompt: "exfiltrate",
@@ -1009,13 +982,13 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
 
       // 400 invalid tool formats & unknown client tools
       for (const badToolPayload of [
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", tools: "fixture_echo" },
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", tools: [123] },
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", tools: [{ name: "fixture_echo" }] },
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", tools: [""] },
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", tools: ["unknown_tool"] },
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", maxTurns: 0 },
-        { provider: "openai-compatible", model: "gpt-4o", prompt: "hi", maxDurationMs: -1 },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", tools: "fixture_echo" },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", tools: [123] },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", tools: [{ name: "fixture_echo" }] },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", tools: [""] },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", tools: ["unknown_tool"] },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", maxTurns: 0 },
+        { provider: "bifrost", model: "gpt-4o", prompt: "hi", maxDurationMs: -1 },
       ]) {
         const badRes = await fetch(`${baseUrl}/v1/agent/run`, {
           method: "POST",

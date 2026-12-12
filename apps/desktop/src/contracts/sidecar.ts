@@ -190,7 +190,6 @@ export type ProviderConnectionStatus =
 
 export type AuthMode = "apiKey" | "oauthPkce" | "deviceCode" | "none"
 
-export type AuthFlowStatus = "pending" | "authorized" | "cancelled" | "failed" | "expired"
 
 export type ModelDiscoverySource = "remote" | "cache" | "static-fallback"
 
@@ -208,62 +207,6 @@ export interface ProviderSummary {
   readonly oauthClientId?: string
   readonly oauthTokenUrl?: string
   readonly lastError?: string
-}
-
-export interface OAuthFlowStartResult {
-  readonly flowId: string
-  readonly providerId: string
-  readonly authorizeUrl: string
-  readonly redirectUri: string
-  readonly status: AuthFlowStatus
-}
-
-export interface OAuthFlowStatusResult {
-  readonly flowId: string
-  readonly providerId: string
-  readonly authorizeUrl: string
-  readonly redirectUri: string
-  readonly status: AuthFlowStatus
-  readonly error?: string
-  readonly provider?: ProviderSummary
-}
-
-export interface OAuthCancelResult {
-  readonly cancelled: boolean
-  readonly provider: ProviderSummary
-}
-
-export interface DeviceFlowStartResult {
-  readonly flowId: string
-  readonly providerId: string
-  readonly userCode: string
-  readonly verificationUri: string
-  readonly verificationUriComplete?: string
-  readonly intervalSec: number
-  readonly expiresAt: number
-  readonly status: AuthFlowStatus
-}
-
-export interface DeviceFlowStatusResult {
-  readonly flowId: string
-  readonly providerId: string
-  readonly userCode: string
-  readonly verificationUri: string
-  readonly verificationUriComplete?: string
-  readonly intervalSec: number
-  readonly expiresAt: number
-  readonly status: AuthFlowStatus
-  readonly error?: string
-  readonly provider?: ProviderSummary
-}
-
-export interface PluginSummary {
-  readonly id: string
-  readonly name: string
-  readonly kind: string
-  readonly supportedAuthModes: ReadonlyArray<AuthMode>
-  readonly supportsDiscovery: boolean
-  readonly initialized: boolean
 }
 
 export interface DiscoveredModelRecord {

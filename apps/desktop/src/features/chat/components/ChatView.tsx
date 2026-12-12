@@ -266,10 +266,10 @@ export function ChatView({
           ) : (
             <Stack gap={3} align="center" paddingBlockStart={1}>
               <Text type="supporting" size="sm" color="secondary">
-                Connect a provider and select a model in Settings before sending prompts.
+                Choose a Bifrost model in Settings before sending prompts.
               </Text>
               <Button
-                label="Set up a provider"
+                label="Choose a model"
                 variant="primary"
                 size="sm"
                 endContent={<Icon icon="chevronRight" size="sm" />}

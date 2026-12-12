@@ -5,14 +5,14 @@ import { bifrost } from "../../src/providers/bifrost.ts"
 const virtualKey = process.env.BIFROST_VIRTUAL_KEY
 
 describe("Bifrost Gateway integration", () => {
-    test.skipIf(!virtualKey)(
+    test.skipIf(!virtualKey || !process.env.BIFROST_BASE_URL)(
         "generates text through Bifrost using a custom provider",
         async () => {
             const client = AI.make()
 
             try {
                 const model = bifrost({
-                    baseURL: "http://localhost:8080/v1",
+                    baseURL: process.env.BIFROST_BASE_URL!,
                 }).model(
                     "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
                 )

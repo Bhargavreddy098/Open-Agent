@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { AI, AIError, Message, Secret, type StreamEvent } from "../../src/index.ts"
 import { ChatCompletions } from "../../src/apis.ts"
-import { openai, openaiCompatible } from "../../src/providers.ts"
+import { openai, openaiCompatible } from "../protocol-fixtures.ts"
 import { compileRequest } from "../../src/testing.ts"
 
 const sseResponse = (frames: ReadonlyArray<unknown | "[DONE]">, status = 200): Response => {
@@ -42,7 +42,7 @@ describe("ChatCompletions wire protocol", () => {
       },
     })
 
-    expect(compiled.url).toBe("https://api.openai.com/v1/chat/completions")
+    expect(compiled.url).toBe("https://openai.invalid/v1/chat/completions")
     expect(compiled.headers.authorization).toBe("Bearer <redacted>")
     expect(compiled.headers["x-custom"]).toBe("1")
     expect(compiled.body.model).toBe("gpt-4o-mini")

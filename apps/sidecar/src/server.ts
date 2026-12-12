@@ -8,21 +8,16 @@ import { handleAgentRoutes } from "./agent-routes.ts"
 import { AgentRunManager } from "./agent-runtime.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent-tools.ts"
 import type { AgentRuntimeLimits } from "./agent-types.ts"
-import { AuthWorkflowManager } from "./auth-workflows.ts"
 import { timingSafeEqual } from "node:crypto"
-import { AI, type AIClient, type ModelRecord } from "@openagent/ai"
-import { ModelDiscoveryService } from "./model-discovery.ts"
+import { AI, type AIClient } from "@openagent/ai"
 import {
   SidecarRequestError,
   resolveSidecarModel,
   type ModelResolverOptions,
 } from "./model-resolver.ts"
-import { PluginRegistry, type ProviderPluginDescriptor } from "./plugin-registry.ts"
-import { ProviderManager } from "./provider-manager.ts"
 import { handleProviderRoutes } from "./provider-routes.ts"
-import { resolveSecretVault, type SidecarSecretVault } from "./secret-vault.ts"
 import { createSseResponseStream } from "./sse.ts"
-import { SidecarDataStore, resolveSidecarDataDir } from "./storage.ts"
+import { resolveSidecarDataDir } from "./storage.ts"
 import { parseChatStreamPayload, toSdkInputFields } from "./validation.ts"
 
 export interface SidecarErrorResponse {
@@ -44,14 +39,8 @@ export interface SidecarAppOptions {
   readonly approvalFingerprintKey?: Uint8Array
   readonly token: string
   readonly client?: AIClient
-  readonly defaultModel?: ModelRecord<"language", Record<string, unknown>>
   readonly resolverOptions?: ModelResolverOptions
-  readonly providerManager?: ProviderManager
-  readonly pluginRegistry?: PluginRegistry
-  readonly authWorkflows?: AuthWorkflowManager
-  readonly modelDiscovery?: ModelDiscoveryService
   readonly dataDir?: string
-  readonly vault?: SidecarSecretVault
   readonly fetchImpl?: typeof globalThis.fetch
   readonly getPort?: () => number
   readonly agentTools?: ReadonlyArray<HostAgentTool>
@@ -66,11 +55,8 @@ export interface SidecarServerOptions {
   readonly host?: "127.0.0.1"
   readonly port?: number
   readonly client?: AIClient
-  readonly defaultModel?: ModelRecord<"language", Record<string, unknown>>
   readonly resolverOptions?: ModelResolverOptions
   readonly dataDir?: string
-  readonly vault?: SidecarSecretVault
-  readonly plugins?: ReadonlyArray<ProviderPluginDescriptor>
   readonly fetchImpl?: typeof globalThis.fetch
   readonly agentTools?: ReadonlyArray<HostAgentTool>
   readonly enableFixtureTools?: boolean
@@ -174,36 +160,6 @@ export const createSidecarApp = (
 
   const startedAt = Date.now()
   const client = options.client ?? AI.make()
-  const dataStore =
-    options.providerManager?.dataStore ??
-    new SidecarDataStore(resolveSidecarDataDir({ ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}) }))
-  const pluginRegistry = options.pluginRegistry ?? new PluginRegistry({ dataStore })
-  const vault =
-    options.providerManager?.vault ??
-    resolveSecretVault({
-      ...(options.vault !== undefined ? { vault: options.vault } : {}),
-      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-    })
-  const providerManager =
-    options.providerManager ??
-    new ProviderManager({
-      dataStore,
-      vault,
-      pluginRegistry,
-      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-    })
-  const authWorkflows =
-    options.authWorkflows ??
-    new AuthWorkflowManager({
-      providerManager,
-      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-    })
-  const modelDiscovery =
-    options.modelDiscovery ??
-    new ModelDiscoveryService({
-      providerManager,
-      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-    })
   const agentToolRegistry =
     options.agentRunManager?.toolRegistry ??
     buildAgentToolRegistry({
@@ -223,11 +179,7 @@ export const createSidecarApp = (
       ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
     })
 
-  const resolverOptions: ModelResolverOptions = {
-    providerManager,
-    ...(options.resolverOptions ?? {}),
-    ...(options.defaultModel !== undefined ? { defaultModel: options.defaultModel } : {}),
-  }
+  const resolverOptions = options.resolverOptions ?? {}
 
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get("origin")
@@ -333,11 +285,7 @@ export const createSidecarApp = (
       return agentResponse
     }
 
-    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
-      providerManager,
-      authWorkflows,
-      modelDiscovery,
-    })
+    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, resolverOptions, options.fetchImpl)
     if (providerResponse !== null) {
       return providerResponse
     }
@@ -374,42 +322,13 @@ export const startSidecarServer = async (
   let boundPort = 0
   const ownsClient = options.client === undefined
   const client = options.client ?? AI.make()
-  const dataStore = new SidecarDataStore(
-    resolveSidecarDataDir({
-      ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
-    }),
-  )
-  const pluginRegistry = new PluginRegistry({ dataStore })
-  await pluginRegistry.loadPersistedPlugins()
-  for (const plugin of options.plugins ?? []) {
-    await pluginRegistry.register(plugin, { persist: false })
-  }
-
-  const vault = resolveSecretVault({
-    ...(options.vault !== undefined ? { vault: options.vault } : {}),
-    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-  })
-  const providerManager = new ProviderManager({
-    dataStore,
-    vault,
-    pluginRegistry,
-    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-  })
-  const authWorkflows = new AuthWorkflowManager({
-    providerManager,
-    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-  })
-  const modelDiscovery = new ModelDiscoveryService({
-    providerManager,
-    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-  })
   const agentToolRegistry = buildAgentToolRegistry({
     ...(options.agentTools !== undefined ? { agentTools: options.agentTools } : {}),
     ...(options.enableFixtureTools !== undefined
       ? { enableFixtureTools: options.enableFixtureTools }
       : {}),
   })
-  const directory = join(dataStore.dataDir, "lifecycle")
+  const directory = join(resolveSidecarDataDir(options), "lifecycle")
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   protectLifecycleDirectory(directory)
   const keyPath = join(directory, "approval-key")
@@ -451,13 +370,9 @@ export const startSidecarServer = async (
     approvalFingerprintKey,
     token: options.token,
     client,
-    pluginRegistry,
-    providerManager,
-    authWorkflows,
-    modelDiscovery,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     agentToolRegistry,
     agentRunManager,
-    ...(options.defaultModel !== undefined ? { defaultModel: options.defaultModel } : {}),
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
     getPort: () => boundPort,
   })
@@ -487,7 +402,6 @@ export const startSidecarServer = async (
     port: boundPort,
     close: async (): Promise<void> => {
       clearInterval(expirationTimer)
-      authWorkflows.disposeAll()
       try {
         await agentRunManager.disposeAll()
       } finally {
@@ -495,13 +409,7 @@ export const startSidecarServer = async (
           await server.stop(true)
           lifecycle.close()
         } finally {
-          try {
-            await pluginRegistry.disposeAll()
-          } finally {
-            if (ownsClient) {
-              await client.dispose()
-            }
-          }
+          if (ownsClient) await client.dispose()
         }
       }
     },

@@ -15,11 +15,4 @@ export {
 } from "./catalogs.ts"
 export type { ProvenanceLabel, Catalogs, LoadCatalog } from "./catalogs.ts"
 
-export { useProviderAuthSession } from "./auth-session.ts"
-export type {
-  ProviderAuthSession,
-  ProviderAuthSessionController,
-  UseProviderAuthSessionDeps,
-} from "./auth-session.ts"
-
 export { SettingsModelsTab } from "./components/SettingsModelsTab.tsx"

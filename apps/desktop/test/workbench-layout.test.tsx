@@ -152,8 +152,8 @@ describe("Reference workbench layout & token contract", () => {
     const status: SidecarStatus = { state: "running", port: 50400, restartCount: 0, lastError: null }
     const providers: ReadonlyArray<ProviderSummary> = [
       {
-        providerId: "openai",
-        name: "OpenAI",
+        providerId: "bifrost",
+        name: "Bifrost",
         source: "builtin",
         authMode: "apiKey",
         supportedAuthModes: ["apiKey"],
@@ -185,7 +185,7 @@ describe("Reference workbench layout & token contract", () => {
     expect(within(sidebar).queryByText("Models")).toBeNull()
     expect(within(sidebar).queryByText("Plugins")).toBeNull()
     expect(within(sidebar).queryByText("Sidecar")).toBeNull()
-    expect(within(sidebar).queryByText("OpenAI")).toBeNull()
+    expect(within(sidebar).queryByText("Bifrost")).toBeNull()
 
     const topBar = view.container.querySelector("header")!
     expect(topBar.className).toContain("h-topbar")
@@ -242,18 +242,13 @@ describe("Reference workbench layout & token contract", () => {
       within(sectionNav).getByRole("button", { name: "Models" }).getAttribute("aria-current"),
     ).toBe("page")
 
-    // No permanent provider column: the choice is a dropdown in the Models form.
     expect(within(settingsDialog).queryByRole("navigation", { name: "Providers" })).toBeNull()
-    expect(within(settingsDialog).getByRole("combobox", { name: /provider/i })).toBeTruthy()
+    expect(within(settingsDialog).queryByRole("combobox", { name: /provider/i })).toBeNull()
 
     const modelsPanel = within(settingsDialog).getByRole("tabpanel", { name: "Models" })
     expect(modelsPanel.innerHTML).toContain("max-w-settings-form")
 
-    fireEvent.click(within(sectionNav).getByRole("button", { name: "Plugins" }))
-    expect(within(settingsDialog).getByRole("tabpanel", { name: "Plugins" })).toBeTruthy()
-    expect(
-      within(sectionNav).getByRole("button", { name: "Plugins" }).getAttribute("aria-current"),
-    ).toBe("page")
+    expect(within(sectionNav).queryByRole("button", { name: "Plugins" })).toBeNull()
 
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
     expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull()

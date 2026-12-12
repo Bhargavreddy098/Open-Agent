@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, AIError, tool } from "../../src/index.ts"
 import { tool as effectTool } from "../../src/effect.ts"
-import { anthropic, google, openai } from "../../src/providers.ts"
+import { anthropic, google, openai } from "../protocol-fixtures.ts"
 import { compileRequest } from "../../src/testing.ts"
 
 const makeStandardCitySchema = () => ({

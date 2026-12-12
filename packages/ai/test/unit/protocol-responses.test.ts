@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { AI, Message, type StreamEvent } from "../../src/index.ts"
 import { Responses } from "../../src/apis.ts"
-import { openai } from "../../src/providers.ts"
+import { openai } from "../protocol-fixtures.ts"
 import { compileRequest } from "../../src/testing.ts"
 
 const sseEvents = (frames: ReadonlyArray<{ readonly event?: string; readonly data: unknown }>): Response => {
@@ -47,7 +47,7 @@ describe("Responses wire protocol", () => {
       native: { reasoningEffort: "high" },
     })
 
-    expect(compiled.url).toBe("https://api.openai.com/v1/responses")
+    expect(compiled.url).toBe("https://openai.invalid/v1/responses")
     expect(compiled.body.store).toBe(false)
     expect(compiled.body.instructions).toBe("System prompt")
     expect(compiled.body.prompt_cache_key).toBe("aff-resp")

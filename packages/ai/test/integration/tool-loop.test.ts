@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import { AI, ai, tool, type StreamEvent } from "../../src/index.ts"
 import { ai as effectAi, tool as effectTool } from "../../src/effect.ts"
-import { openai } from "../../src/providers.ts"
+import { bifrost } from "../../src/providers.ts"
 import { TestLLM } from "../../src/testing.ts"
 
 const sseChat = (frames: ReadonlyArray<unknown | "[DONE]">): Response => {
@@ -23,7 +23,7 @@ const sseChat = (frames: ReadonlyArray<unknown | "[DONE]">): Response => {
 }
 
 describe("ai.loop and ai.collect across Promise and Effect surfaces", () => {
-  const chatModel = openai({ apiKey: "sk-loop" }).model("gpt-4o-mini", { api: "chat-completions" })
+  const chatModel = bifrost({ baseURL: "https://gateway.invalid/v1", apiKey: "sk-loop" }).model("gpt-4o-mini", { api: "chat-completions" })
 
   test("executes multi-step loop concurrently in declaration order, scopes forced toolChoice to step 1, and collects usage/messages", async () => {
     const requestBodies: Array<Record<string, unknown>> = []

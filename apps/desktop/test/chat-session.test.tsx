@@ -72,21 +72,21 @@ describe("App-owned chat session (US1)", () => {
     // Empty / missing target guards
     await act(async () => {
       await result.current.send(undefined, "Hello")
-      await result.current.send({ providerId: "openai", model: "gpt-4o" }, "   ")
+      await result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "   ")
     })
     expect(sentRequests).toHaveLength(0)
 
     // First turn uses prompt
     let pendingSend!: Promise<void>
     await act(async () => {
-      pendingSend = result.current.send({ providerId: "openai", model: "gpt-4o" }, "  First turn  ")
+      pendingSend = result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "  First turn  ")
     })
     expect(result.current.status).toBe("streaming")
-    expect(sentRequests[0]).toEqual({ provider: "openai", model: "gpt-4o", prompt: "First turn" })
+    expect(sentRequests[0]).toEqual({ provider: "bifrost", model: "gpt-4o", prompt: "First turn" })
 
     // Duplicate send while streaming is ignored
     await act(async () => {
-      await result.current.send({ providerId: "openai", model: "gpt-4o" }, "Second concurrent")
+      await result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "Second concurrent")
     })
     expect(sentRequests).toHaveLength(1)
 
@@ -113,11 +113,11 @@ describe("App-owned chat session (US1)", () => {
 
     // Second turn sends multi-turn messages array, clears prior usage and never fabricates missing usage
     await act(async () => {
-      pendingSend = result.current.send({ providerId: "openai", model: "gpt-4o" }, "Follow up")
+      pendingSend = result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "Follow up")
     })
     expect(result.current.usage).toBeUndefined()
     expect(sentRequests[1]).toEqual({
-      provider: "openai",
+      provider: "bifrost",
       model: "gpt-4o",
       messages: [
         { role: "user", content: "First turn" },
@@ -136,7 +136,7 @@ describe("App-owned chat session (US1)", () => {
 
     // Unmount aborts any active stream
     await act(async () => {
-      void result.current.send({ providerId: "openai", model: "gpt-4o" }, "Aborted on unmount")
+      void result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "Aborted on unmount")
     })
     expect(result.current.status).toBe("streaming")
     unmount()
@@ -147,8 +147,8 @@ describe("App-owned chat session (US1)", () => {
     const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50300", token: "tok-session" }
     const status: SidecarStatus = { state: "running", port: 50300, restartCount: 0, lastError: null }
     const provider: ProviderSummary = {
-      providerId: "openai",
-      name: "OpenAI",
+      providerId: "bifrost",
+      name: "Bifrost",
       source: "builtin",
       authMode: "apiKey",
       supportedAuthModes: ["apiKey"],
@@ -169,10 +169,10 @@ describe("App-owned chat session (US1)", () => {
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
       if (path === "/v1/providers") return Response.json({ providers: [provider] })
-      if (path === "/v1/providers/openai/models") {
+      if (path === "/v1/providers/bifrost/models") {
         return Response.json({
-          providerId: "openai",
-          models: [{ id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" }],
+          providerId: "bifrost",
+          models: [{ id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" }],
           fetchedAt: Date.now(),
           source: "remote",
         })
@@ -194,7 +194,7 @@ describe("App-owned chat session (US1)", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = (await view.findByPlaceholderText("Ask OpenAgent…")) as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "Stream across surfaces" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -259,7 +259,7 @@ describe("App-owned chat session (US1)", () => {
     const hook1 = renderHook(() => useChatSession({ client: () => partialNoFinishClient }))
     let pending!: Promise<void>
     await act(async () => {
-      pending = hook1.result.current.send({ providerId: "openai", model: "gpt-4o" }, "Partial EOF")
+      pending = hook1.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "Partial EOF")
     })
     await act(async () => {
       onEventFn?.({ type: "text-delta", id: "t1", text: "Partial reply" })
@@ -296,7 +296,7 @@ describe("App-owned chat session (US1)", () => {
     const eofClient = createSidecarClient({ ipc, fetchImpl: eofFetch })
     const hook2 = renderHook(() => useChatSession({ client: () => eofClient }))
     await act(async () => {
-      await hook2.result.current.send({ providerId: "openai", model: "gpt-4o" }, "Empty EOF")
+      await hook2.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "Empty EOF")
     })
     expect(hook2.result.current.status).toBe("idle")
     expect(hook2.result.current.messages[1]?.error).toMatchObject({
@@ -338,7 +338,7 @@ describe("App-owned chat session (US1)", () => {
     const disconnectClient = createSidecarClient({ ipc, fetchImpl: disconnectFetch })
     const hook3 = renderHook(() => useChatSession({ client: () => disconnectClient }))
     await act(async () => {
-      await hook3.result.current.send({ providerId: "openai", model: "gpt-4o" }, "Network drop café 🚀")
+      await hook3.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "Network drop café 🚀")
     })
     expect<string | null>(seenSidecarContentType).toBe("application/json")
     expect(JSON.parse(seenSidecarBody)).toMatchObject({ prompt: "Network drop café 🚀" })
@@ -364,7 +364,7 @@ describe("App-owned chat session (US1)", () => {
     const hook4 = renderHook(() => useChatSession({ client: () => abortableClient }))
     let abortPending!: Promise<void>
     await act(async () => {
-      abortPending = hook4.result.current.send({ providerId: "openai", model: "gpt-4o" }, "User stop")
+      abortPending = hook4.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "User stop")
     })
     await act(async () => {
       hook4.result.current.stop("user")
@@ -389,7 +389,7 @@ describe("App-owned chat session (US1)", () => {
     const hook5 = renderHook(() => useChatSession({ client: () => errClient }))
     let errPending!: Promise<void>
     await act(async () => {
-      errPending = hook5.result.current.send({ providerId: "openai", model: "gpt-4o" }, "SSE error")
+      errPending = hook5.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "SSE error")
     })
     await act(async () => {
       onErrEvent?.({
@@ -423,11 +423,11 @@ describe("App-owned chat session (US1)", () => {
 
     let p1!: Promise<void>
     await act(async () => {
-      p1 = result.current.send({ providerId: "openai", model: "gpt-4o" }, "First provenance")
+      p1 = result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "First provenance")
     })
     const firstMsg = result.current.messages[1]
     expect(firstMsg?.metadata).toBeDefined()
-    expect(firstMsg?.metadata?.providerId).toBe("openai")
+    expect(firstMsg?.metadata?.providerId).toBe("bifrost")
     expect(firstMsg?.metadata?.modelId).toBe("gpt-4o")
     expect(firstMsg?.metadata?.requestId).toBe(firstMsg?.id)
     expect(typeof firstMsg?.metadata?.startedAt).toBe("number")

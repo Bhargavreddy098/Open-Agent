@@ -27,7 +27,7 @@ const expectedAuthorization = Buffer.from(`Bearer ${token}`)
 const startedAt = performance.now()
 const host = "127.0.0.1"
 const provider = {
-  providerId: "fixture",
+  providerId: "bifrost",
   name: "Fixture",
   source: "builtin",
   authMode: "apiKey",
@@ -153,7 +153,7 @@ const server = Bun.serve({
         }, { headers })
       case "GET /v1/providers":
         return Response.json({ providers: [provider] }, { headers })
-      case "GET /v1/providers/fixture/models":
+      case "GET /v1/providers/bifrost/models":
         return Response.json({
           providerId: provider.providerId,
           models: [{

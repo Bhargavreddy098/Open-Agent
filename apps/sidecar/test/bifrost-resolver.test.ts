@@ -115,20 +115,19 @@ describe("Sidecar Bifrost model resolution", () => {
         })
     })
 
-    test("preserves existing direct provider resolution", async () => {
-        const model = await resolveSidecarModel(
-            {
-                provider: "openai",
-                model: "example-model",
-            },
-            {
-                env: {
-                    OPENAI_API_KEY: "test-openai-key",
-                },
-            },
-        )
+    test("rejects direct providers even with credentials and defaults", async () => {
+        for (const provider of ["openai", "anthropic", "google", "openai-compatible", "anthropic-compatible", "plugin"]) {
+            expect(isSupportedProvider(provider)).toBe(false)
+            await expect(resolveSidecarModel({ provider, model: "test" }, {
+                env: { ...env, OPENAI_API_KEY: "test" },
+            })).rejects.toMatchObject({ code: "INVALID_REQUEST" })
+        }
+    })
 
-        expect(model.provider).toBe("openai")
-        expect(model.api.name).toBe("responses")
+    test("defaults to the gateway and refuses a missing virtual key", async () => {
+        expect((await resolveSidecarModel({}, { env, defaultModelId: "custom/test" })).provider).toBe("bifrost")
+        await expect(resolveSidecarModel({ model: "test" }, {
+            env: { OPENAI_API_KEY: "test" },
+        })).rejects.toMatchObject({ code: "MODEL_NOT_CONFIGURED" })
     })
 })

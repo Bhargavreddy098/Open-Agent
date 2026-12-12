@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { AI, AIError, Message, tool, type StreamEvent } from "../../src/index.ts"
 import { AI as EffectAI, ai as effectAi } from "../../src/effect.ts"
-import { openai } from "../../src/providers.ts"
+import { bifrost } from "../../src/providers.ts"
 import { RequestExecutor } from "../../src/internal.ts"
 import { compileRequest } from "../../src/testing.ts"
 
@@ -53,7 +53,7 @@ const makeStandardAnswerSchema = () => ({
 })
 
 describe("Structured output (ai.object and schema)", () => {
-  const model = openai({ apiKey: "sk-struct" }).model("gpt-4o-mini", { api: "chat-completions" })
+  const model = bifrost({ baseURL: "https://gateway.invalid/v1", apiKey: "sk-struct" }).model("gpt-4o-mini", { api: "chat-completions" })
   const CitySchema = Schema.Struct({ city: Schema.String })
 
   test("compileRequest injects hidden structured-output tool and forces it when no user tools exist", () => {

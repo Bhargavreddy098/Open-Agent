@@ -8,7 +8,7 @@
  * destination cannot drift out of one shell. Below 640px the rail becomes a
  * horizontal strip rather than a squeezed column.
  *
- * The app's own destinations (Models, Plugins, Sidecar) render the real
+ * The app's own destinations (Models, Sidecar) render the real
  * `SettingsView` body in its embedded variant, so this dialog is the single
  * Settings surface and no provider, plugin, or sidecar control is left behind.
  */
@@ -72,7 +72,7 @@ export interface SettingsDialogProps {
   /** Controlled destination, so the app can open the dialog on Models. */
   readonly activePanel: PanelId
   readonly onActivePanelChange: (panel: PanelId) => void
-  /** Everything the embedded provider, plugin, and sidecar body needs. */
+  /** Everything the embedded gateway and sidecar body needs. */
   readonly runtime: SettingsRuntimeProps
 }
 
@@ -317,7 +317,7 @@ function SettingsContentPane({
   readonly onClose: () => void
 }): React.JSX.Element {
   const isRuntime = isRuntimePanel(panel)
-  const runtimeTab = panel === "plugins" ? "plugins" : panel === "sidecar" ? "sidecar" : "models"
+  const runtimeTab = panel === "sidecar" ? "sidecar" : "models"
 
   return (
     <LayoutContent isScrollable={!isRuntime} padding={isRuntime ? 0 : 4}>
@@ -426,7 +426,7 @@ function SettingsNarrowShell({
   readonly runtime: SettingsRuntimeProps
 }): React.JSX.Element {
   const isRuntime = isRuntimePanel(activePanel)
-  const runtimeTab = activePanel === "plugins" ? "plugins" : activePanel === "sidecar" ? "sidecar" : "models"
+  const runtimeTab = activePanel === "sidecar" ? "sidecar" : "models"
 
   return (
     <VStack gap={0} height="100%">

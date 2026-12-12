@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { AI, Message, type StreamEvent } from "../../src/index.ts"
 import { Gemini } from "../../src/apis.ts"
-import { google } from "../../src/providers.ts"
+import { google } from "../protocol-fixtures.ts"
 import { compileRequest } from "../../src/testing.ts"
 
 const sseFrames = (frames: ReadonlyArray<unknown>): Response => {
@@ -47,7 +47,7 @@ describe("Gemini wire protocol", () => {
     })
 
     expect(compiled.url).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+      "https://gemini.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent",
     )
     expect(compiled.query.alt).toBe("sse")
     expect(compiled.headers["x-goog-api-key"]).toBe("<redacted>")

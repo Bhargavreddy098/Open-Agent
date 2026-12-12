@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { ai, tool } from "../../src/index.ts"
 import { ai as effectAi, tool as effectTool } from "../../src/effect.ts"
-import { openai } from "../../src/providers.ts"
+import { openai } from "../protocol-fixtures.ts"
 
 describe("Compile-time toolChoice checking", () => {
   test("accepts valid tool names and rejects unknown names at compile time", () => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { AI, AIError, Message, tool } from "../../src/index.ts"
-import { anthropic, google, openai } from "../../src/providers.ts"
+import { anthropic, google, openai } from "../protocol-fixtures.ts"
 import { compileRequest } from "../../src/testing.ts"
 
 const countAnthropicMarkers = (body: Record<string, unknown>): number => {

@@ -1,12 +1,5 @@
 import type {
-  AuthMode,
-  DeviceFlowStartResult,
-  DeviceFlowStatusResult,
   DiscoveredModelCatalog,
-  OAuthCancelResult,
-  OAuthFlowStartResult,
-  OAuthFlowStatusResult,
-  PluginSummary,
   ProviderSummary,
   SidecarConnection,
   SidecarErrorResponse,
@@ -42,57 +35,11 @@ export interface StreamChatOptions {
   readonly onEvent: (event: StreamEvent) => void
 }
 
-export interface ApiKeyConnectInput {
-  readonly authMode: "apiKey"
-  readonly apiKey: string
-  readonly baseURL?: string
-  readonly defaultModel?: string
-  readonly skipValidation?: boolean
-}
-
-export interface OAuthStartInput {
-  readonly clientId?: string
-  readonly authorizeUrl?: string
-  readonly tokenUrl?: string
-  readonly scopes?: ReadonlyArray<string>
-  readonly baseURL?: string
-  readonly defaultModel?: string
-}
-
-export interface DeviceStartInput {
-  readonly clientId?: string
-  readonly deviceAuthorizationUrl?: string
-  readonly tokenUrl?: string
-  readonly scopes?: ReadonlyArray<string>
-  readonly baseURL?: string
-  readonly defaultModel?: string
-}
-
-export interface RegisterPluginInput {
-  readonly id: string
-  readonly name: string
-  readonly kind: "openai-compatible" | "anthropic-compatible"
-  readonly baseURL: string
-  readonly supportedAuthModes?: ReadonlyArray<AuthMode>
-  readonly supportsDiscovery?: boolean
-}
-
 export interface SidecarClient {
   streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void>
   runAgent(request: AgentRunRequest, options: StreamChatOptions): Promise<void>
   cancelAgentRun(runId: string): Promise<AgentRunCancelResult>
   listProviders(): Promise<ReadonlyArray<ProviderSummary>>
-  connectApiKey(providerId: string, payload: ApiKeyConnectInput): Promise<ProviderSummary>
-  disconnectProvider(providerId: string): Promise<ProviderSummary>
-  startOAuthPkce(providerId: string, options?: OAuthStartInput): Promise<OAuthFlowStartResult>
-  getOAuthStatus(providerId: string, flowId: string): Promise<OAuthFlowStatusResult>
-  cancelOAuth(providerId: string, flowId?: string): Promise<OAuthCancelResult>
-  startDeviceAuth(providerId: string, options?: DeviceStartInput): Promise<DeviceFlowStartResult>
-  getDeviceStatus(providerId: string, flowId: string): Promise<DeviceFlowStatusResult>
-  cancelDeviceAuth(providerId: string, flowId?: string): Promise<void>
-  listPlugins(): Promise<ReadonlyArray<PluginSummary>>
-  registerPlugin(input: RegisterPluginInput): Promise<PluginSummary>
-  unloadPlugin(pluginId: string): Promise<void>
   listProviderModels(providerId: string, refresh?: boolean): Promise<DiscoveredModelCatalog>
   clearCachedConnection(): void
 }
@@ -365,99 +312,6 @@ export const createSidecarClient = (deps: {
         "GET",
       )
       return data.providers
-    },
-
-    async connectApiKey(providerId: string, payload: ApiKeyConnectInput): Promise<ProviderSummary> {
-      const data = await requestJson<{ readonly provider: ProviderSummary }>(
-        `/v1/providers/${encodeURIComponent(providerId)}/connect`,
-        "POST",
-        payload,
-      )
-      return data.provider
-    },
-
-    async disconnectProvider(providerId: string): Promise<ProviderSummary> {
-      const data = await requestJson<{ readonly provider: ProviderSummary }>(
-        `/v1/providers/${encodeURIComponent(providerId)}/disconnect`,
-        "POST",
-      )
-      return data.provider
-    },
-
-    async startOAuthPkce(
-      providerId: string,
-      options?: OAuthStartInput,
-    ): Promise<OAuthFlowStartResult> {
-      return requestJson<OAuthFlowStartResult>(
-        `/v1/providers/${encodeURIComponent(providerId)}/oauth/start`,
-        "POST",
-        options ?? {},
-      )
-    },
-
-    async getOAuthStatus(providerId: string, flowId: string): Promise<OAuthFlowStatusResult> {
-      return requestJson<OAuthFlowStatusResult>(
-        `/v1/providers/${encodeURIComponent(providerId)}/oauth/status?flowId=${encodeURIComponent(flowId)}`,
-        "GET",
-      )
-    },
-
-    async cancelOAuth(providerId: string, flowId?: string): Promise<OAuthCancelResult> {
-      return requestJson<OAuthCancelResult>(
-        `/v1/providers/${encodeURIComponent(providerId)}/oauth/cancel`,
-        "POST",
-        flowId !== undefined ? { flowId } : {},
-      )
-    },
-
-    async startDeviceAuth(
-      providerId: string,
-      options?: DeviceStartInput,
-    ): Promise<DeviceFlowStartResult> {
-      return requestJson<DeviceFlowStartResult>(
-        `/v1/providers/${encodeURIComponent(providerId)}/device/start`,
-        "POST",
-        options ?? {},
-      )
-    },
-
-    async getDeviceStatus(providerId: string, flowId: string): Promise<DeviceFlowStatusResult> {
-      return requestJson<DeviceFlowStatusResult>(
-        `/v1/providers/${encodeURIComponent(providerId)}/device/status?flowId=${encodeURIComponent(flowId)}`,
-        "GET",
-      )
-    },
-
-    async cancelDeviceAuth(providerId: string, flowId?: string): Promise<void> {
-      await requestJson<{ readonly cancelled: boolean }>(
-        `/v1/providers/${encodeURIComponent(providerId)}/device/cancel`,
-        "POST",
-        flowId !== undefined ? { flowId } : {},
-      )
-    },
-
-    async listPlugins(): Promise<ReadonlyArray<PluginSummary>> {
-      const data = await requestJson<{ readonly plugins: ReadonlyArray<PluginSummary> }>(
-        "/v1/plugins",
-        "GET",
-      )
-      return data.plugins
-    },
-
-    async registerPlugin(input: RegisterPluginInput): Promise<PluginSummary> {
-      const data = await requestJson<{ readonly plugin: PluginSummary }>(
-        "/v1/plugins",
-        "POST",
-        input,
-      )
-      return data.plugin
-    },
-
-    async unloadPlugin(pluginId: string): Promise<void> {
-      await requestJson<{ readonly unloaded: boolean }>(
-        `/v1/plugins/${encodeURIComponent(pluginId)}`,
-        "DELETE",
-      )
     },
 
     async listProviderModels(

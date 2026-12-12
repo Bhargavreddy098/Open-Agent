@@ -3,17 +3,17 @@ import { Effect } from "effect"
 import { AI, AIError } from "../../src/index.ts"
 import { AI as EffectAI, ai as effectAi } from "../../src/effect.ts"
 import { RequestExecutor } from "../../src/internal.ts"
+import { Provider } from "../../src/providers.ts"
 import {
-  Provider,
   anthropic,
   anthropicCompatible,
   google,
   openai,
   openaiCompatible,
-} from "../../src/providers.ts"
+} from "../protocol-fixtures.ts"
 
-describe("Core providers (@openagent/ai/providers)", () => {
-  test("exports Provider and core provider factories with default and alternate APIs", () => {
+describe("Protocol fixtures", () => {
+  test("builds protocol fixtures with default and alternate APIs", () => {
     expect(typeof Provider.make).toBe("function")
     expect(openai().model("gpt-4o-mini").api.name).toBe("responses")
     expect(openai().model("gpt-4o-mini", { api: "chat-completions" }).api.name).toBe("chat-completions")
@@ -110,7 +110,7 @@ describe("Core providers (@openagent/ai/providers)", () => {
       expect(effRes.message.content[0]).toEqual({ type: "text", text: "compat" })
       expect(seenHeaders[2]?.get("authorization")).toBe("Bearer tok-bearer")
       expect(seenHeaders[2]?.get("x-api-key")).toBeNull()
-      expect(seenUrls[2]).toBe("https://api.anthropic.com/v1/messages")
+      expect(seenUrls[2]).toBe("https://anthropic.invalid/v1/messages")
       void AIError
     } finally {
       await client.dispose()

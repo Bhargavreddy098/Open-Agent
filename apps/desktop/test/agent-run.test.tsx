@@ -54,8 +54,8 @@ const createFetchStub = (
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
 
 const connectedProvider: ProviderSummary = {
-  providerId: "openai",
-  name: "OpenAI",
+  providerId: "bifrost",
+  name: "Bifrost",
   source: "builtin",
   authMode: "apiKey",
   supportedAuthModes: ["apiKey"],
@@ -79,10 +79,10 @@ function createBaseFetch(
   return createFetchStub(async (input, init) => {
     const path = new URL(String(input)).pathname
     if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-    if (path === "/v1/providers/openai/models") {
+    if (path === "/v1/providers/bifrost/models") {
       return Response.json({
-        providerId: "openai",
-        models: [{ id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" }],
+        providerId: "bifrost",
+        models: [{ id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" }],
         fetchedAt: Date.now(),
         source: "remote",
       })
@@ -115,7 +115,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
 
     const modeGroup = view.getByRole("radiogroup", { name: "Execution mode" })
     const chatRadio = within(modeGroup).getByRole("radio", { name: "Chat" })
@@ -134,7 +134,7 @@ describe("Agent run desktop UI & transport integration", () => {
     await waitFor(() => expect(agentPayloads).toHaveLength(1))
     expect(requestedPaths).toEqual(["/v1/agent/run"])
     expect(agentPayloads[0]).toEqual({
-      provider: "openai",
+      provider: "bifrost",
       model: "gpt-4o",
       prompt: "Inspect project status",
     })
@@ -220,7 +220,7 @@ describe("Agent run desktop UI & transport integration", () => {
     expect(view.getByText("42 tokens")).toBeTruthy()
     await view.findByLabelText("Send")
     expect(chatRadio.getAttribute("aria-disabled")).not.toBe("true")
-    expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o")
+    expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o")
     view.unmount()
   })
 
@@ -266,7 +266,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     fireEvent.click(view.getByRole("radio", { name: "Agent" }))
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
@@ -367,7 +367,7 @@ describe("Agent run desktop UI & transport integration", () => {
         </Theme>,
       )
 
-      await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+      await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
       fireEvent.click(view.getByRole("radio", { name: "Agent" }))
       const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
       fireEvent.change(prompt, { target: { value: `Test ${testCase.status}` } })
@@ -443,7 +443,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
 
     // Default Chat mode hits /v1/chat/stream
@@ -493,9 +493,9 @@ describe("Agent run desktop UI & transport integration", () => {
 
     let pending!: Promise<void>
     await act(async () => {
-      pending = hook.result.current.send({ providerId: "openai", model: "gpt-4o" }, "EOF test")
+      pending = hook.result.current.send({ providerId: "bifrost", model: "gpt-4o" }, "EOF test")
     })
-    expect(sentAgentRequests[0]).toEqual({ provider: "openai", model: "gpt-4o", prompt: "EOF test" })
+    expect(sentAgentRequests[0]).toEqual({ provider: "bifrost", model: "gpt-4o", prompt: "EOF test" })
 
     await act(async () => {
       capturedOnEvent?.({
@@ -574,7 +574,7 @@ describe("Agent run desktop UI & transport integration", () => {
     const client = createSidecarClient({ ipc, fetchImpl: fetchStub })
     const events: Array<StreamEvent> = []
     await client.runAgent(
-      { provider: "openai", model: "gpt-4o", prompt: "Hi" },
+      { provider: "bifrost", model: "gpt-4o", prompt: "Hi" },
       { signal: new AbortController().signal, onEvent: (ev) => events.push(ev) },
     )
     expect(events).toHaveLength(1)
@@ -608,7 +608,7 @@ describe("Agent run desktop UI & transport integration", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     fireEvent.click(view.getByRole("radio", { name: "Agent" }))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
 

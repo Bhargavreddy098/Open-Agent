@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { AI, Message, type StreamEvent } from "../../src/index.ts"
 import { Messages } from "../../src/apis.ts"
-import { anthropic } from "../../src/providers.ts"
+import { anthropic } from "../protocol-fixtures.ts"
 import { compileRequest } from "../../src/testing.ts"
 
 const sseEvents = (frames: ReadonlyArray<{ readonly event: string; readonly data: unknown }>): Response => {
@@ -26,7 +26,7 @@ describe("Messages wire protocol (Anthropic)", () => {
   test("compileRequest defaults max_tokens to 4096, honors explicit/model limits, and replays thinking signatures", () => {
     expect(Messages.name).toBe("messages")
     const defaultCompiled = compileRequest({ model, prompt: "Hello" })
-    expect(defaultCompiled.url).toBe("https://api.anthropic.com/v1/messages")
+    expect(defaultCompiled.url).toBe("https://anthropic.invalid/v1/messages")
     expect(defaultCompiled.headers["x-api-key"]).toBe("<redacted>")
     expect(defaultCompiled.headers["anthropic-version"]).toBe("2023-06-01")
     expect(defaultCompiled.body.max_tokens).toBe(4096)

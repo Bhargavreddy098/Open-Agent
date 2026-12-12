@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { AI, tool, type StreamEvent } from "../../src/index.ts"
-import { openaiCompatible } from "../../src/providers.ts"
+import { bifrost } from "../../src/providers.ts"
 
 const virtualKey = process.env.BIFROST_VIRTUAL_KEY
 
 describe("Bifrost Tool Calling Integration", () => {
-    test.skipIf(!virtualKey)(
+    test.skipIf(!virtualKey || !process.env.BIFROST_BASE_URL)(
         "executes a local tool and returns its result through Bifrost",
         async () => {
             const client = AI.make()
@@ -35,12 +35,9 @@ describe("Bifrost Tool Calling Integration", () => {
             })
 
             try {
-                const model = openaiCompatible({
-                    baseURL: "http://localhost:8080/v1",
-                    apiKey: false,
-                    headers: {
-                        "x-bf-vk": virtualKey!,
-                    },
+                const model = bifrost({
+                    baseURL: process.env.BIFROST_BASE_URL!,
+                    apiKey: virtualKey!,
                 }).model(
                     "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
                     {

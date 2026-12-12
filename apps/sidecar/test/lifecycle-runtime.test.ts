@@ -10,14 +10,13 @@ async function start(dataDir: string) {
   const child = Bun.spawn({
     cmd: [process.execPath, "--eval", `
       import { AI } from "@openagent/ai"
-      import { openaiCompatible } from "@openagent/ai/providers"
       import { startSidecarServer } from "./src/server.ts"
       const fetchModel = Object.assign(() => new Promise(() => {}), { preconnect() {} })
       const handle = await startSidecarServer({
         dataDir: process.env.OPENAGENT_DATA_DIR,
         token: process.env.OPENAGENT_SIDECAR_TOKEN,
         client: AI.make({ fetch: fetchModel }),
-        defaultModel: openaiCompatible({ apiKey: "test", baseURL: "https://fixture.invalid/v1" }).model("test"),
+        resolverOptions: { env: { BIFROST_BASE_URL: "https://fixture.invalid/v1", BIFROST_VIRTUAL_KEY: "test" }, defaultModelId: "test" },
         enableFixtureTools: true,
       })
       console.log(handle.port)

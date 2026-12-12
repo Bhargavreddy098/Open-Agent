@@ -30,9 +30,9 @@ test("native baseline fixture serves the authenticated, ordered stream", async (
     const health = await (await fetch(`${url}/health`, { headers })).json()
     expect(health).toMatchObject({ port, status: "ok" })
     const { providers } = await (await fetch(`${url}/v1/providers`, { headers })).json()
-    expect(providers).toMatchObject([{ providerId: "fixture", status: "connected" }])
+    expect(providers).toMatchObject([{ providerId: "bifrost", status: "connected" }])
     const { providerId, defaultModel } = providers[0]
-    expect(await (await fetch(`${url}/v1/providers/fixture/models`, { headers })).json()).toMatchObject({
+    expect(await (await fetch(`${url}/v1/providers/bifrost/models`, { headers })).json()).toMatchObject({
       providerId,
       source: "static-fallback",
       models: [{ id: defaultModel, kind: "language" }],

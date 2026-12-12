@@ -64,8 +64,8 @@ const createFetchStub = (
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
 
 const connectedProvider: ProviderSummary = {
-  providerId: "openai",
-  name: "OpenAI",
+  providerId: "bifrost",
+  name: "Bifrost",
   source: "builtin",
   authMode: "apiKey",
   supportedAuthModes: ["apiKey"],
@@ -99,12 +99,12 @@ describe("Desktop React streaming foundation", () => {
       if (path === "/v1/providers") {
         return Response.json({ providers: [connectedProvider, disconnectedProvider] })
       }
-      if (path === "/v1/providers/openai/models") {
+      if (path === "/v1/providers/bifrost/models") {
         return Response.json({
-          providerId: "openai",
+          providerId: "bifrost",
           models: [
-            { id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" },
-            { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "openai", kind: "language" },
+            { id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" },
+            { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "bifrost", kind: "language" },
           ],
           fetchedAt: Date.now(),
           source: "remote",
@@ -128,11 +128,11 @@ describe("Desktop React streaming foundation", () => {
     )
 
     // Wait for provider + target readiness, then open upward searchable model picker (disconnected providers excluded)
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const pickerButton = await view.findByRole("button", { name: /select model/i })
     fireEvent.click(pickerButton)
     const pickerDialog = await view.findByRole("dialog", { name: /select model and provider/i })
-    expect(within(pickerDialog).getByText("OpenAI")).toBeTruthy()
+    expect(within(pickerDialog).getByText("Bifrost")).toBeTruthy()
     expect(within(pickerDialog).queryByText("Anthropic")).toBeNull()
 
     const search = within(pickerDialog).getByRole("searchbox")
@@ -143,7 +143,7 @@ describe("Desktop React streaming foundation", () => {
     )
 
     // The composer's model trigger reflects the active target
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o-mini"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o-mini"))
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Hello" } })
@@ -165,7 +165,7 @@ describe("Desktop React streaming foundation", () => {
     expect(view.getByRole("button", { name: /copy/i })).toBeTruthy()
     expect(view.getByText("6 tokens")).toBeTruthy()
     expect(seenPayloads[0]).toEqual({
-      provider: "openai",
+      provider: "bifrost",
       model: "gpt-4o-mini",
       prompt: "Hello",
     })
@@ -199,8 +199,8 @@ describe("Desktop React streaming foundation", () => {
     const fetchMock = createFetchStub(async (input) => {
       const path = new URL(String(input)).pathname
       if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/openai/models") {
-        return Response.json({ providerId: "openai", models: [], fetchedAt: Date.now(), source: "static-fallback" })
+      if (path === "/v1/providers/bifrost/models") {
+        return Response.json({ providerId: "bifrost", models: [], fetchedAt: Date.now(), source: "static-fallback" })
       }
       fetchAttempt += 1
       fetchUrls.push(String(input))
@@ -244,8 +244,8 @@ describe("Desktop React streaming foundation", () => {
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
       if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/openai/models") {
-        return Response.json({ providerId: "openai", models: [], fetchedAt: Date.now(), source: "static-fallback" })
+      if (path === "/v1/providers/bifrost/models") {
+        return Response.json({ providerId: "bifrost", models: [], fetchedAt: Date.now(), source: "static-fallback" })
       }
       init?.signal?.addEventListener(
         "abort",
@@ -325,7 +325,7 @@ describe("Desktop React streaming foundation", () => {
     const previewPrompt = previewView.getByLabelText(/prompt/i) as HTMLTextAreaElement
     expect(previewPrompt.getAttribute("aria-disabled")).toBe("true")
     expect(previewPrompt.readOnly).toBe(true)
-    const setupButton = previewView.getByRole("button", { name: /set up a provider/i })
+    const setupButton = previewView.getByRole("button", { name: /choose a model/i })
     fireEvent.click(setupButton)
     const settingsDialog = await previewView.findByRole("dialog", { name: "Settings" })
     expect(within(settingsDialog).getByRole("tabpanel", { name: "Models" })).toBeTruthy()
@@ -383,10 +383,10 @@ describe("Desktop React streaming foundation", () => {
     const fetchMock = createFetchStub(async (input, init) => {
       const path = new URL(String(input)).pathname
       if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/openai/models") {
+      if (path === "/v1/providers/bifrost/models") {
         return Response.json({
-          providerId: "openai",
-          models: [{ id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" }],
+          providerId: "bifrost",
+          models: [{ id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" }],
           fetchedAt: Date.now(),
           source: "remote",
         })
@@ -418,7 +418,7 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Mid-stream restart" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -442,7 +442,7 @@ describe("Desktop React streaming foundation", () => {
     expect(view.getByText(/Response stopped while the local runtime restarted/)).toBeTruthy()
     await waitFor(() =>
       expect(view.getByRole("button", { name: /select model/i }).textContent).toContain(
-        "OpenAI / gpt-4o",
+        "Bifrost / gpt-4o",
       ),
     )
 
@@ -468,12 +468,12 @@ describe("Desktop React streaming foundation", () => {
     const fetchMock = createFetchStub(async (input) => {
       const path = new URL(String(input)).pathname
       if (path === "/v1/providers") return Response.json({ providers: [connectedProvider] })
-      if (path === "/v1/providers/openai/models") {
+      if (path === "/v1/providers/bifrost/models") {
         return Response.json({
-          providerId: "openai",
+          providerId: "bifrost",
           models: [
-            { id: "gpt-4o", name: "GPT-4o", provider: "openai", kind: "language" },
-            { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "openai", kind: "language" },
+            { id: "gpt-4o", name: "GPT-4o", provider: "bifrost", kind: "language" },
+            { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "bifrost", kind: "language" },
           ],
           fetchedAt: Date.now(),
           source: "remote",
@@ -500,7 +500,7 @@ describe("Desktop React streaming foundation", () => {
       </Theme>,
     )
 
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Turn 1" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -522,7 +522,7 @@ describe("Desktop React streaming foundation", () => {
     fireEvent.click(pickerButton)
     const dialog = await view.findByRole("dialog", { name: /select model and provider/i })
     fireEvent.click(within(dialog).getByRole("button", { name: /gpt-4o-mini/i }))
-    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o-mini"))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Bifrost / gpt-4o-mini"))
 
     fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "Turn 2" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -530,8 +530,8 @@ describe("Desktop React streaming foundation", () => {
 
     const assistantArticles = view.getAllByRole("article", { name: "OpenAgent" })
     expect(assistantArticles).toHaveLength(2)
-    expect(within(assistantArticles[0]!).getByText("OpenAI / gpt-4o")).toBeTruthy()
-    expect(within(assistantArticles[1]!).getByText("OpenAI / gpt-4o-mini")).toBeTruthy()
+    expect(within(assistantArticles[0]!).getByText("Bifrost / gpt-4o")).toBeTruthy()
+    expect(within(assistantArticles[1]!).getByText("Bifrost / gpt-4o-mini")).toBeTruthy()
     view.unmount()
   })
 })

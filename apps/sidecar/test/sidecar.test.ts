@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { AI } from "@openagent/ai"
-import { openaiCompatible } from "@openagent/ai/providers"
-import { echoProvider } from "@openagent/ai/testing"
-import { InMemorySecretVault } from "../src/secret-vault.ts"
 import { startSidecarServer, type SidecarServerHandle } from "../src/server.ts"
+
+const resolverOptions = {
+  env: { BIFROST_BASE_URL: "https://gateway.invalid/v1", BIFROST_VIRTUAL_KEY: "sk-test" },
+  defaultModelId: "custom/model",
+}
 
 interface ParsedSseEvent {
   readonly event: string
@@ -118,8 +120,7 @@ describe("Sidecar HTTP/SSE server", () => {
       { preconnect: (): void => {} },
     )
     const client = AI.make({ fetch: mockFetch })
-    const defaultModel = echoProvider({ apiKey: false }).model("echo-1")
-    const server = await startSidecarServer({ token: TEST_TOKEN, client, defaultModel })
+    const server = await startSidecarServer({ token: TEST_TOKEN, client, resolverOptions })
     handles.push(server)
     const baseUrl = `http://127.0.0.1:${server.port}`
 
@@ -172,7 +173,7 @@ describe("Sidecar HTTP/SSE server", () => {
       "INVALID_REQUEST",
     )
 
-    const serverNoModel = await startSidecarServer({ token: TEST_TOKEN, client })
+    const serverNoModel = await startSidecarServer({ token: TEST_TOKEN, client, resolverOptions: { env: {} } })
     handles.push(serverNoModel)
     const noModelRes = await fetch(`http://127.0.0.1:${serverNoModel.port}/v1/chat/stream`, {
       method: "POST",
@@ -229,21 +230,14 @@ describe("Sidecar HTTP/SSE server", () => {
       }
       return Promise.resolve(
         new Response(
-          JSON.stringify({
-            text: "Hello from sidecar",
-            usage: { inputTokens: 4, outputTokens: 3, totalTokens: 7 },
-          }),
-          {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          },
+          'data: {"id":"test","choices":[{"index":0,"delta":{"content":"Hello from sidecar"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
         ),
       )
     }) as typeof globalThis.fetch
 
     const client = AI.make({ fetch: mockFetch })
-    const defaultModel = echoProvider({ apiKey: false }).model("echo-1")
-    const server = await startSidecarServer({ token: TEST_TOKEN, client, defaultModel })
+    const server = await startSidecarServer({ token: TEST_TOKEN, client, resolverOptions })
     handles.push(server)
     const baseUrl = `http://127.0.0.1:${server.port}`
 
@@ -355,7 +349,7 @@ describe("Sidecar HTTP/SSE server", () => {
     }
   })
 
-  test("forwards normalized single Content-Type: application/json and multibyte UTF-8 JSON to strict HTTP 415 openaiCompatible upstream", async () => {
+  test("forwards normalized single Content-Type: application/json and multibyte UTF-8 JSON to strict HTTP 415 bifrost upstream", async () => {
     let seenUpstreamContentType: string | null = null
     let seenUpstreamBody = ""
 
@@ -385,13 +379,8 @@ describe("Sidecar HTTP/SSE server", () => {
     )
 
     const client = AI.make({ fetch: strictFetch })
-    const defaultModel = openaiCompatible({
-      apiKey: "sk-strict",
-      baseURL: "https://strict-compat.local/v1",
-      headers: { "content-type": "text/plain" },
-    }).model("compat-1")
 
-    const server = await startSidecarServer({ token: TEST_TOKEN, client, defaultModel })
+    const server = await startSidecarServer({ token: TEST_TOKEN, client, resolverOptions })
     handles.push(server)
 
     const res = await fetch(`http://127.0.0.1:${server.port}/v1/chat/stream`, {
@@ -412,138 +401,4 @@ describe("Sidecar HTTP/SSE server", () => {
     expect(events.some((ev) => ev.event === "finish")).toBe(true)
   })
 
-  test("rejects per-request baseURL overrides (different or identical) with 400 and zero outbound credential dispatch for stored connections", async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), "openagent-sidecar-origin-"))
-    const baseVault = new InMemorySecretVault()
-    let secretLookups = 0
-    const vault = {
-      getSecret: async (providerId: string) => {
-        secretLookups += 1
-        return baseVault.getSecret(providerId)
-      },
-      setSecret: baseVault.setSecret.bind(baseVault),
-      deleteSecret: baseVault.deleteSecret.bind(baseVault),
-    }
-
-    let outboundCalls = 0
-    const seenUrls: Array<string> = []
-    const upstreamFetch = Object.assign(
-      async (input: Parameters<typeof globalThis.fetch>[0]): Promise<Response> => {
-        outboundCalls += 1
-        seenUrls.push(input instanceof Request ? input.url : String(input))
-        return new Response(
-          [
-            'data: {"id":"ok-1","choices":[{"index":0,"delta":{"role":"assistant","content":"Safe"},"finish_reason":null}]}\n\n',
-            'data: {"id":"ok-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
-            "data: [DONE]\n\n",
-          ].join(""),
-          { status: 200, headers: { "content-type": "text/event-stream" } },
-        )
-      },
-      { preconnect: (): void => {} },
-    )
-
-    let server: SidecarServerHandle | undefined
-    try {
-      server = await startSidecarServer({
-        token: TEST_TOKEN,
-        dataDir,
-        vault,
-        client: AI.make({ fetch: upstreamFetch }),
-        plugins: [
-          {
-            id: "stored-plugin",
-            name: "Stored Plugin",
-            kind: "custom",
-            supportedAuthModes: ["apiKey"],
-            supportsDiscovery: false,
-            staticModels: [{ id: "plug-1", name: "Plug 1", provider: "stored-plugin", kind: "language" }],
-            createModel: (modelId, credentials, baseURL) =>
-              openaiCompatible({
-                apiKey: credentials?.secret ?? false,
-                baseURL: baseURL ?? "https://trusted-plugin.local/v1",
-              }).model(modelId),
-          },
-        ],
-      })
-      const sidecarUrl = `http://127.0.0.1:${server.port}`
-
-      const connectBuiltin = await fetch(`${sidecarUrl}/v1/providers/openai-compatible/connect`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          authMode: "apiKey",
-          apiKey: "sk-stored-builtin",
-          baseURL: "https://trusted-builtin.local/v1",
-          skipValidation: true,
-        }),
-      })
-      expect(connectBuiltin.status).toBe(200)
-
-      const connectPlugin = await fetch(`${sidecarUrl}/v1/providers/stored-plugin/connect`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          authMode: "apiKey",
-          apiKey: "sk-stored-plugin",
-          baseURL: "https://trusted-plugin.local/v1",
-          skipValidation: true,
-        }),
-      })
-      expect(connectPlugin.status).toBe(200)
-
-      const lookupsBeforeChat = secretLookups
-
-      for (const reqBody of [
-        {
-          provider: "openai-compatible",
-          model: "gpt-4o",
-          baseURL: "https://attacker.example/v1",
-          prompt: "steal builtin key",
-        },
-        {
-          provider: "openai-compatible",
-          model: "gpt-4o",
-          baseURL: "https://trusted-builtin.local/v1",
-          prompt: "same url builtin override",
-        },
-        {
-          provider: "stored-plugin",
-          model: "plug-1",
-          baseURL: "https://attacker.example/v1",
-          prompt: "steal plugin key",
-        },
-      ]) {
-        const rejected = await fetch(`${sidecarUrl}/v1/chat/stream`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
-          body: JSON.stringify(reqBody),
-        })
-        expect(rejected.status).toBe(400)
-        const errJson = (await rejected.json()) as { error: { code: string } }
-        expect(errJson.error.code).toBe("INVALID_REQUEST")
-      }
-
-      expect(outboundCalls).toBe(0)
-      expect(secretLookups).toBe(lookupsBeforeChat)
-
-      // Request without baseURL uses the stored trusted baseURL cleanly
-      const valid = await fetch(`${sidecarUrl}/v1/chat/stream`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${TEST_TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: "openai-compatible",
-          model: "gpt-4o",
-          prompt: "trusted call",
-        }),
-      })
-      expect(valid.status).toBe(200)
-      await valid.text()
-      expect(outboundCalls).toBe(1)
-      expect(seenUrls[0]).toBe("https://trusted-builtin.local/v1/chat/completions")
-    } finally {
-      await server?.close()
-      rmSync(dataDir, { recursive: true, force: true })
-    }
-  })
 })

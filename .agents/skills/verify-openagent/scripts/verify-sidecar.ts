@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -131,19 +131,11 @@ function startMockUpstream(options: MockUpstreamOptions = {}): {
     port: options.port ?? 0,
     async fetch(req: Request): Promise<Response> {
       const url = new URL(req.url)
+      const key = req.headers.get("x-bf-vk")
+      if (!key || (options.expectedSecret !== undefined && key !== options.expectedSecret)) {
+        return Response.json({ error: { message: "Expected gateway key" } }, { status: 401 })
+      }
       if (req.method === "GET" && url.pathname === "/v1/models") {
-        const authHeader = req.headers.get("authorization") ?? ""
-        if (options.expectedSecret !== undefined) {
-          assertCondition(
-            authHeader === `Bearer ${options.expectedSecret}`,
-            "Mock upstream expected Bearer credential on GET /v1/models",
-          )
-        } else if (!authHeader.startsWith("Bearer ") || authHeader.slice("Bearer ".length).trim().length === 0) {
-          return Response.json(
-            { error: { message: "Expected non-empty Bearer token on GET /v1/models" } },
-            { status: 401 },
-          )
-        }
         return Response.json({
           data: [
             { id: "mock-gpt-1", object: "model" },
@@ -370,7 +362,7 @@ async function runVerification(): Promise<void> {
   const dataDir = mkdtempSync(join(tmpdir(), "openagent-verify-data-"))
   const token = `verify-token-${crypto.randomUUID()}`
   const origin = "http://127.0.0.1:5173"
-  const pluginId = "verify-compat"
+  const providerId = "bifrost"
   const secretValue = "sk-fixture-not-a-real-secret"
 
   let upstreamChatCalls = 0
@@ -396,6 +388,8 @@ async function runVerification(): Promise<void> {
       OPENAGENT_SIDECAR_TOKEN: token,
       OPENAGENT_DATA_DIR: dataDir,
       OPENAGENT_ENABLE_FIXTURE_TOOL: "1",
+      BIFROST_BASE_URL: "http://127.0.0.1:" + mockUpstream.port + "/v1",
+      BIFROST_VIRTUAL_KEY: secretValue,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -427,41 +421,14 @@ async function runVerification(): Promise<void> {
       "Content-Type": "application/json",
     }
 
-    // 1. Register declarative compatible plugin targeting our local mock upstream
-    const pluginRes = await fetch(`${sidecarUrl}/v1/plugins`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({
-        id: pluginId,
-        name: "Verify Mock Compat",
-        kind: "openai-compatible",
-        baseURL: `http://127.0.0.1:${mockUpstream.port}/v1`,
-        supportedAuthModes: ["apiKey"],
-        supportsDiscovery: true,
-      }),
-    })
-    assertCondition(pluginRes.status === 201, `Expected plugin registration 201, got ${pluginRes.status}`)
-
-    // 2. Connect with fixture secret (skipValidation allows deterministic offline setup)
-    const connectRes = await fetch(`${sidecarUrl}/v1/providers/${pluginId}/connect`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({
-        authMode: "apiKey",
-        apiKey: secretValue,
-        defaultModel: "mock-gpt-1",
-        skipValidation: true,
-      }),
-    })
-    assertCondition(connectRes.status === 200, `Expected connect 200, got ${connectRes.status}`)
-    const connectBody = (await connectRes.json()) as { readonly provider?: { readonly status?: string } }
-    assertCondition(connectBody.provider?.status === "connected", "Expected provider status=connected")
-
-    const persistedProviders = readFileSync(join(dataDir, "providers.json"), "utf8")
-    assertCondition(!persistedProviders.includes(secretValue), "Secret leaked into persisted providers.json")
+    const list = await fetch(sidecarUrl + "/v1/providers", { headers: authHeaders })
+    const roster = await list.text()
+    assertCondition(list.ok && roster.includes("bifrost") && !roster.includes(secretValue), "Invalid gateway roster")
+    const direct = await fetch(sidecarUrl + "/v1/providers/openai/connect", { method: "POST", headers: authHeaders })
+    assertCondition(direct.status === 404, "Direct provider management must be unavailable")
 
     // 3. Discover models via mock upstream
-    const modelsRes = await fetch(`${sidecarUrl}/v1/providers/${pluginId}/models?refresh=true`, {
+    const modelsRes = await fetch(`${sidecarUrl}/v1/providers/${providerId}/models?refresh=true`, {
       headers: { Authorization: `Bearer ${token}`, Origin: origin },
     })
     assertCondition(modelsRes.status === 200, `Expected models discovery 200, got ${modelsRes.status}`)
@@ -472,13 +439,13 @@ async function runVerification(): Promise<void> {
     assertCondition(catalog.source === "remote", `Expected remote model discovery, got ${catalog.source}`)
     assertCondition(catalog.models?.some((m) => m.id === "mock-gpt-1"), "Expected mock-gpt-1 in discovered models")
 
-    // 4. Reject per-request baseURL override on stored connection (security invariant)
+    // 4. Reject per-request baseURL override on gateway (security invariant)
     const callsBeforeOverride = upstreamChatCalls
     const overrideRes = await fetch(`${sidecarUrl}/v1/chat/stream`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         baseURL: "http://127.0.0.1:9/evil",
         prompt: "Should fail before upstream",
@@ -492,7 +459,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         prompt: "Hello café 🚀",
       }),
@@ -510,7 +477,7 @@ async function runVerification(): Promise<void> {
       headers: authHeaders,
       signal: abortCtrl.signal,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         prompt: "[SLOW] stream cancel check",
       }),
@@ -531,7 +498,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         prompt: "[FAIL_UPSTREAM] error frame check",
       }),
@@ -545,7 +512,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         prompt: "reject unknown tool",
         tools: ["nonexistent_host_tool"],
@@ -557,7 +524,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         prompt: "[AGENT_FIXTURE] run echo tool",
         tools: ["fixture_echo"],
@@ -584,7 +551,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: pluginId,
+        provider: providerId,
         model: "mock-gpt-1",
         prompt: "[AGENT_SLOW_CANCEL] sleep and cancel",
         tools: ["fixture_echo"],
@@ -637,19 +604,6 @@ async function runVerification(): Promise<void> {
     const idempotentCancelBody = (await idempotentCancelRes.json()) as { readonly alreadyTerminal?: boolean }
     assertCondition(idempotentCancelBody.alreadyTerminal === true, "Expected alreadyTerminal: true on second cancel")
 
-    // 8. Disconnect + unload plugin + post-test health check
-    const disconnectRes = await fetch(`${sidecarUrl}/v1/providers/${pluginId}/disconnect`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, Origin: origin },
-    })
-    assertCondition(disconnectRes.status === 200, `Expected disconnect 200, got ${disconnectRes.status}`)
-
-    const unloadRes = await fetch(`${sidecarUrl}/v1/plugins/${pluginId}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}`, Origin: origin },
-    })
-    assertCondition(unloadRes.status === 200, `Expected plugin DELETE 200, got ${unloadRes.status}`)
-
     const postDoctor = await runDoctorCheck(sidecarUrl, token)
     const fixtureDisabledCheck = await verifyFixtureDisabledWithoutFlag(repoRoot, origin)
 
@@ -659,8 +613,6 @@ async function runVerification(): Promise<void> {
       sidecarPid: child.pid,
       handshake,
       doctor,
-      pluginRegisteredStatus: pluginRes.status,
-      providerConnectedStatus: connectRes.status,
       discoveredModels: catalog.models?.map((m) => m.id) ?? [],
       baseUrlOverrideRejectedStatus: overrideRes.status,
       chatStreamFramesCount: sseFrames.length,
@@ -679,8 +631,6 @@ async function runVerification(): Promise<void> {
       agentCancelTerminalStatus: cancelRunFinish?.data.status,
       agentCancelIdempotent: idempotentCancelBody.alreadyTerminal === true,
       fixtureDisabledWithoutFlag: fixtureDisabledCheck,
-      disconnectStatus: disconnectRes.status,
-      unloadStatus: unloadRes.status,
       postTestHealth: postDoctor.healthBody,
     }
 

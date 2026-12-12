@@ -8,7 +8,7 @@
  * sections and the narrow tab strip's order, so a panel cannot drift out of one
  * by being added to the other.
  *
- * The "This app" group renders OpenAgent's real provider, plugin, and sidecar
+ * The "This app" group renders OpenAgent's real gateway and sidecar
  * settings. The remaining groups are the template's preference panels and keep
  * their own local state; they never call the sidecar.
  */
@@ -34,7 +34,6 @@ import {
   NotificationIcon,
   PaintBrushIcon,
   PanelLeftIcon,
-  PluginsIcon,
   SaveIcon,
   SearchIcon,
   ServerIcon,
@@ -48,7 +47,6 @@ export type SettingsIconComponent = ComponentType<SVGProps<SVGSVGElement>>
 
 export type PanelId =
   | "models"
-  | "plugins"
   | "sidecar"
   | "profile"
   | "security"
@@ -62,7 +60,7 @@ export type PanelId =
   | "developer"
 
 /** The template's preference panels, i.e. every destination the runtime does not own. */
-export type PreferencePanelId = Exclude<PanelId, "models" | "plugins" | "sidecar">
+export type PreferencePanelId = Exclude<PanelId, "models" | "sidecar">
 
 export interface PanelConfig {
   readonly id: PanelId
@@ -153,21 +151,15 @@ export const PANEL_GROUPS: ReadonlyArray<PanelGroup> = [
     ],
   },
   {
-    // The app's own settings. The panels are the real provider, plugin, and
+    // The app's own settings. The panels are the real gateway and
     // sidecar surfaces, so every control on this tab reaches the local runtime.
     label: "This app",
     panels: [
       {
         id: "models",
         label: "Models",
-        description: "Providers, credentials, and the models they expose.",
+        description: "Bifrost gateway and model selection.",
         icon: ModelsIcon,
-      },
-      {
-        id: "plugins",
-        label: "Plugins",
-        description: "Installed plugins and the tools they add.",
-        icon: PluginsIcon,
       },
       {
         id: "sidecar",
@@ -184,7 +176,7 @@ export const PANELS: ReadonlyArray<PanelConfig> = PANEL_GROUPS.flatMap((group) =
 /** Opens on the app's real settings, not on a preference panel. */
 export const DEFAULT_PANEL: PanelId = "models"
 
-export const RUNTIME_PANELS: ReadonlyArray<PanelId> = ["models", "plugins", "sidecar"]
+export const RUNTIME_PANELS: ReadonlyArray<PanelId> = ["models", "sidecar"]
 
 export function isRuntimePanel(panel: PanelId): boolean {
   return RUNTIME_PANELS.includes(panel)
@@ -208,21 +200,9 @@ export interface SearchableSetting {
 export const SEARCHABLE_SETTINGS: ReadonlyArray<SearchableSetting> = [
   {
     title: "Providers",
-    description: "Connect a provider and import its models",
+    description: "Choose a model from the Bifrost gateway",
     panel: "models",
     icon: ModelsIcon,
-  },
-  {
-    title: "API keys and OAuth",
-    description: "Credentials stored in the system vault",
-    panel: "models",
-    icon: KeyIcon,
-  },
-  {
-    title: "Plugins",
-    description: "Enable or remove plugin-provided tools",
-    panel: "plugins",
-    icon: PluginsIcon,
   },
   {
     title: "Restart sidecar",
