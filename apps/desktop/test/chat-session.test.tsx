@@ -6,13 +6,16 @@ await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
-const { useChatSession } = await import("../src/chat-session.ts")
-const { createSidecarClient } = await import("../src/transport/sidecar-client.ts")
+const { useChatSession } = await import("../src/features/chat/index.ts")
+const { createSidecarClient } = await import("../src/transport/index.ts")
 const { Theme } = await import("@astryxdesign/core/theme")
-const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
-import type { ChatStreamRequest, SidecarClient } from "../src/transport/sidecar-client.ts"
-import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
-import type { ProviderSummary, SidecarConnection, SidecarStatus, StreamEvent } from "../src/types/sidecar.ts"
+const { themes, defaultThemeSlug, themeModes } = await import("../src/astryx-themes.ts")
+import type {
+  ChatStreamRequest,
+  SidecarClient,
+  SidecarIpcBridge,
+} from "../src/transport/index.ts"
+import type { ProviderSummary, SidecarConnection, SidecarStatus, StreamEvent } from "../src/contracts/index.ts"
 
 const encoder = new TextEncoder()
 
@@ -186,12 +189,12 @@ describe("App-owned chat session (US1)", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     const prompt = (await view.findByPlaceholderText("Ask OpenAgent…")) as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "Stream across surfaces" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -206,11 +209,12 @@ describe("App-owned chat session (US1)", () => {
     const activePrompt = view.getByLabelText(/prompt/i) as HTMLTextAreaElement
     fireEvent.change(activePrompt, { target: { value: "Draft kept across Settings" } })
 
-    // Open Settings via Ctrl+, -> Chat unmounts, stream continues with zero new fetches
+    // Open Settings via Ctrl+, -> the dialog opens over Chat, the stream continues
+    // with zero new fetches, and the transcript stays mounted behind it.
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
-    expect(settingsRegion).toBeTruthy()
-    expect(view.queryByLabelText("Conversation")).toBeNull()
+    const settingsDialog = await view.findByRole("dialog", { name: "Settings" })
+    expect(settingsDialog).toBeTruthy()
+    expect(view.getByLabelText("Conversation")).toBeTruthy()
     expect(abortSignals).toBe(0)
 
     act(() => {
@@ -221,9 +225,9 @@ describe("App-owned chat session (US1)", () => {
       streamHandle.close()
     })
 
-    // Return to Chat via Esc (Settings Esc does not abort)
-    fireEvent.keyDown(window, { key: "Escape" })
-    await waitFor(() => expect(Boolean(view.queryByRole("region", { name: "Settings" }))).toBe(false))
+    // Return to Chat via Esc (Settings Esc does not abort the stream)
+    fireEvent.keyDown(document, { key: "Escape" })
+    await waitFor(() => expect(Boolean(view.queryByRole("dialog", { name: "Settings" }))).toBe(false))
     expect(chatFetchCount).toBe(1)
     expect(await view.findByText("Part 1 Part 2")).toBeTruthy()
     expect(view.getByText("42 tokens")).toBeTruthy()

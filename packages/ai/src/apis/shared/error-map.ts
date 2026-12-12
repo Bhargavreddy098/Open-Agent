@@ -77,12 +77,19 @@ export const normalizeProviderHttpError = async (
   response: Response,
   providerHint?: "openai" | "anthropic" | "google",
 ): Promise<AIError> => {
-  const rawText = await response.text().catch(() => "")
+  let rawText = ""
+  try {
+    rawText = await response.text()
+  } catch (readErr: unknown) {
+    // Unreadable error body falls back to HTTP status text without masking the HTTP failure
+    void readErr
+  }
   let body: unknown = rawText
   if (rawText.length > 0) {
     try {
       body = JSON.parse(rawText) as unknown
     } catch (parseErr: unknown) {
+      // Non-JSON error bodies remain raw text for HTTP status/message fallback
       void parseErr
       body = rawText
     }

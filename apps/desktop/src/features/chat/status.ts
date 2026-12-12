@@ -1,5 +1,5 @@
-import type { ChatSession } from "./chat-session.ts"
-import type { SidecarStatus } from "./types/sidecar.ts"
+import type { ChatSession } from "./contracts.ts"
+import type { SidecarStatus } from "../../contracts/sidecar.ts"
 
 export type WorkbenchStatusVariant = "success" | "warning" | "error" | "neutral" | "accent"
 

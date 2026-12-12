@@ -99,15 +99,10 @@ export {
   type ProviderSettings,
   type SettingsOf,
 } from "./registry/provider.ts"
-export {
-  AI,
-  ai,
-  type AIService,
-  type CollectedResult,
-  type EffectLoopUntilFn,
-  type EffectRequestInput,
-  type LoopStep,
-} from "./runtime/ai-service.ts"
+export { AI, type AIService } from "./runtime/ai-service.ts"
+export { ai, type EffectRequestInput } from "./runtime/effect-client.ts"
+export type { CollectedResult, LoopStep } from "./runtime/stream-results.ts"
+export type { EffectLoopUntilFn } from "./runtime/tool-loop.ts"
 export {
   ToolDefinition,
   makeEffectTool as tool,

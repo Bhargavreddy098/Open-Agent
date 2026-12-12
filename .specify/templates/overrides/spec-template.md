@@ -101,7 +101,7 @@
 
 ### Non-Functional Requirements *(include applicable frontend, accessibility, performance & security constraints)*
 
-- **NFR-001 (Design System & Component Governance)**: [If frontend-impacting: Astryx `@astryxdesign/core/*` and single theme authority (`openagentTheme.ts`), shared `Icons.tsx`, consistent UI states, and zero raw HTML control/competing UI library usage]
+- **NFR-001 (Design System & Component Governance)**: [If frontend-impacting: Astryx `@astryxdesign/core/*` and single theme authority (`astryx-themes.ts` + ejected Neutral fork `neutralTheme.ts`), shared `Icons.tsx`, consistent UI states, and zero raw HTML control/competing UI library usage]
 - **NFR-002 (Accessibility — WCAG 2.2 AA)**: [If frontend-impacting: keyboard-only completion, `>= 4.5:1` text / `>= 3:1` UI & `focus-visible` contrast, focus containment & restoration, `aria-hidden` decorative SVGs, bounded live-region updates, `prefers-reduced-motion`, and `200%` text scaling]
 - **NFR-003 (Performance, Rendering Stability & Runtime Boundaries)**: [Latency/rendering budgets, zero avoidable layout shift or scroll jumps, deterministic cleanup, sidecar/Rust `SecretStore` isolation, and actual Desktop runtime verification]
 
@@ -139,13 +139,15 @@
 ## Frontend Architecture Impact *(mandatory for every feature, including backend-only work)*
 
 <!--
-  ACTION REQUIRED (Constitution Core Principle VII & Frontend Principles I-X):
+  ACTION REQUIRED (Constitution Core Principles VII–VIII & Frontend Principles I-X):
   Identify affected consumers, contracts, visible state, latency, and failure behavior.
   For a backend-only change, explicitly trace the boundaries examined to establish zero frontend impact.
   Record the full feature ID and link its rows in `docs/architecture-coverage.md`.
   Classify and justify all 33 catalog IDs (FE01-FE17, AI01-AI16) from `docs/frontend-architecture.md`.
   Give each applicable guarantee a measurable SC and planned automated check.
   Identify evidence for reuse and an accountable owner + review trigger for any future deferral.
+  State affected module responsibilities, public entry points, non-responsibilities, and dependency
+  direction; classify trust-boundary validation, state machines, and pure/effect separation (Core VIII).
 -->
 
 - **Impact Summary**: [Describe affected frontend surfaces, state owners, transport/IPC contracts, latency, and failure states — or trace boundaries examined for backend-only work]

@@ -8,26 +8,32 @@ const { describe, expect, test } = await import("bun:test")
 const { fireEvent, render, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
 const { Theme } = await import("@astryxdesign/core/theme")
-const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
+const { themes, defaultThemeSlug, themeModes } = await import("../src/astryx-themes.ts")
 const {
   REFERENCE_PALETTE,
   VIEWPORT_PRESETS,
   WORKBENCH_LAYOUT,
   settingsShortcutLabel,
   setPlatformOverride,
-} = await import("../src/design-tokens.ts")
-const { deriveWorkbenchStatus } = await import("../src/workbench-status.ts")
-const { colorModes, openagentTheme } = await import("../src/themes/openagent/openagentTheme.ts")
-const { openagentTheme: builtTheme } = await import("../src/themes/openagent/openagent.js")
-const { themeModes } = await import("../src/astryx-themes.ts")
-import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
-import type { ProviderSummary, SidecarConnection, SidecarStatus } from "../src/types/sidecar.ts"
+} = await import("../src/platform/index.ts")
+const { deriveWorkbenchStatus } = await import("../src/features/chat/index.ts")
+const { colorModes, neutralTheme } = await import("../src/themes/neutral/neutralTheme.ts")
+import type { SidecarIpcBridge } from "../src/transport/index.ts"
+import type { ProviderSummary, SidecarConnection, SidecarStatus } from "../src/contracts/index.ts"
 
 const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
 
 describe("Reference workbench layout & token contract", () => {
+  test("starts with the Neutral preset in system mode", () => {
+    expect(defaultThemeSlug).toBe("neutral")
+    expect(themes[defaultThemeSlug].name).toBe("neutral")
+    expect(Object.keys(themes)).toEqual(["neutral"])
+    // No fixed mode registered: main.tsx falls back to "system".
+    expect(themeModes[defaultThemeSlug]).toBeUndefined()
+  })
+
   test("exports the reference geometry decisions D1, D2 and D4", () => {
     expect(WORKBENCH_LAYOUT.sidebarWidth).toBe(240)
     expect(WORKBENCH_LAYOUT.sidebarIntermediateWidth).toBe(220)
@@ -60,24 +66,9 @@ describe("Reference workbench layout & token contract", () => {
     expect(VIEWPORT_PRESETS.standard).toEqual({ width: 1440, height: 900, label: "1440×900" })
   })
 
-  test("locks the daylight-only Astryx theme to reference surfaces, radius ramp and soft elevation", () => {
-    expect(colorModes).toEqual(["light"])
-    expect(themeModes.openagent).toBe("light")
-    expect(openagentTheme.tokens["--color-background-surface"]).toBe(REFERENCE_PALETTE.rail)
-    expect(openagentTheme.tokens["--color-background-card"]).toBe(REFERENCE_PALETTE.panel)
-    expect(openagentTheme.tokens["--color-border"]).toBe(REFERENCE_PALETTE.panelBorder)
-    expect(openagentTheme.tokens["--color-text-primary"]).toBe(REFERENCE_PALETTE.ink)
-    expect(openagentTheme.tokens["--color-accent"]).toBe(REFERENCE_PALETTE.accent)
-    expect(openagentTheme.tokens["--color-border-control"]).toBe(
-      REFERENCE_PALETTE.borderControlOnPanel,
-    )
-    expect(openagentTheme.tokens["--font-family-body"]).toContain("Arial")
-    expect(openagentTheme.tokens["--shadow-low"]).not.toBe("none")
-    expect(openagentTheme.tokens["--radius-element"]).toBe("8px")
-    expect(openagentTheme.tokens["--radius-container"]).toBe("12px")
-    expect(openagentTheme.tokens["--radius-chat"]).toBe("16px")
-    expect(builtTheme.tokens["--color-background-surface"]).toBe(REFERENCE_PALETTE.rail)
-    expect(builtTheme.tokens["--radius-element"]).toBe("8px")
+  test("ships the ejected Neutral fork with light and dark color modes", () => {
+    expect(colorModes).toEqual(["light", "dark"])
+    expect(neutralTheme.name).toBe("neutral")
   })
 
   test("provides deterministic OS-aware settings shortcut labels", () => {
@@ -150,7 +141,7 @@ describe("Reference workbench layout & token contract", () => {
       return new Response(null, { status: 404 })
     })
     return render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
@@ -182,7 +173,7 @@ describe("Reference workbench layout & token contract", () => {
     const view = renderApp(conn, status, providers)
 
     expect(view.getAllByRole("main")).toHaveLength(1)
-    expect(view.queryByRole("region", { name: "Settings" })).toBeNull()
+    expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull()
 
     const sidebar = await view.findByLabelText("Navigation")
     expect(sidebar.className).toContain("w-rail")
@@ -205,13 +196,13 @@ describe("Reference workbench layout & token contract", () => {
     const chatSection = view.getByLabelText("Conversation")
     expect(chatSection.innerHTML).toContain("max-w-transcript")
 
-    // Settings renders inside the main panel with the rail still present.
+    // Settings opens as a dialog over Chat, with the rail still present.
     fireEvent.click(within(sidebar).getByRole("button", { name: /Settings/ }))
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
-    expect(settingsRegion).toBeTruthy()
+    const settingsDialog = await view.findByRole("dialog", { name: "Settings" })
+    expect(settingsDialog).toBeTruthy()
     expect(view.getByLabelText("Navigation")).toBeTruthy()
-    expect(view.queryByLabelText("Conversation")).toBeNull()
-    expect(view.queryByRole("region", { name: "Chat" })).toBeNull()
+    expect(view.getByLabelText("Conversation")).toBeTruthy()
+    expect(view.getByRole("region", { name: "Chat" })).toBeTruthy()
 
     view.unmount()
   })
@@ -234,7 +225,7 @@ describe("Reference workbench layout & token contract", () => {
     view.unmount()
   })
 
-  test("renders horizontal Settings tabs, a 220px provider roster and a 640px-capped form", async () => {
+  test("renders the Settings dialog with a provider dropdown and a 640px-capped form", async () => {
     const conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50401", token: "tok-set" }
     const status: SidecarStatus = { state: "running", port: 50401, restartCount: 0, lastError: null }
 
@@ -243,27 +234,29 @@ describe("Reference workbench layout & token contract", () => {
 
     const sidebar = await view.findByLabelText("Navigation")
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
-    expect(document.activeElement?.getAttribute("data-settings-back")).toBe("true")
+    const settingsDialog = await view.findByRole("dialog", { name: "Settings" })
+    expect(settingsDialog).toBeTruthy()
 
-    const modelsTab = within(settingsRegion).getByRole("tab", { name: "Models" })
-    expect(modelsTab.getAttribute("aria-selected")).toBe("true")
-    expect(modelsTab.getAttribute("aria-controls")).toBe("models-tab")
+    const sectionNav = within(settingsDialog).getByRole("navigation", { name: "Settings sections" })
+    expect(
+      within(sectionNav).getByRole("button", { name: "Models" }).getAttribute("aria-current"),
+    ).toBe("page")
 
-    const roster = within(settingsRegion).getByRole("navigation", { name: "Providers" })
-    expect(roster.className).toContain("w-providers")
+    // No permanent provider column: the choice is a dropdown in the Models form.
+    expect(within(settingsDialog).queryByRole("navigation", { name: "Providers" })).toBeNull()
+    expect(within(settingsDialog).getByRole("combobox", { name: /provider/i })).toBeTruthy()
 
-    const modelsPanel = within(settingsRegion).getByRole("tabpanel", { name: "Models" })
+    const modelsPanel = within(settingsDialog).getByRole("tabpanel", { name: "Models" })
     expect(modelsPanel.innerHTML).toContain("max-w-settings-form")
 
-    fireEvent.click(within(settingsRegion).getByRole("tab", { name: "Plugins" }))
-    expect(within(settingsRegion).getByRole("tabpanel", { name: "Plugins" })).toBeTruthy()
+    fireEvent.click(within(sectionNav).getByRole("button", { name: "Plugins" }))
+    expect(within(settingsDialog).getByRole("tabpanel", { name: "Plugins" })).toBeTruthy()
     expect(
-      within(settingsRegion).getByRole("tab", { name: "Plugins" }).getAttribute("aria-selected"),
-    ).toBe("true")
+      within(sectionNav).getByRole("button", { name: "Plugins" }).getAttribute("aria-current"),
+    ).toBe("page")
 
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
-    expect(view.queryByRole("region", { name: "Settings" })).toBeNull()
+    expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull()
     expect(view.getByLabelText("Navigation")).toBeTruthy()
     await waitFor(() =>
       expect(document.activeElement?.getAttribute("data-settings-trigger")).toBe("true"),

@@ -218,13 +218,13 @@
     {
       "id": "desktop-presentation-state",
       "displayName": "Desktop presentation state, transcript and streaming status",
-      "ownerModule": "apps/desktop/src/chat-session.ts",
+      "ownerModule": "apps/desktop/src/features/chat/session.ts",
       "ownerSymbol": "useChatSession",
       "ownerLayer": "presentation",
       "persistence": "memory",
       "consumerContract": "React props/state boundary; consumes sidecar SSE via transport/sidecar-client.ts",
       "status": "implemented",
-      "evidence": ["apps/desktop/src/chat-session.ts"]
+      "evidence": ["apps/desktop/src/features/chat/session.ts"]
     },
     {
       "id": "desktop-native-authority",

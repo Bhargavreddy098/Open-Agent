@@ -8,9 +8,14 @@ import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 import { useState } from "react"
-import type { EffectiveChatTarget, ProviderRosterEntry } from "../chat-session.ts"
-import { provenanceLabel, type Catalogs, type LoadCatalog } from "../model-catalogs.ts"
-import { ChevronUpIcon } from "./Icons.tsx"
+import type { EffectiveChatTarget } from "../contracts.ts"
+import {
+  provenanceLabel,
+  type Catalogs,
+  type LoadCatalog,
+  type ProviderRosterEntry,
+} from "../../providers/index.ts"
+import { ChevronUpIcon } from "../../../components/index.ts"
 
 interface ComposerModelPickerProps {
   readonly roster: ReadonlyArray<ProviderRosterEntry>

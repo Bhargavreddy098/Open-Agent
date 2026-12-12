@@ -1,6 +1,6 @@
 ---
 
-description: "Task list template for feature implementation governed by OpenAgent Constitution v1.3.0"
+description: "Task list template for feature implementation governed by OpenAgent Constitution v1.5.0"
 ---
 
 # Tasks: [FEATURE NAME]
@@ -50,8 +50,9 @@ description: "Task list template for feature implementation governed by OpenAgen
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T003 [P] Define/update typed contracts and schemas at affected boundaries (e.g., `packages/ai/src/`, `apps/sidecar/src/`, `apps/desktop/src/transport/`)
-- [ ] T004 [P] Define/update centralized semantic tokens or Astryx theme entries in `apps/desktop/src/themes/openagent/openagentTheme.ts` / `apps/desktop/src/astryx-themes.ts` (no ad-hoc component overrides)
+- [ ] T003 [P] Define/update typed contracts and schemas at affected boundaries (e.g., `packages/ai/src/`, `apps/sidecar/src/`, `apps/desktop/src/transport/`) and derive canonical types from their schemas
+- [ ] T004 [P] Define/update centralized semantic tokens or Astryx theme entries in `apps/desktop/src/themes/neutral/neutralTheme.ts` / `apps/desktop/src/astryx-themes.ts` (no ad-hoc component overrides)
+- [ ] T005 [P] Record module boundaries for affected areas: responsibility, accountable owner, public entry point, non-responsibilities, permitted dependency direction, and pure-state/effect split (Core VIII)
 
 **Checkpoint**: Foundation ready — vertical-slice implementation can now begin
 

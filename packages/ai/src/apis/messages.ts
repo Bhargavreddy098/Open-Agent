@@ -13,7 +13,6 @@ import {
   type AnthropicToolBlock,
 } from "./shared/cache.ts"
 import {
-  buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
   normalizeJsonHeaders,
@@ -21,8 +20,8 @@ import {
   resolveBaseCompileContext,
   stringifyToolOutput,
 } from "./shared/compile-helpers.ts"
-import { normalizeMidStreamError, normalizeProviderHttpError } from "./shared/error-map.ts"
-import { parseSSEStream } from "./shared/sse.ts"
+import { normalizeMidStreamError } from "./shared/error-map.ts"
+import { postSSEJsonFrames } from "./shared/sse.ts"
 
 export interface MessagesNativeOptions extends Record<string, unknown> {
   readonly thinking?:
@@ -346,20 +345,8 @@ export const Messages: ApiDefinition<"language", MessagesNativeOptions> = Api.ma
   compile: compileMessages,
   async *stream(request, model, { fetch, signal }) {
     const compiled = compileMessages(request, model, { redactSecrets: false })
-    const fullUrl = buildUrlWithQuery(compiled.url, compiled.query)
 
     try {
-      const response = await fetch(fullUrl, {
-        method: "POST",
-        headers: normalizeJsonHeaders(compiled.headers),
-        body: JSON.stringify(compiled.body),
-        signal,
-      })
-
-      if (!response.ok) {
-        throw await normalizeProviderHttpError(response, "anthropic")
-      }
-
       const blocks = new Map<
         number,
         | { readonly kind: "text"; readonly id: string; text: string }
@@ -377,14 +364,13 @@ export const Messages: ApiDefinition<"language", MessagesNativeOptions> = Api.ma
       let stopReason: string | undefined
       let hasToolUse = false
 
-      for await (const frame of parseSSEStream(response, signal)) {
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(frame.data) as Record<string, unknown>
-        } catch (parseErr: unknown) {
-          throw toAIError(parseErr, "Invalid JSON frame in Anthropic Messages SSE stream")
-        }
-
+      for await (const { frame, data: parsed } of postSSEJsonFrames({
+        compiled,
+        providerHint: "anthropic",
+        apiLabel: "Anthropic Messages",
+        fetch,
+        signal,
+      })) {
         if (request.includeRaw) {
           yield StreamEvent.raw(parsed)
         }

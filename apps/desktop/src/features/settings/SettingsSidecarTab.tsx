@@ -1,11 +1,11 @@
 import { Banner } from "@astryxdesign/core/Banner"
 import { Button } from "@astryxdesign/core/Button"
+import { Divider } from "@astryxdesign/core/Divider"
 import { Heading } from "@astryxdesign/core/Heading"
 import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot } from "@astryxdesign/core/StatusDot"
-import { Table, pixel, type TableColumn } from "@astryxdesign/core/Table"
 import { Text } from "@astryxdesign/core/Text"
-import type { SidecarLifecycleState, SidecarStatus } from "../types/sidecar.ts"
+import type { SidecarLifecycleState, SidecarStatus } from "../../contracts/index.ts"
 
 export type SidecarDisplayState =
   | "Starting"
@@ -70,7 +70,7 @@ export function deriveSidecarSnapshot(
 
 type DiagnosticsRow = {
   readonly id: string
-  readonly field: string
+  readonly label: string
   readonly value: React.ReactNode
 }
 
@@ -94,24 +94,8 @@ export function SettingsSidecarTab({
 
   const rows: Array<DiagnosticsRow> = [
     {
-      id: "status",
-      field: "Status",
-      value: (
-        <Stack direction="horizontal" align="center" gap={2}>
-          <StatusDot
-            variant={dotMeta.variant}
-            label={snapshot.label}
-            isPulsing={snapshot.state === "starting" || snapshot.state === "restarting"}
-          />
-          <Text size="sm" weight="medium">
-            {snapshot.label}
-          </Text>
-        </Stack>
-      ),
-    },
-    {
       id: "endpoint",
-      field: "Endpoint",
+      label: "Endpoint",
       value: (
         <Text type="code" size="sm" color={snapshot.endpoint ? "primary" : "secondary"} hasTabularNumbers>
           {snapshot.endpoint ?? "Unavailable"}
@@ -120,7 +104,7 @@ export function SettingsSidecarTab({
     },
     {
       id: "transport",
-      field: "Transport",
+      label: "Transport",
       value: (
         <Text size="sm" color={isPreview ? "secondary" : "primary"}>
           {snapshot.transport}
@@ -129,7 +113,7 @@ export function SettingsSidecarTab({
     },
     {
       id: "restarts",
-      field: "Restarts",
+      label: "Restarts",
       value: (
         <Text type="code" size="sm" hasTabularNumbers>
           {snapshot.restartCount}
@@ -138,30 +122,12 @@ export function SettingsSidecarTab({
     },
     {
       id: "lastError",
-      field: "Last error",
+      label: "Last error",
       value: (
-        <Text size="sm" color={snapshot.lastError ? "primary" : "secondary"}>
+        <Text size="sm" color={snapshot.lastError ? "primary" : "secondary"} className="break-words">
           {snapshot.lastError ?? "None"}
         </Text>
       ),
-    },
-  ]
-
-  const columns: ReadonlyArray<TableColumn<DiagnosticsRow>> = [
-    {
-      key: "field",
-      header: "Diagnostic",
-      width: pixel(160),
-      renderCell: (row) => (
-        <Text type="supporting" size="sm" weight="medium" color="secondary">
-          {row.field}
-        </Text>
-      ),
-    },
-    {
-      key: "value",
-      header: "Value",
-      renderCell: (row) => row.value,
     },
   ]
 
@@ -172,8 +138,13 @@ export function SettingsSidecarTab({
       aria-label="Sidecar"
       className="min-w-0 flex-1 overflow-y-auto overscroll-contain"
     >
-      <Stack padding={6} gap={5} className="w-full max-w-settings-form">
-        <Heading level={1}>Sidecar</Heading>
+      <Stack padding={6} gap={5} className="w-full">
+        <Stack gap={1}>
+          <Heading level={1}>Sidecar</Heading>
+          <Text size="sm" color="secondary">
+            The local runtime that hosts providers and models over a loopback HTTP connection.
+          </Text>
+        </Stack>
 
         {isPreview && (
           <Banner
@@ -184,17 +155,21 @@ export function SettingsSidecarTab({
           />
         )}
 
-        <Table
-          data={rows}
-          columns={[...columns]}
-          idKey="id"
-          density="compact"
-          dividers="rows"
-          textOverflow="wrap"
-        />
-
-        {!isPreview && (
-          <Stack align="start">
+        <Stack direction="horizontal" align="center" justify="between" gap={4} wrap="wrap">
+          <Stack direction="horizontal" align="center" gap={3} className="min-w-0">
+            <StatusDot
+              variant={dotMeta.variant}
+              label={snapshot.label}
+              isPulsing={snapshot.state === "starting" || snapshot.state === "restarting"}
+            />
+            <Stack gap={0}>
+              <Heading level={2}>{snapshot.label}</Heading>
+              <Text type="supporting" size="xsm" color="secondary">
+                Local runtime process
+              </Text>
+            </Stack>
+          </Stack>
+          {!isPreview && (
             <Button
               size="sm"
               variant="secondary"
@@ -203,8 +178,30 @@ export function SettingsSidecarTab({
               isDisabled={!snapshot.canRestart}
               onClick={() => void onRestartSidecar()}
             />
-          </Stack>
-        )}
+          )}
+        </Stack>
+
+        <Divider />
+
+        <Stack gap={0} className="w-full max-w-settings-form">
+          {rows.map((row, index) => (
+            <Stack key={row.id}>
+              {index > 0 && <Divider />}
+              <Stack direction="horizontal" align="start" gap={4} className="min-w-0 py-3">
+                <Text
+                  type="supporting"
+                  size="sm"
+                  weight="medium"
+                  color="secondary"
+                  className="w-40 shrink-0"
+                >
+                  {row.label}
+                </Text>
+                <Stack className="min-w-0 flex-1">{row.value}</Stack>
+              </Stack>
+            </Stack>
+          ))}
+        </Stack>
       </Stack>
     </Stack>
   )

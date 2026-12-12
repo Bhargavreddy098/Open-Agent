@@ -108,6 +108,16 @@ const makeExecutorService = (
             }, timeoutMs)
           }
 
+          const cleanupTimerAndListener = (): void => {
+            if (timer !== undefined) {
+              clearTimeout(timer)
+              timer = undefined
+            }
+            if (options?.signal) {
+              options.signal.removeEventListener("abort", onCallerAbort)
+            }
+          }
+
           const run = async (): Promise<void> => {
             try {
               const webReq = toWebRequest(finalReq, controller.signal)
@@ -129,24 +139,14 @@ const makeExecutorService = (
               }
               resume(Effect.fail(toAIError(error, "HTTP request failed")))
             } finally {
-              if (timer !== undefined) {
-                clearTimeout(timer)
-              }
-              if (options?.signal) {
-                options.signal.removeEventListener("abort", onCallerAbort)
-              }
+              cleanupTimerAndListener()
             }
           }
 
           void run()
 
           return Effect.sync(() => {
-            if (timer !== undefined) {
-              clearTimeout(timer)
-            }
-            if (options?.signal) {
-              options.signal.removeEventListener("abort", onCallerAbort)
-            }
+            cleanupTimerAndListener()
             controller.abort()
           })
         })

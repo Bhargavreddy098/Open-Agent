@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `/specs/[###-feature-name]/spec.md`
 
-**Note**: This template is filled in by the `/speckit-plan` command; its definition describes the execution workflow under Constitution v1.3.0.
+**Note**: This template is filled in by the `/speckit-plan` command; its definition describes the execution workflow under Constitution v1.5.0.
 
 ## Summary
 
@@ -43,9 +43,10 @@
 |---|---|---|
 | **Core I–II (Process Topology, Sidecar Authority & `@openagent/ai` Invariants)** | [Verify Bun sidecar execution, localhost auth, and zero-UI/zero-Effect-leak SDK purity] | [Confirm zero forbidden imports or execution boundary shifts] |
 | **Core III & V (ES6+/TS Strict, Async Errors, Rust Shell Safety)** | [Verify strict types, `try/catch/finally`, typed IPC `Result`, zero `.unwrap()`/`expect()`/`panic!`] | [Confirm contract & IPC schemas + Rust gate scope] |
-| **Core IV & Frontend I–III (Design System First, Reusability, UI/UX Consistency)** | [Verify single Astryx theme authority (`openagentTheme.ts`), `@astryxdesign/core/*`, shared `Icons.tsx`, consistent states] | [Confirm documented component contracts, no raw HTML controls/competing libs, no dead UI] |
+| **Core IV & Frontend I–III (Design System First, Reusability, UI/UX Consistency)** | [Verify single Astryx theme authority (`neutralTheme.ts` ejected fork + `astryx-themes.ts`), `@astryxdesign/core/*`, shared `Icons.tsx`, consistent states] | [Confirm documented component contracts, no raw HTML controls/competing libs, no dead UI] |
 | **Frontend IV–VI (Architectural Integrity, WCAG 2.2 AA Accessibility, Performance & Stability)** | [Verify single state owners, WCAG 2.2 AA targets, reduced-motion, `200%` scaling, composite-only motion, scroll/stream stability] | [Confirm contrast/focus/scaling checks, Visual Deviation Register (if visual ref exists), and perf budgets] |
 | **Core VI–VII & Frontend VII–X (Vertical Slices, RADIO/Matrix, Actual Runtime Verification, Evidence & Docs)** | [Verify vertical slices, 33-concept matrix linkage, planned Tauri runtime verification, canonical doc targets] | [Confirm RADIO completeness, planned Desktop runtime checks (not preview-only), and open-gate tracking] |
+| **Core VIII (Modular Architecture & Separation of Concerns)** | [Verify each affected module states its responsibility, owner, public entry point, and non-responsibilities; confirm dependency direction, trust-boundary validation, pure state transitions, and injectable I/O seams] | [Confirm no deep internal imports or cycles, no responsibility duplication, no file-split-only "modularization", and that state machines and contracts are explicitly defined] |
 
 ## Project Structure
 
@@ -95,7 +96,7 @@ Link the feature's shared matrix rows in `docs/architecture-coverage.md`. For fe
 
 ### Design System, Component Contracts & Visual Deviation Register *(when frontend-impacting)*
 
-- **Theme & Token Authority**: [Confirm single authority in `apps/desktop/src/astryx-themes.ts` / `openagentTheme.ts` and shared `Icons.tsx`; list any new semantic tokens]
+- **Theme & Token Authority**: [Confirm single authority in `apps/desktop/src/astryx-themes.ts` / `apps/desktop/src/themes/neutral/neutralTheme.ts` and shared `Icons.tsx`; list any new semantic tokens]
 - **Reusable Component Contracts**: [List shared `@astryxdesign/core/*` and OpenAgent composite components used/updated, plus their visual, behavioral, keyboard/focus, and accessibility contracts]
 - **Visual Deviation Register**: [Record any accessibility- or native-adaptation-driven variance from visual references, or state "None"]
 

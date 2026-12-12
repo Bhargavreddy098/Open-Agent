@@ -2,7 +2,8 @@ import { Context, Deferred, Effect, Layer, Scope, Stream } from "effect"
 import { AIError, UnsupportedOperation, toAIError } from "../core/errors.ts"
 import { buildLLMRequest, type LLMRequest } from "../core/request.ts"
 import { StreamEvent, type Finish, type FinishReason, type Usage } from "../core/stream-event.ts"
-import { AIServiceTag, collectEventsToGenerationResponse, type AIService } from "../runtime/ai-service.ts"
+import { AIServiceTag, type AIService } from "../runtime/ai-service.ts"
+import { collectEventsToGenerationResponse } from "../runtime/stream-results.ts"
 
 export type ScriptedResponse =
   | ReadonlyArray<StreamEvent>
@@ -118,26 +119,28 @@ const makeTestLLMImpl = (options?: {
       }),
     )
 
-  const unimplementedMedia = (group: string) => ({
-    request: (): never => {
-      throw new AIError({
-        reason: new UnsupportedOperation({
-          message: `TestLLM does not implement media group "${group}"`,
-          operation: `${group}.request`,
-        }),
-      })
-    },
-    generate: () =>
+  const unimplementedMedia = (group: string) => {
+    const failOp = (op: string) =>
       Effect.fail(
         new AIError({
           reason: new UnsupportedOperation({
             message: `TestLLM does not implement media group "${group}"`,
-            operation: `${group}.generate`,
+            operation: `${group}.${op}`,
           }),
         }),
-      ),
-    stream: () =>
-      Stream.fail(
+      )
+
+    return {
+      request: (): never => {
+        throw new AIError({
+          reason: new UnsupportedOperation({
+            message: `TestLLM does not implement media group "${group}"`,
+            operation: `${group}.request`,
+          }),
+        })
+      },
+      generate: () => failOp("generate"),
+      stream: () => Stream.fail(
         new AIError({
           reason: new UnsupportedOperation({
             message: `TestLLM does not implement media group "${group}"`,
@@ -145,43 +148,12 @@ const makeTestLLMImpl = (options?: {
           }),
         }),
       ),
-    start: () =>
-      Effect.fail(
-        new AIError({
-          reason: new UnsupportedOperation({
-            message: `TestLLM does not implement media group "${group}"`,
-            operation: `${group}.start`,
-          }),
-        }),
-      ),
-    status: () =>
-      Effect.fail(
-        new AIError({
-          reason: new UnsupportedOperation({
-            message: `TestLLM does not implement media group "${group}"`,
-            operation: `${group}.status`,
-          }),
-        }),
-      ),
-    result: () =>
-      Effect.fail(
-        new AIError({
-          reason: new UnsupportedOperation({
-            message: `TestLLM does not implement media group "${group}"`,
-            operation: `${group}.result`,
-          }),
-        }),
-      ),
-    cancel: () =>
-      Effect.fail(
-        new AIError({
-          reason: new UnsupportedOperation({
-            message: `TestLLM does not implement media group "${group}"`,
-            operation: `${group}.cancel`,
-          }),
-        }),
-      ),
-  })
+      start: () => failOp("start"),
+      status: () => failOp("status"),
+      result: () => failOp("result"),
+      cancel: () => failOp("cancel"),
+    }
+  }
 
   const stream: AIService["stream"] = (input) =>
     Stream.unwrap(
@@ -273,16 +245,14 @@ export const TestLLM = {
     readonly fallback?: ScriptedResponse | ((request: LLMRequest) => ScriptedResponse)
     readonly transformRequest?: (request: LLMRequest) => LLMRequest
   }): Layer.Layer<AIServiceTag | TestLLMTag> =>
-    Layer.mergeAll(
-      Layer.effectContext(
-        Effect.sync(() => {
-          const { control, aiService } = makeTestLLMImpl(options)
-          return Context.empty().pipe(
-            Context.add(TestLLMTag, control),
-            Context.add(AIServiceTag, aiService),
-          )
-        }),
-      ),
+    Layer.effectContext(
+      Effect.sync(() => {
+        const { control, aiService } = makeTestLLMImpl(options)
+        return Context.empty().pipe(
+          Context.add(TestLLMTag, control),
+          Context.add(AIServiceTag, aiService),
+        )
+      }),
     ) as unknown as Layer.Layer<AIServiceTag | TestLLMTag>,
 
   text: (value: string, id = "text-0"): ReadonlyArray<StreamEvent> => [

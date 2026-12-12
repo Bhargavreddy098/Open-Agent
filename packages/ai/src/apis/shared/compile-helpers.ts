@@ -1,15 +1,8 @@
 import { AIError, InvalidRequest, UnsupportedOperation } from "../../core/errors.ts"
 import type { MediaAsset } from "../../core/media.ts"
-import { layerRequestOptions, type LayeredOptions } from "../../core/options.ts"
-import {
-  normalizeJsonHeaders,
-  resolveSecretForRequest,
-  type LLMRequest,
-  type ModelRecord,
-  type ProviderAuthConfig,
-} from "../../core/request.ts"
-export { normalizeJsonHeaders }
-import { Secret } from "../../core/secret.ts"
+import { normalizeJsonHeaders, resolveBaseCompileContext } from "../../core/request.ts"
+
+export { normalizeJsonHeaders, resolveBaseCompileContext }
 
 const INVALID_TOOL_INPUT_SYMBOL = Symbol.for("@openagent/ai/invalid-tool-json")
 
@@ -74,91 +67,6 @@ export const buildUrlWithQuery = (
   return parsed.toString()
 }
 
-export const resolveBaseCompileContext = (
-  request: LLMRequest<ModelRecord<"language", Record<string, unknown>>>,
-  options?: { readonly redactSecrets?: boolean },
-): {
-  readonly baseURL: string
-  readonly headers: Record<string, string>
-  readonly query: Record<string, string | number | boolean>
-  readonly layered: LayeredOptions
-  readonly metadataKey: string
-} => {
-  const model = request.model
-  const baseURL = model.requireBaseURL ? model.baseURL : (model.baseURL ?? model.api.baseURL)
-  if (baseURL === undefined || baseURL.length === 0) {
-    throw new AIError({
-      reason: new InvalidRequest({
-        message: `Provider "${model.provider}" requires a baseURL`,
-        parameter: "baseURL",
-      }),
-    })
-  }
-
-  const portable = {
-    ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
-    ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-    ...(request.topP !== undefined ? { topP: request.topP } : {}),
-    ...(request.topK !== undefined ? { topK: request.topK } : {}),
-    ...(request.frequencyPenalty !== undefined ? { frequencyPenalty: request.frequencyPenalty } : {}),
-    ...(request.presencePenalty !== undefined ? { presencePenalty: request.presencePenalty } : {}),
-    ...(request.seed !== undefined ? { seed: request.seed } : {}),
-    ...(request.stop !== undefined ? { stop: request.stop } : {}),
-  }
-
-  const layered = layerRequestOptions({
-    portable,
-    ...(request.affinity !== undefined ? { affinity: request.affinity } : {}),
-    ...(request.native !== undefined ? { native: request.native } : {}),
-    ...(request.http !== undefined ? { http: request.http } : {}),
-    ...(model.api.options !== undefined ? { apiOptions: model.api.options } : {}),
-    ...(model.native !== undefined ? { modelNative: model.native } : {}),
-    ...(model.api.http !== undefined ? { apiHttp: model.api.http } : {}),
-    ...(model.http !== undefined ? { modelHttp: model.http } : {}),
-  })
-
-  const { secret, authConfig, isAuthToken } = resolveSecretForRequest(request)
-  const authHeaders = resolveAuthHeaderRecord(
-    secret,
-    authConfig,
-    options?.redactSecrets ?? true,
-    isAuthToken,
-  )
-
-  const headers = normalizeJsonHeaders(
-    authHeaders,
-    model.headers,
-    layered.http.headers,
-  )
-
-  const query: Record<string, string | number | boolean> = {
-    ...(model.api.query ?? {}),
-    ...(layered.http.query ?? {}),
-  }
-
-  return {
-    baseURL,
-    headers,
-    query,
-    layered,
-    metadataKey: model.api.metadataKey ?? model.provider,
-  }
-}
-
-const resolveAuthHeaderRecord = (
-  secret: Secret | false | undefined,
-  authConfig: ProviderAuthConfig | false | undefined,
-  redact: boolean,
-  isAuthToken?: boolean,
-): Record<string, string> => {
-  if (secret === false || secret === undefined || authConfig === false) {
-    return {}
-  }
-  const headerName = isAuthToken ? "authorization" : (authConfig?.header ?? "authorization")
-  const prefix = isAuthToken ? "Bearer " : (authConfig?.prefix ?? "Bearer ")
-  const token = redact ? String(secret) : Secret.value(secret)
-  return { [headerName]: `${prefix}${token}` }
-}
 
 export const mediaAssetToInlineData = (
   asset: MediaAsset,
@@ -215,16 +123,8 @@ export const stringifyToolOutput = (output: unknown): string => {
   try {
     return JSON.stringify(output) ?? "null"
   } catch (err: unknown) {
+    // Non-JSON-serializable tool outputs fall back to string coercion
     void err
     return String(output)
   }
-}
-
-export const assertSupportedToolInput = (value: unknown, message: string): never => {
-  throw new AIError({
-    reason: new UnsupportedOperation({
-      message,
-      operation: String(value),
-    }),
-  })
 }

@@ -11,9 +11,10 @@ import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot, type StatusDotVariant } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef, useState } from "react"
-import type { EffectiveChatTarget, ProviderRosterEntry } from "../chat-session.ts"
-import { escapeShortcutLabel } from "../design-tokens.ts"
-import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
+import type { EffectiveChatTarget } from "../contracts.ts"
+import type { ProviderRosterEntry } from "../../providers/index.ts"
+import { escapeShortcutLabel } from "../../../platform/index.ts"
+import type { SidecarIpcBridge } from "../../../transport/index.ts"
 import type {
   AgentRunMetadata,
   AgentRunStatus,
@@ -21,7 +22,7 @@ import type {
   AgentToolCallEntry,
   ChatMessage,
   ProviderLoadStatus,
-} from "../types/sidecar.ts"
+} from "../../../contracts/index.ts"
 
 const AGENT_TERMINAL_STATUS_UI: Readonly<
   Record<AgentRunTerminalStatus, { readonly label: string; readonly variant: StatusDotVariant }>

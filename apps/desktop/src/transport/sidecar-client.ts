@@ -12,7 +12,7 @@ import type {
   SidecarErrorResponse,
   SidecarSseError,
   StreamEvent,
-} from "../types/sidecar.ts"
+} from "../contracts/sidecar.ts"
 import type { SidecarIpcBridge } from "./tauri-ipc.ts"
 
 export type ChatStreamRequest = {

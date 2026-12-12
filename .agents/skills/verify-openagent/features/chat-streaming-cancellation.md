@@ -7,7 +7,7 @@ Verifies `POST /v1/chat/stream` HTTP/SSE execution, credential-field and `baseUR
 - `chat-security-validation` rejects WebView credential fields (`FORBIDDEN_CREDENTIAL_FIELD`) and per-request `baseURL` overrides on connected providers (`400 INVALID_REQUEST`) before touching stored secrets.
 - `chat-sse-streaming` emits ordered `text-start`, `text-delta`, `text-end`, and terminal `finish` frames (including normalized token `usage`) across multibyte UTF-8 payloads.
 - `chat-cancellation` propagates client `AbortSignal` / SSE stream `cancel` promptly to upstream requests without leaving hung streams or polluting transcripts with false error banners.
-- `chat-error-mapping` surfaces upstream HTTP errors inside SSE `event: error` frames (`normalizeSseError`) and flags abrupt/truncated streams missing `finish` as `STREAM_INTERRUPTED` in `apps/desktop/src/chat-session.ts`.
+- `chat-error-mapping` surfaces upstream HTTP errors inside SSE `event: error` frames (`normalizeSseError`) and flags abrupt/truncated streams missing `finish` as `STREAM_INTERRUPTED` in `apps/desktop/src/features/chat/session.ts`.
 
 ## How to get to it (user POV)
 

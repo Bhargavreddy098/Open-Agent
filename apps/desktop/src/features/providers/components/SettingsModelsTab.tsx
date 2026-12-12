@@ -8,23 +8,23 @@ import { Icon } from "@astryxdesign/core/Icon"
 import { InputGroup } from "@astryxdesign/core/InputGroup"
 import { List, ListItem } from "@astryxdesign/core/List"
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
+import { Selector } from "@astryxdesign/core/Selector"
 import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 import { useCallback, useEffect, useState } from "react"
-import type { ProviderRosterEntry } from "../chat-session.ts"
-import { provenanceLabel, type Catalogs, type LoadCatalog } from "../model-catalogs.ts"
-import type { AliasValidationResult } from "../provider-aliases.ts"
-import type { ProviderAuthSessionController } from "../provider-auth-session.ts"
-import type { SidecarClient } from "../transport/sidecar-client.ts"
-import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
+import type { ProviderRosterEntry } from "../roster.ts"
+import { provenanceLabel, type Catalogs, type LoadCatalog } from "../catalogs.ts"
+import type { AliasValidationResult } from "../aliases.ts"
+import type { ProviderAuthSessionController } from "../auth-session.ts"
+import type { SidecarClient, SidecarIpcBridge } from "../../../transport/index.ts"
 import type {
   DiscoveredModelCatalog,
   ProviderConnectionStatus,
   ProviderLoadStatus,
-} from "../types/sidecar.ts"
-import { EyeIcon, EyeSlashIcon } from "./Icons.tsx"
+} from "../../../contracts/index.ts"
+import { EyeIcon, EyeSlashIcon } from "../../../components/index.ts"
 
 const AUTH_LABELS = {
   apiKey: "API Key",
@@ -376,6 +376,32 @@ export function SettingsModelsTab({
             />
           </div>
         )}
+
+        {roster.length > 0 ? (
+          <Selector
+            label="Provider"
+            description="Select a provider to edit its credentials, endpoint, and imported models."
+            size="sm"
+            width="100%"
+            {...(selectedProviderId !== undefined ? { value: selectedProviderId } : {})}
+            placeholder="Select a provider"
+            isDisabled={providerLoadStatus === "error"}
+            options={roster.map((item) => ({
+              value: item.providerId,
+              label: item.displayName,
+              description: `${item.statusLabel} · ${item.modelCount} ${
+                item.modelCount === 1 ? "model" : "models"
+              }`,
+            }))}
+            onChange={(value) => {
+              if (value) onSelectProvider(value, true)
+            }}
+          />
+        ) : providerLoadStatus !== "error" ? (
+          <Text size="sm" color="secondary">
+            {hasLoadedProviders ? "No providers available." : "Loading providers…"}
+          </Text>
+        ) : null}
 
         {selectedProvider && (
           <Stack gap={5}>

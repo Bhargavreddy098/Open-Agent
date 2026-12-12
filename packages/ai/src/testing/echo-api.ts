@@ -46,10 +46,12 @@ export const createEchoApi = (options?: {
               if (typeof obj.code === "string") code = obj.code
             }
           } catch (parseErr: unknown) {
+            // Fall back to plain text when the error response is not JSON
             void parseErr
             try {
               errBody = await response.text()
             } catch (textErr: unknown) {
+              // Unreadable error body falls back to HTTP status normalization
               void textErr
               errBody = undefined
             }

@@ -1,32 +1,31 @@
 ﻿import { Button } from "@astryxdesign/core/Button"
 import { Icon } from "@astryxdesign/core/Icon"
 import { Kbd } from "@astryxdesign/core/Kbd"
-import { List, ListItem } from "@astryxdesign/core/List"
 import { Stack } from "@astryxdesign/core/Stack"
-import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Tab, TabList } from "@astryxdesign/core/TabList"
 import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef } from "react"
-import type { ProviderRosterEntry } from "../chat-session.ts"
-import { settingsShortcutLabel } from "../design-tokens.ts"
-import type { Catalogs, LoadCatalog } from "../model-catalogs.ts"
-import type { AliasValidationResult } from "../provider-aliases.ts"
-import type { ProviderAuthSessionController } from "../provider-auth-session.ts"
-import type { SidecarClient } from "../transport/sidecar-client.ts"
-import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
+import {
+  SettingsModelsTab,
+  type AliasValidationResult,
+  type Catalogs,
+  type LoadCatalog,
+  type ProviderAuthSessionController,
+  type ProviderRosterEntry,
+} from "../providers/index.ts"
+import { settingsShortcutLabel } from "../../platform/index.ts"
+import type { SidecarClient, SidecarIpcBridge } from "../../transport/index.ts"
 import type {
   DiscoveredModelCatalog,
-  ProviderConnectionStatus,
   ProviderLoadStatus,
   SidecarStatus,
-} from "../types/sidecar.ts"
-import { PluginsPanel } from "./PluginsPanel.tsx"
-import { SettingsModelsTab } from "./SettingsModelsTab.tsx"
+} from "../../contracts/index.ts"
+import { PluginsPanel } from "../plugins/index.ts"
 import { SettingsSidecarTab } from "./SettingsSidecarTab.tsx"
 
 export type SettingsTab = "models" | "plugins" | "sidecar"
 
-interface SettingsViewProps {
+export interface SettingsViewProps {
   readonly activeTab: SettingsTab
   readonly onTabChange: (tab: SettingsTab) => void
   readonly selectedProviderId: string | undefined
@@ -58,6 +57,12 @@ interface SettingsViewProps {
   readonly restartError: string | undefined
   readonly onRestartSidecar: () => Promise<void>
   readonly onClose: () => void
+  /**
+   * `page` is the full Settings surface with its own header and tabs.
+   * `embedded` renders only the active tab's body, for the settings dialog,
+   * which owns the navigation and the close control.
+   */
+  readonly variant?: "page" | "embedded" | undefined
 }
 
 const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsTab; readonly label: string }> = [
@@ -66,62 +71,147 @@ const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsTab; readonly label: s
   { id: "sidecar", label: "Sidecar" },
 ]
 
-function providerDotVariant(
-  status: ProviderConnectionStatus,
-): "success" | "warning" | "error" | "neutral" {
-  if (status === "connected") return "success"
-  if (status === "connecting" || status === "expired") return "warning"
-  if (status === "error") return "error"
-  return "neutral"
-}
-
 /**
  * Settings inside the main panel.
  *
- * Horizontal Models / Plugins / Sidecar tabs replace the old settings rail. Models is the only
- * tab with the 220px provider roster beside a form that caps at 640px inside the 820px Settings
- * container (D1).
+ * Horizontal Models / Plugins / Sidecar tabs replace the old settings rail. The provider
+ * choice lives in a dropdown at the top of the Models form, so the form keeps the full
+ * content width instead of sharing it with a permanent provider column.
+ *
+ * Embedded in the settings dialog (`variant="embedded"`), the dialog's own navigation selects
+ * the tab, so the header and tab list are omitted and only the body is rendered. Embedded
+ * bodies fill the dialog's content pane; each panel caps its own readable column.
  */
-export function SettingsView({
-  activeTab,
-  onTabChange,
-  selectedProviderId,
-  hasManualProviderSelection = false,
-  hasAppliedConnectedDefault = false,
-  onMarkAppliedConnectedDefault,
-  onSelectProvider,
-  roster,
-  hasLoadedProviders,
-  providerLoadStatus = "idle",
-  providerLoadError,
-  onRetryProviders,
-  onCommitAlias,
-  aliasPersistenceWarning,
-  onDismissAliasPersistenceWarning,
-  client,
-  ipc,
-  catalogs,
-  loadCatalog,
-  clearCatalog,
-  authSession,
-  reloadProviders,
-  onPluginRegistryChange,
-  onModelsImported,
-  onUseModelInChat,
-  sidecarStatus,
-  isPreview,
-  isRestarting,
-  restartError,
-  onRestartSidecar,
-  onClose,
-}: SettingsViewProps): React.JSX.Element {
+export function SettingsView(props: SettingsViewProps): React.JSX.Element {
+  const {
+    activeTab,
+    onTabChange,
+    selectedProviderId,
+    hasManualProviderSelection = false,
+    hasAppliedConnectedDefault = false,
+    onMarkAppliedConnectedDefault,
+    onSelectProvider,
+    roster,
+    hasLoadedProviders,
+    providerLoadStatus = "idle",
+    providerLoadError,
+    onRetryProviders,
+    onCommitAlias,
+    aliasPersistenceWarning,
+    onDismissAliasPersistenceWarning,
+    client,
+    ipc,
+    catalogs,
+    loadCatalog,
+    clearCatalog,
+    authSession,
+    reloadProviders,
+    onPluginRegistryChange,
+    onModelsImported,
+    onUseModelInChat,
+    sidecarStatus,
+    isPreview,
+    isRestarting,
+    restartError,
+    onRestartSidecar,
+    onClose,
+    variant = "page",
+  } = props
   const isRuntimeReady = !isPreview && sidecarStatus.state === "running" && !isRestarting
   const shortcut = settingsShortcutLabel()
   const headerRef = useRef<HTMLElement>(null)
+  const isEmbedded = variant === "embedded"
 
   useEffect(() => {
+    if (isEmbedded) return
     headerRef.current?.querySelector<HTMLButtonElement>('[data-settings-back="true"]')?.focus()
-  }, [])
+  }, [isEmbedded])
+
+  const body = (
+    <>
+      {activeTab === "models" && (
+        <Stack
+          className={
+            isEmbedded
+              ? "h-full min-h-0 w-full"
+              : "mx-auto h-full min-h-0 w-full max-w-settings px-6 pt-4"
+          }
+        >
+          <SettingsModelsTab
+            roster={roster}
+            hasLoadedProviders={hasLoadedProviders}
+            providerLoadStatus={providerLoadStatus}
+            providerLoadError={providerLoadError}
+            onRetryProviders={onRetryProviders}
+            selectedProviderId={selectedProviderId}
+            hasManualProviderSelection={hasManualProviderSelection}
+            hasAppliedConnectedDefault={hasAppliedConnectedDefault}
+            {...(onMarkAppliedConnectedDefault ? { onMarkAppliedConnectedDefault } : {})}
+            onSelectProvider={onSelectProvider}
+            onCommitAlias={onCommitAlias}
+            {...(aliasPersistenceWarning !== undefined ? { aliasPersistenceWarning } : {})}
+            {...(onDismissAliasPersistenceWarning
+              ? { onDismissAliasPersistenceWarning }
+              : {})}
+            client={client}
+            ipc={ipc}
+            catalogs={catalogs}
+            loadCatalog={loadCatalog}
+            clearCatalog={clearCatalog}
+            authSession={authSession}
+            reloadProviders={reloadProviders}
+            onModelsImported={onModelsImported}
+            onUseModelInChat={onUseModelInChat}
+            isPreview={isPreview}
+            isRuntimeReady={isRuntimeReady}
+          />
+        </Stack>
+      )}
+
+      {activeTab === "plugins" && (
+        <Stack
+          className={
+            isEmbedded
+              ? "h-full min-h-0 w-full overflow-y-auto overscroll-contain"
+              : "mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain"
+          }
+        >
+          <PluginsPanel
+            client={client}
+            isPreview={isPreview}
+            isReady={isRuntimeReady}
+            onRegistryChange={onPluginRegistryChange}
+          />
+        </Stack>
+      )}
+
+      {activeTab === "sidecar" && (
+        <Stack
+          className={
+            isEmbedded
+              ? "h-full min-h-0 w-full overflow-y-auto overscroll-contain"
+              : "mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain"
+          }
+        >
+          <SettingsSidecarTab
+            sidecarStatus={sidecarStatus}
+            isPreview={isPreview}
+            isRestarting={isRestarting}
+            restartError={restartError}
+            onRestartSidecar={onRestartSidecar}
+          />
+        </Stack>
+      )}
+    </>
+  )
+
+  if (isEmbedded) {
+    return (
+      <Stack className="h-full min-h-0 w-full" data-settings-runtime-body>
+        {body}
+      </Stack>
+    )
+  }
 
   return (
     <Stack as="section" aria-label="Settings" height="100%" className="min-h-0 bg-panel">
@@ -170,122 +260,7 @@ export function SettingsView({
         </TabList>
       </Stack>
 
-      <Stack className="min-h-0 flex-1">
-        {activeTab === "models" && (
-          <Stack
-            direction="horizontal"
-            className="mx-auto h-full min-h-0 w-full max-w-settings gap-6 px-6 pt-4"
-          >
-            <Stack as="nav" aria-label="Providers" className="w-providers shrink-0 pt-1">
-              <Text type="supporting" size="xsm" color="secondary" className="px-2 pb-2">
-                Providers
-              </Text>
-              {providerLoadStatus === "error" ? (
-                <Text type="supporting" size="xsm" color="secondary" className="px-2">
-                  {providerLoadError ?? "Providers could not be loaded."}
-                </Text>
-              ) : roster.length === 0 ? (
-                <Text type="supporting" size="xsm" color="secondary" className="px-2">
-                  {hasLoadedProviders ? "No providers available." : "Loading providersâ€¦"}
-                </Text>
-              ) : (
-                <List density="compact" edge="flush">
-                  {roster.map((item) => (
-                    <ListItem
-                      key={item.providerId}
-                      itemKey={item.providerId}
-                      isSelected={item.providerId === selectedProviderId}
-                      onClick={() => onSelectProvider(item.providerId, true)}
-                      label={
-                        <Stack direction="horizontal" align="center" gap={2} className="min-w-0">
-                          <StatusDot
-                            variant={providerDotVariant(item.status)}
-                            label={item.statusLabel}
-                          />
-                          <Text size="sm" weight="medium" className="truncate">
-                            {item.displayName}
-                          </Text>
-                        </Stack>
-                      }
-                      endContent={
-                        <Text type="supporting" size="xsm" color="secondary">
-                          {item.modelCount}
-                        </Text>
-                      }
-                    />
-                  ))}
-                </List>
-              )}
-              {providerLoadStatus === "error" && onRetryProviders && (
-                <Stack className="px-2 pt-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    label="Retry loading providers"
-                    onClick={onRetryProviders}
-                  />
-                </Stack>
-              )}
-            </Stack>
-
-            <SettingsModelsTab
-              roster={roster}
-              hasLoadedProviders={hasLoadedProviders}
-              providerLoadStatus={providerLoadStatus}
-              providerLoadError={providerLoadError}
-              onRetryProviders={onRetryProviders}
-              selectedProviderId={selectedProviderId}
-              hasManualProviderSelection={hasManualProviderSelection}
-              hasAppliedConnectedDefault={hasAppliedConnectedDefault}
-              {...(onMarkAppliedConnectedDefault
-                ? { onMarkAppliedConnectedDefault }
-                : {})}
-              onSelectProvider={onSelectProvider}
-              onCommitAlias={onCommitAlias}
-              {...(aliasPersistenceWarning !== undefined
-                ? { aliasPersistenceWarning }
-                : {})}
-              {...(onDismissAliasPersistenceWarning
-                ? { onDismissAliasPersistenceWarning }
-                : {})}
-              client={client}
-              ipc={ipc}
-              catalogs={catalogs}
-              loadCatalog={loadCatalog}
-              clearCatalog={clearCatalog}
-              authSession={authSession}
-              reloadProviders={reloadProviders}
-              onModelsImported={onModelsImported}
-              onUseModelInChat={onUseModelInChat}
-              isPreview={isPreview}
-              isRuntimeReady={isRuntimeReady}
-            />
-          </Stack>
-        )}
-
-        {activeTab === "plugins" && (
-          <Stack className="mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain">
-            <PluginsPanel
-              client={client}
-              isPreview={isPreview}
-              isReady={isRuntimeReady}
-              onRegistryChange={onPluginRegistryChange}
-            />
-          </Stack>
-        )}
-
-        {activeTab === "sidecar" && (
-          <Stack className="mx-auto h-full min-h-0 w-full max-w-settings overflow-y-auto overscroll-contain">
-            <SettingsSidecarTab
-              sidecarStatus={sidecarStatus}
-              isPreview={isPreview}
-              isRestarting={isRestarting}
-              restartError={restartError}
-              onRestartSidecar={onRestartSidecar}
-            />
-          </Stack>
-        )}
-      </Stack>
+      <Stack className="min-h-0 flex-1">{body}</Stack>
     </Stack>
   )
 }

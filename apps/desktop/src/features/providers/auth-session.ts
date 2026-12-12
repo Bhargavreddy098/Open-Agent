@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import type { ProviderRosterEntry } from "./chat-session.ts"
-import type { LoadCatalog } from "./model-catalogs.ts"
+import type { ProviderRosterEntry } from "./roster.ts"
+import type { LoadCatalog } from "./catalogs.ts"
 import type {
   DeviceStartInput,
   OAuthStartInput,
   SidecarClient,
-} from "./transport/sidecar-client.ts"
+} from "../../transport/index.ts"
 import type {
   AuthFlowStatus,
   AuthMode,
   DiscoveredModelCatalog,
   ProviderConnectionStatus,
-} from "./types/sidecar.ts"
+} from "../../contracts/index.ts"
 
 export type ProviderAuthSession =
   | {

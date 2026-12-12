@@ -7,25 +7,68 @@ const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { StrictMode } = await import("react")
 const { App } = await import("../src/App.tsx")
-const { useModelCatalogs } = await import("../src/model-catalogs.ts")
+const { useModelCatalogs } = await import("../src/features/providers/index.ts")
 const { Theme } = await import("@astryxdesign/core/theme")
-const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
-const { PROVIDER_ALIASES_STORAGE_KEY, useProviderAliases } = await import("../src/provider-aliases.ts")
-import type { SidecarClient } from "../src/transport/sidecar-client.ts"
-import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
+const { themes, defaultThemeSlug, themeModes } = await import("../src/astryx-themes.ts")
+const { PROVIDER_ALIASES_STORAGE_KEY, useProviderAliases } = await import(
+  "../src/features/providers/index.ts"
+)
+import type { SidecarClient, SidecarIpcBridge } from "../src/transport/index.ts"
 import type {
   DiscoveredModelCatalog,
   PluginSummary,
   ProviderSummary,
   SidecarConnection,
   SidecarStatus,
-} from "../src/types/sidecar.ts"
+} from "../src/contracts/index.ts"
 
 const encoder = new TextEncoder()
 
 const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
 ): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
+
+// The provider choice is a Selector dropdown at the top of the Models form. Its
+// options render in a portal with the display name plus a status/model-count
+// description, so match on normalized text: the label followed by a status word
+// (or the full longer label, e.g. "OpenAI Compatible" vs plain "OpenAI").
+const normalizeOptionText = (raw: string): string => raw.replace(/[^a-z0-9]/gi, "").toLowerCase()
+const PROVIDER_STATUS_WORDS = ["notconfigured", "connected", "connecting", "error", "expired"]
+
+function matchesProviderOption(option: HTMLElement, label: string): boolean {
+  const text = normalizeOptionText(option.textContent ?? "")
+  const wanted = normalizeOptionText(label)
+  return (
+    text === wanted ||
+    (text.startsWith(wanted) &&
+      (wanted.length > 8 || PROVIDER_STATUS_WORDS.some((word) => text.startsWith(wanted + word))))
+  )
+}
+
+async function openProviderDropdown(
+  scope: ReturnType<typeof within>,
+): Promise<Array<HTMLElement>> {
+  const open = within(document.body).queryAllByRole("option") as Array<HTMLElement>
+  if (open.length > 0) return open
+  fireEvent.click(scope.getByRole("combobox", { name: /provider/i }))
+  return (await within(document.body).findAllByRole("option")) as Array<HTMLElement>
+}
+
+async function closeProviderDropdown(scope: ReturnType<typeof within>): Promise<void> {
+  if (within(document.body).queryAllByRole("option").length > 0) {
+    fireEvent.click(scope.getByRole("combobox", { name: /provider/i }))
+  }
+}
+
+async function selectProviderByName(
+  scope: ReturnType<typeof within>,
+  label: string,
+): Promise<void> {
+  const options = await openProviderDropdown(scope)
+  const option = options.find((candidate) => matchesProviderOption(candidate, label))
+  expect(option).toBeTruthy()
+  fireEvent.click(option!)
+}
 
 describe("Desktop React Provider Management & Chat Selector UI", () => {
   test("auto-selects first connected or first roster provider, persists aliases cleanly with corrupt fallback, hides/clears API key, prevents selection stealing, Use in Chat works, and disconnects safely", async () => {
@@ -185,46 +228,41 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     globalThis.localStorage.setItem(PROVIDER_ALIASES_STORAGE_KEY, "{not-valid-json")
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
 
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
+    const settingsRegion = await view.findByRole("dialog", { name: "Settings" })
     const settingsWithin = within(settingsRegion)
 
-    const getProviderDropdownIds = async (): Promise<Array<string | null>> => {
-      const currentSettings = within(view.getByRole("region", { name: "Settings" }))
-      const trigger = currentSettings.getByRole("combobox", { name: /provider/i })
-      fireEvent.click(trigger)
-      const listbox = await view.findByRole("listbox")
-      const ids = Array.from(listbox.querySelectorAll("[data-provider-id]")).map((el) =>
-        el.getAttribute("data-provider-id"),
-      )
-      fireEvent.click(trigger)
-      return ids
+    const getProviderDropdownOptions = async (): Promise<Array<HTMLElement>> => {
+      const currentSettings = within(view.getByRole("dialog", { name: "Settings" }))
+      const options = await openProviderDropdown(currentSettings)
+      await closeProviderDropdown(currentSettings)
+      return options
     }
 
-    const selectProviderOption = async (providerId: string): Promise<void> => {
-      const currentSettings = within(view.getByRole("region", { name: "Settings" }))
-      fireEvent.click(currentSettings.getByRole("combobox", { name: /provider/i }))
-      const listbox = await view.findByRole("listbox")
-      const marker = listbox.querySelector(`[data-provider-id="${providerId}"]`) as HTMLElement | null
-      const option = marker?.closest('[role="option"]') as HTMLElement | null
-      expect(option).toBeTruthy()
-      fireEvent.click(option!)
+    const selectProviderOption = async (label: string): Promise<void> => {
+      const currentSettings = within(view.getByRole("dialog", { name: "Settings" }))
+      await selectProviderByName(currentSettings, label)
     }
 
     // Roster ordering: built-in -> compatible -> plugin, auto-selects first roster entry (OpenAI)
     await waitFor(async () => {
-      expect(await getProviderDropdownIds()).toEqual([
-        "openai",
-        "anthropic",
-        "google",
-        "openai-compatible",
-        "anthropic-compatible",
-        "z-gw",
-      ])
+      const options = await getProviderDropdownOptions()
+      const expectedLabels = [
+        "OpenAI",
+        "Anthropic",
+        "Google Gemini",
+        "OpenAI Compatible",
+        "Anthropic Compatible",
+        "Zulu Gateway",
+      ]
+      expect(options).toHaveLength(expectedLabels.length)
+      options.forEach((option, index) => {
+        expect(matchesProviderOption(option, expectedLabels[index]!)).toBe(true)
+      })
     })
     expect(settingsWithin.getByRole("heading", { name: "OpenAI" })).toBeTruthy()
 
@@ -259,18 +297,18 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
 
     // Use in Chat selects specific model and returns directly to Chat
     fireEvent.click(settingsWithin.getByRole("button", { name: /use gpt-4o-mini in chat/i }))
-    await waitFor(() => expect(Boolean(view.queryByRole("region", { name: "Settings" }))).toBe(false))
-    expect(within(view.container.querySelector("header")!).getByText("Work OpenAI / gpt-4o-mini")).toBeTruthy()
+    await waitFor(() => expect(Boolean(view.queryByRole("dialog", { name: "Settings" }))).toBe(false))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Work OpenAI / gpt-4o-mini"))
 
     // Reopen Settings -> fetching models for Anthropic does NOT steal active Work OpenAI / gpt-4o-mini selection!
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
-    const reopened = await view.findByRole("region", { name: "Settings" })
+    const reopened = await view.findByRole("dialog", { name: "Settings" })
     const reopenedWithin = within(reopened)
     // Auto-selects first connected provider (Work OpenAI) on entry
     expect(reopenedWithin.getByRole("heading", { name: "Work OpenAI" })).toBeTruthy()
 
     // Switch to Anthropic: PS-02 resets key input, reveal state, errors
-    await selectProviderOption("anthropic")
+    await selectProviderOption("Anthropic")
     expect(
       (
         reopenedWithin.getByLabelText(/api key for anthropic/i, {
@@ -288,13 +326,13 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     await waitFor(() => expect(reopenedWithin.getByText("claude-sonnet-4")).toBeTruthy())
 
     // Return to Chat -> selection remained Work OpenAI / gpt-4o-mini
-    fireEvent.click(reopenedWithin.getByRole("button", { name: /Back to Chat/i }))
-    expect(within(view.container.querySelector("header")!).getByText("Work OpenAI / gpt-4o-mini")).toBeTruthy()
+    fireEvent.click(reopenedWithin.getByRole("button", { name: "Close" }))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Work OpenAI / gpt-4o-mini"))
 
     // Disconnect Work OpenAI -> falls back cleanly to connected Anthropic without targeting disconnected OpenAI
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
-    const settings3 = within(await view.findByRole("region", { name: "Settings" }))
-    await selectProviderOption("openai")
+    const settings3 = within(await view.findByRole("dialog", { name: "Settings" }))
+    await selectProviderOption("Work OpenAI")
     fireEvent.click(settings3.getByRole("button", { name: /disconnect work openai/i }))
     const confirmDialog = await view.findByRole("alertdialog")
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "Disconnect" }))
@@ -308,13 +346,12 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     fireEvent.change(clearName, { target: { value: "   " } })
     fireEvent.blur(clearName)
     await waitFor(() => {
-      const h2 = view.container.querySelector("h2")
-      expect(h2?.textContent).toBe("OpenAI")
+      expect(settings3.getByRole("heading", { name: "OpenAI" })).toBeTruthy()
     })
 
     // Return to Chat -> streams cleanly using Anthropic (not disconnected OpenAI)
-    fireEvent.click(settings3.getByRole("button", { name: /Back to Chat/i }))
-    expect(within(view.container.querySelector("header")!).getByText("Anthropic / claude-sonnet-4")).toBeTruthy()
+    fireEvent.click(settings3.getByRole("button", { name: "Close" }))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Anthropic / claude-sonnet-4"))
     fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "After disconnect" } })
     fireEvent.click(view.getByLabelText("Send"))
     await waitFor(() => expect(view.getByText("Stream ok")).toBeTruthy())
@@ -331,14 +368,13 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
       JSON.stringify({ version: 1, aliases: { anthropic: "Team Claude" } }),
     )
     const restarted = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
-    const restartedSettings = within(await restarted.findByRole("region", { name: "Settings" }))
+    const restartedSettings = within(await restarted.findByRole("dialog", { name: "Settings" }))
     await waitFor(() => {
-      const h2 = restarted.container.querySelector("h2")
-      expect(h2?.textContent).toBe("Team Claude")
+      expect(restartedSettings.getByRole("heading", { name: "Team Claude" })).toBeTruthy()
     })
     expect(restartedSettings.getByRole("heading", { name: "Team Claude" })).toBeTruthy()
     restarted.unmount()
@@ -473,36 +509,31 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
 
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
+    const settingsRegion = await view.findByRole("dialog", { name: "Settings" })
     const sw = within(settingsRegion)
 
-    const selectProviderOption = async (providerId: string): Promise<void> => {
-      fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
-      const listbox = await view.findByRole("listbox")
-      const marker = listbox.querySelector(`[data-provider-id="${providerId}"]`) as HTMLElement | null
-      const option = marker?.closest('[role="option"]') as HTMLElement | null
-      expect(option).toBeTruthy()
-      fireEvent.click(option!)
+    const selectProviderOption = async (label: string): Promise<void> => {
+      await selectProviderByName(sw, label)
     }
 
     // First connected provider (Anthropic) is auto-selected; offers 2 modes
     await waitFor(() => {
-      expect(view.container.querySelector("h2")?.textContent).toBe("Anthropic")
+      expect(sw.getByRole("heading", { name: "Anthropic" })).toBeTruthy()
     })
     expect(sw.queryByRole("radio", { name: "Device Code" })).toBeNull()
     expect(sw.getByRole("radio", { name: "OAuth 2.0 PKCE" })).toBeTruthy()
 
     // Google Gemini only supports API key (no switcher radios)
-    await selectProviderOption("google")
+    await selectProviderOption("Google Gemini")
     expect(sw.queryAllByRole("radio")).toHaveLength(0)
 
     // Back to Anthropic: reject non-HTTPS authorize URL without calling openExternalUrl
-    await selectProviderOption("anthropic")
+    await selectProviderOption("Anthropic")
     fireEvent.click(sw.getByRole("radio", { name: "OAuth 2.0 PKCE" }))
     const saveBtn = sw.getByRole("button", { name: /save & fetch models for/i })
     await waitFor(() => expect(saveBtn.getAttribute("aria-disabled")).not.toBe("true"))
@@ -525,7 +556,7 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     await waitFor(() => expect(Boolean(sw.queryByText(/waiting for oauth callback/i))).toBe(false))
 
     // OpenAI Device Code: displays user code + verification URI and cancels cleanly
-    await selectProviderOption("openai")
+    await selectProviderOption("OpenAI")
     fireEvent.click(sw.getByRole("radio", { name: "Device Code" }))
     fireEvent.click(sw.getByRole("button", { name: /save & fetch models for/i }))
     await waitFor(() => {
@@ -600,11 +631,11 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
-    const sw = within(await view.findByRole("region", { name: "Settings" }))
+    const sw = within(await view.findByRole("dialog", { name: "Settings" }))
 
     // Initial cache hit renders single "Cached" provenance tag
     await waitFor(() => expect(sw.getByText("Cached")).toBeTruthy())
@@ -697,14 +728,14 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
 
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
+    const settingsRegion = await view.findByRole("dialog", { name: "Settings" })
     const sw = within(settingsRegion)
-    fireEvent.click(sw.getByRole("tab", { name: "Plugins" }))
+    fireEvent.click(sw.getByRole("button", { name: "Plugins" }))
 
     // Empty state renders inline form directly (no extra click needed)
     expect(await sw.findByText(/No plugins registered/i)).toBeTruthy()
@@ -748,28 +779,31 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     expect(await sw.findByText(/already registered/i)).toBeTruthy()
     expect(registerCalls).toBe(1)
 
-    // Provider appears in Models dropdown immediately without page reload
-    fireEvent.click(sw.getByRole("tab", { name: "Models" }))
-    fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
-    const listboxAfterRegister = await view.findByRole("listbox")
-    expect(listboxAfterRegister.querySelector('[data-provider-id="corp-gateway"]')).toBeTruthy()
-    fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
+    // Provider appears in the Models dropdown immediately without page reload
+    fireEvent.click(sw.getByRole("button", { name: "Models" }))
+    await waitFor(async () => {
+      const options = await openProviderDropdown(sw)
+      expect(options.some((option) => matchesProviderOption(option, "Corp Gateway"))).toBe(true)
+    })
+    await closeProviderDropdown(sw)
 
     // Remove with AlertDialog confirmation updates Table & removes from dropdown
-    fireEvent.click(sw.getByRole("tab", { name: "Plugins" }))
+    fireEvent.click(sw.getByRole("button", { name: "Plugins" }))
     fireEvent.click(await sw.findByRole("button", { name: "Remove Corp Gateway" }))
     const dialog = await view.findByRole("alertdialog")
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove plugin" }))
     await waitFor(() => expect(sw.getByText(/No plugins registered/i)).toBeTruthy())
 
-    fireEvent.click(sw.getByRole("tab", { name: "Models" }))
-    fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
-    const listboxAfterRemove = await view.findByRole("listbox")
-    expect(listboxAfterRemove.querySelector('[data-provider-id="corp-gateway"]')).toBeNull()
+    fireEvent.click(sw.getByRole("button", { name: "Models" }))
+    await waitFor(async () => {
+      const options = await openProviderDropdown(sw)
+      expect(options.some((option) => matchesProviderOption(option, "Corp Gateway"))).toBe(false)
+    })
+    await closeProviderDropdown(sw)
     view.unmount()
   })
 
-  test("renders Sidecar diagnostics table, serializes restart, handles error/stopped states, and enforces zero-call browser preview (US6)", async () => {
+  test("renders Sidecar diagnostics panel, serializes restart, handles error/stopped states, and enforces zero-call browser preview (US6)", async () => {
     let conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50540", token: "tok-s1" }
     let status: SidecarStatus = { state: "error", port: null, restartCount: 2, lastError: "Sidecar exited unexpectedly" }
     let resolveRestart!: (value: SidecarConnection) => void
@@ -798,13 +832,13 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
 
-    const sw = within(await view.findByRole("region", { name: "Settings" }))
-    fireEvent.click(sw.getByRole("tab", { name: "Sidecar" }))
+    const sw = within(await view.findByRole("dialog", { name: "Settings" }))
+    fireEvent.click(sw.getByRole("button", { name: "Sidecar" }))
 
     await waitFor(() => {
       expect(sw.getByText("Error")).toBeTruthy()
@@ -854,17 +888,17 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const preview = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={previewIpc} fetchImpl={previewFetch} defaultProvidersOpen={true} />
       </Theme>,
     )
-    const psw = within(await preview.findByRole("region", { name: "Settings" }))
-    fireEvent.click(psw.getByRole("tab", { name: "Sidecar" }))
+    const psw = within(await preview.findByRole("dialog", { name: "Settings" }))
+    fireEvent.click(psw.getByRole("button", { name: "Sidecar" }))
     expect(psw.getAllByText("Browser preview").length).toBeGreaterThanOrEqual(1)
     expect(psw.getByText("Unavailable")).toBeTruthy()
     expect(psw.getByText("Unavailable in browser preview")).toBeTruthy()
     expect(psw.queryByRole("button", { name: "Restart Sidecar" })).toBeNull()
-    fireEvent.click(psw.getByRole("tab", { name: "Plugins" }))
+    fireEvent.click(psw.getByRole("button", { name: "Plugins" }))
     expect(psw.getAllByText("Browser preview").length).toBeGreaterThanOrEqual(1)
     expect(previewIpcCalls).toBe(0)
     expect(previewFetchCalls).toBe(0)
@@ -984,21 +1018,16 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
 
-    const selectProviderOption = async (sw: ReturnType<typeof within>, providerId: string): Promise<void> => {
-      fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
-      const listbox = await view.findByRole("listbox")
-      const marker = listbox.querySelector(`[data-provider-id="${providerId}"]`) as HTMLElement | null
-      const option = marker?.closest('[role="option"]') as HTMLElement | null
-      expect(option).toBeTruthy()
-      fireEvent.click(option!)
+    const selectProviderOption = async (sw: ReturnType<typeof within>, label: string): Promise<void> => {
+      await selectProviderByName(sw, label)
     }
 
-    let sw = within(await view.findByRole("region", { name: "Settings" }))
+    let sw = within(await view.findByRole("dialog", { name: "Settings" }))
     await waitFor(() =>
       expect(
         sw.getByRole("button", { name: /save & fetch models for/i }).getAttribute("aria-disabled"),
@@ -1006,38 +1035,38 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     )
 
     // Start Device Code on OpenAI
-    await selectProviderOption(sw, "openai")
+    await selectProviderOption(sw, "OpenAI")
     fireEvent.click(sw.getByRole("radio", { name: "Device Code" }))
     fireEvent.click(sw.getByRole("button", { name: /save & fetch models for/i }))
     await waitFor(() => expect(sw.getByText("APP-TRACK")).toBeTruthy())
 
     // Switch to Anthropic -> start OAuth PKCE concurrently
-    await selectProviderOption(sw, "anthropic")
+    await selectProviderOption(sw, "Anthropic")
     fireEvent.click(sw.getByRole("radio", { name: "OAuth 2.0 PKCE" }))
     fireEvent.click(sw.getByRole("button", { name: /save & fetch models for/i }))
     await waitFor(() => expect(sw.getByText(/waiting for oauth callback/i)).toBeTruthy())
 
     // Switching back to OpenAI preserves its pending Device Code flow
-    await selectProviderOption(sw, "openai")
+    await selectProviderOption(sw, "OpenAI")
     expect(sw.getByText("APP-TRACK")).toBeTruthy()
 
     // Close Settings ("Back to Chat") while both auth flows are active
-    fireEvent.click(sw.getByRole("button", { name: /back to chat/i }))
+    fireEvent.click(sw.getByRole("button", { name: "Close" }))
     await view.findByLabelText("Conversation")
 
     // Backend completes Anthropic OAuth while Settings is closed -> App-level polling imports models into Chat!
     anthropicOAuthAuthorized = true
     await waitFor(() => expect(anthropicModelFetches).toBeGreaterThanOrEqual(1), { timeout: 2000 })
-    await within(view.container.querySelector("header")!).findByText("Anthropic / claude-sonnet-4")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("Anthropic / claude-sonnet-4"))
 
     // Reopen Settings -> Anthropic reflects Connected, OpenAI still resumes pending Device Code flow
     fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
-    sw = within(await view.findByRole("region", { name: "Settings" }))
-    await selectProviderOption(sw, "anthropic")
+    sw = within(await view.findByRole("dialog", { name: "Settings" }))
+    await selectProviderOption(sw, "Anthropic")
     expect(sw.queryByText(/waiting for oauth callback/i)).toBeNull()
     expect(sw.getAllByText(/Connected/).length).toBeGreaterThanOrEqual(1)
 
-    await selectProviderOption(sw, "openai")
+    await selectProviderOption(sw, "OpenAI")
     expect(sw.getByText("APP-TRACK")).toBeTruthy()
     fireEvent.click(sw.getByRole("button", { name: /cancel device auth/i }))
     await waitFor(() => expect(openaiDeviceCancelCalls).toBe(1))
@@ -1093,7 +1122,7 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
@@ -1106,9 +1135,9 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
 
     // Settings -> Models also shows distinct load error + working Retry
     fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
-    const sw = within(await view.findByRole("region", { name: "Settings" }))
+    const sw = within(await view.findByRole("dialog", { name: "Settings" }))
     expect(sw.getByText(/could not load providers/i)).toBeTruthy()
-    expect(sw.getByText(/sidecar vault unavailable/i)).toBeTruthy()
+    expect(within(sw.getByRole("tabpanel", { name: "Models" })).getByText(/sidecar vault unavailable/i)).toBeTruthy()
 
     shouldFail = false
     const callsBeforeRetry = listCalls
@@ -1118,8 +1147,8 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     expect(await sw.findByText("gpt-4o")).toBeTruthy()
 
     // Return to Chat -> target is ready and error is gone
-    fireEvent.click(sw.getByRole("button", { name: /back to chat/i }))
-    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    fireEvent.click(sw.getByRole("button", { name: "Close" }))
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     view.unmount()
   })
 
@@ -1322,11 +1351,11 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
       })
 
       const view = render(
-        <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
           <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
         </Theme>,
       )
-      const sw = within(await view.findByRole("region", { name: "Settings" }))
+      const sw = within(await view.findByRole("dialog", { name: "Settings" }))
       await waitFor(() =>
         expect(
           sw.getByRole("button", { name: /save & fetch models for/i }).getAttribute("aria-disabled"),
@@ -1410,28 +1439,24 @@ describe("Desktop React Provider Management & Chat Selector UI", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} defaultProvidersOpen={true} />
       </Theme>,
     )
 
-    let sw = within(await view.findByRole("region", { name: "Settings" }))
-    await waitFor(() => expect(view.container.querySelector("h2")?.textContent).toBe("OpenAI"))
+    let sw = within(await view.findByRole("dialog", { name: "Settings" }))
+    await waitFor(() => expect(sw.getByRole("heading", { name: "OpenAI" })).toBeTruthy())
 
     // Manually select Google Gemini in Settings
-    fireEvent.click(sw.getByRole("combobox", { name: /provider/i }))
-    const listbox = await view.findByRole("listbox")
-    const googleOption = listbox.querySelector('[data-provider-id="google"]')?.closest('[role="option"]')
-    expect(googleOption).toBeTruthy()
-    fireEvent.click(googleOption!)
-    await waitFor(() => expect(view.container.querySelector("h2")?.textContent).toBe("Google Gemini"))
+    await selectProviderByName(sw, "Google Gemini")
+    await waitFor(() => expect(sw.getByRole("heading", { name: "Google Gemini" })).toBeTruthy())
 
     // Close Settings ("Back to Chat") and reopen Settings -> manual selection ("Google Gemini") must remain!
-    fireEvent.click(sw.getByRole("button", { name: /back to chat/i }))
+    fireEvent.click(sw.getByRole("button", { name: "Close" }))
     await view.findByLabelText("Conversation")
     fireEvent.click(within(view.getByLabelText("Navigation")).getByRole("button", { name: /settings/i }))
-    sw = within(await view.findByRole("region", { name: "Settings" }))
-    expect(view.container.querySelector("h2")?.textContent).toBe("Google Gemini")
+    sw = within(await view.findByRole("dialog", { name: "Settings" }))
+    expect(sw.getByRole("heading", { name: "Google Gemini" })).toBeTruthy()
     view.unmount()
   })
 })

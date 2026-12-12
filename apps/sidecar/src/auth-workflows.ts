@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import { SidecarRequestError } from "./model-resolver.ts"
+import { createOAuthTokenRefresher } from "./oauth-token-refresh.ts"
 import type { ProviderManager } from "./provider-manager.ts"
 import type { VaultSecretPayload } from "./secret-vault.ts"
 import type { AuthFlowStatus, ProviderConnectionRecord, ProviderConnectionStatus } from "./storage.ts"
@@ -141,8 +142,7 @@ const parseTokenResponse = async (response: Response): Promise<VaultSecretPayloa
 }
 
 /**
- * Implements OAuth 2.0 PKCE loopback callback flows, Device Authorization Grant polling/cancel,
- * and single-flight 60-second proactive token refresh.
+ * Owns OAuth 2.0 PKCE callback and Device Authorization Grant sessions.
  */
 export class AuthWorkflowManager {
   private readonly providerManager: ProviderManager
@@ -150,7 +150,7 @@ export class AuthWorkflowManager {
   private readonly env: Readonly<Record<string, string | undefined>>
   private readonly oauthSessions = new Map<string, InternalOAuthSession>()
   private readonly deviceSessions = new Map<string, InternalDeviceSession>()
-  private readonly refreshInFlight = new Map<string, Promise<VaultSecretPayload | null>>()
+  private readonly refreshToken: ReturnType<typeof createOAuthTokenRefresher>
 
   constructor(options: {
     readonly providerManager: ProviderManager
@@ -160,6 +160,7 @@ export class AuthWorkflowManager {
     this.providerManager = options.providerManager
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.env = options.env ?? process.env
+    this.refreshToken = createOAuthTokenRefresher(this.providerManager, this.fetchImpl, this.env)
 
     this.providerManager.onDisconnect((providerId) => {
       this.cancelProviderFlows(providerId)
@@ -769,151 +770,12 @@ export class AuthWorkflowManager {
     }
   }
 
-  /**
-   * Serialized single-flight proactive refresh called when access token expires within 60 seconds.
-   */
   async refreshAccessToken(
     providerId: string,
     secret: VaultSecretPayload,
     record: ProviderConnectionRecord,
   ): Promise<VaultSecretPayload | null> {
-    const existingFlight = this.refreshInFlight.get(providerId)
-    if (existingFlight !== undefined) {
-      return existingFlight
-    }
-
-    const flightPromise = (async (): Promise<VaultSecretPayload | null> => {
-      if (!secret.refreshToken) {
-        if (secret.expiresAt !== undefined && Date.now() >= secret.expiresAt) {
-          this.providerManager.updateStatus(providerId, "expired", {
-            lastError: "Access token expired and no refresh token is available",
-          })
-          throw new SidecarRequestError(
-            401,
-            "PROVIDER_AUTH_EXPIRED",
-            `Access token expired for provider "${providerId}"`,
-          )
-        }
-        return secret
-      }
-
-      const mode = record.authMode === "deviceCode" ? "deviceCode" : "oauthPkce"
-      const def = this.providerManager.getDefinition(providerId)
-      const desc = mode === "deviceCode" ? def?.authDescriptor?.deviceCode : def?.authDescriptor?.oauthPkce
-      const prefix =
-        desc?.envPrefix ??
-        `OPENAGENT_${providerId.toUpperCase().replaceAll(/[^A-Z0-9]/g, "_")}_${mode === "oauthPkce" ? "OAUTH" : "DEVICE"}`
-      const clientId = record.oauthClientId ?? this.env[`${prefix}_CLIENT_ID`] ?? desc?.clientId
-      const tokenUrl = record.oauthTokenUrl ?? this.env[`${prefix}_TOKEN_URL`] ?? desc?.tokenUrl
-
-      if (!clientId || !tokenUrl) {
-        return secret
-      }
-
-      try {
-        const form = new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: secret.refreshToken,
-          client_id: clientId,
-        })
-        const response = await this.fetchImpl(tokenUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-            Accept: "application/json",
-          },
-          body: form.toString(),
-        })
-
-        let errCode = ""
-        let payloadJson: Record<string, unknown> = {}
-        try {
-          payloadJson = (await response.json()) as Record<string, unknown>
-          if (typeof payloadJson.error === "string") {
-            errCode = payloadJson.error
-          }
-        } catch (parseErr: unknown) {
-          void parseErr
-        }
-
-        const isRevoked =
-          response.status === 400 ||
-          response.status === 401 ||
-          errCode === "invalid_grant" ||
-          errCode === "expired_token"
-
-        if (isRevoked) {
-          await this.providerManager.vault.deleteSecret(providerId)
-          this.providerManager.updateStatus(providerId, "expired", {
-            lastError: "OAuth refresh token revoked or expired; re-authentication required",
-          })
-          throw new SidecarRequestError(
-            401,
-            "PROVIDER_AUTH_EXPIRED",
-            `OAuth session expired for "${providerId}"`,
-          )
-        }
-
-        if (!response.ok || typeof payloadJson.access_token !== "string") {
-          const isPastExpiry = secret.expiresAt !== undefined && Date.now() >= secret.expiresAt
-          this.providerManager.updateStatus(
-            providerId,
-            isPastExpiry ? "expired" : "error",
-            { lastError: `Token refresh failed with HTTP ${response.status}` },
-          )
-          throw new SidecarRequestError(
-            502,
-            "TOKEN_REFRESH_FAILED",
-            `Token refresh failed with HTTP ${response.status}`,
-          )
-        }
-
-        const expiresInSec =
-          typeof payloadJson.expires_in === "number" && payloadJson.expires_in > 0
-            ? payloadJson.expires_in
-            : undefined
-        const nextSecret: VaultSecretPayload = {
-          accessToken: payloadJson.access_token,
-          refreshToken:
-            typeof payloadJson.refresh_token === "string" && payloadJson.refresh_token.length > 0
-              ? payloadJson.refresh_token
-              : secret.refreshToken,
-          ...(expiresInSec !== undefined
-            ? { expiresAt: Date.now() + expiresInSec * 1000 }
-            : secret.expiresAt !== undefined
-              ? { expiresAt: secret.expiresAt }
-              : {}),
-          ...(typeof payloadJson.token_type === "string"
-            ? { tokenType: payloadJson.token_type }
-            : secret.tokenType !== undefined
-              ? { tokenType: secret.tokenType }
-              : {}),
-        }
-
-        await this.providerManager.vault.setSecret(providerId, nextSecret)
-        this.providerManager.updateStatus(providerId, "connected", {
-          ...(nextSecret.expiresAt !== undefined ? { expiresAt: nextSecret.expiresAt } : {}),
-        })
-        return nextSecret
-      } catch (error: unknown) {
-        if (error instanceof SidecarRequestError) {
-          throw error
-        }
-        const isPastExpiry = secret.expiresAt !== undefined && Date.now() >= secret.expiresAt
-        const message = error instanceof Error ? error.message : "Network error during token refresh"
-        this.providerManager.updateStatus(providerId, isPastExpiry ? "expired" : "error", {
-          lastError: message,
-        })
-        throw new SidecarRequestError(502, "TOKEN_REFRESH_FAILED", message, { cause: error })
-      }
-    })()
-
-    this.refreshInFlight.set(providerId, flightPromise)
-    try {
-      return await flightPromise
-    } finally {
-      this.refreshInFlight.delete(providerId)
-    }
+    return this.refreshToken(providerId, secret, record)
   }
 
   private cancelProviderFlows(providerId: string): void {

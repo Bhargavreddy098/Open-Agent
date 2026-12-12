@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import type { SidecarClient } from "./transport/sidecar-client.ts"
-import type { DiscoveredModelCatalog, ModelDiscoverySource } from "./types/sidecar.ts"
+import type { SidecarClient } from "../../transport/index.ts"
+import type { DiscoveredModelCatalog, ModelDiscoverySource } from "../../contracts/index.ts"
 
 export type ProvenanceLabel = "Live" | "Cached" | "Static fallback"
 

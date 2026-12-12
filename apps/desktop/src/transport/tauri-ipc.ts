@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
-import type { SidecarConnection, SidecarStatus, TypedIpcError } from "../types/sidecar.ts"
+import type { SidecarConnection, SidecarStatus, TypedIpcError } from "../contracts/sidecar.ts"
 
 export interface SidecarIpcBridge {
   readonly isBrowserPreview?: boolean

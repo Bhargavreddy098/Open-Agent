@@ -8,16 +8,14 @@ import { resolveEffectiveToolsAndChoice, type ToolChoice } from "../core/tool.ts
 import { Api, type ApiDefinition } from "../registry/api.ts"
 import { applyOpenAICacheFields } from "./shared/cache.ts"
 import {
-  buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
-  normalizeJsonHeaders,
   parseToolArgumentsSafe,
   resolveBaseCompileContext,
   stringifyToolOutput,
 } from "./shared/compile-helpers.ts"
-import { normalizeMidStreamError, normalizeProviderHttpError } from "./shared/error-map.ts"
-import { parseSSEStream } from "./shared/sse.ts"
+import { normalizeMidStreamError } from "./shared/error-map.ts"
+import { postSSEJsonFrames } from "./shared/sse.ts"
 
 export interface ChatCompletionsNativeOptions extends Record<string, unknown> {
   readonly reasoningEffort?: string
@@ -259,20 +257,8 @@ export const ChatCompletions: ApiDefinition<"language", ChatCompletionsNativeOpt
   compile: compileChatCompletions,
   async *stream(request, model, { fetch, signal }) {
     const compiled = compileChatCompletions(request, model, { redactSecrets: false })
-    const fullUrl = buildUrlWithQuery(compiled.url, compiled.query)
 
     try {
-      const response = await fetch(fullUrl, {
-        method: "POST",
-        headers: normalizeJsonHeaders(compiled.headers),
-        body: JSON.stringify(compiled.body),
-        signal,
-      })
-
-      if (!response.ok) {
-        throw await normalizeProviderHttpError(response, "openai")
-      }
-
       let textStarted = false
       let textAccum = ""
       let reasoningStarted = false
@@ -285,14 +271,13 @@ export const ChatCompletions: ApiDefinition<"language", ChatCompletionsNativeOpt
         { id: string; name: string; args: string; started: boolean }
       >()
 
-      for await (const frame of parseSSEStream(response, signal)) {
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(frame.data) as Record<string, unknown>
-        } catch (parseErr: unknown) {
-          throw toAIError(parseErr, "Invalid JSON frame in ChatCompletions SSE stream")
-        }
-
+      for await (const { data: parsed } of postSSEJsonFrames({
+        compiled,
+        providerHint: "openai",
+        apiLabel: "ChatCompletions",
+        fetch,
+        signal,
+      })) {
         if (request.includeRaw) {
           yield StreamEvent.raw(parsed)
         }

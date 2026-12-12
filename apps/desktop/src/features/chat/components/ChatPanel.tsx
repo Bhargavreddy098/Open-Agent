@@ -6,17 +6,13 @@ import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { TextArea } from "@astryxdesign/core/TextArea"
 import { useEffect, useRef, useState } from "react"
-import {
-  formatTokenUsage,
-  type ChatSession,
-  type EffectiveChatTarget,
-  type ProviderRosterEntry,
-} from "../chat-session.ts"
-import { isMacPlatform } from "../design-tokens.ts"
-import type { Catalogs, LoadCatalog } from "../model-catalogs.ts"
-import type { SidecarIpcBridge } from "../transport/tauri-ipc.ts"
-import type { ProviderLoadStatus, SidecarStatus } from "../types/sidecar.ts"
-import { deriveWorkbenchStatus } from "../workbench-status.ts"
+import { formatTokenUsage } from "../transcript.ts"
+import type { ChatSession, EffectiveChatTarget } from "../contracts.ts"
+import { deriveWorkbenchStatus } from "../status.ts"
+import type { Catalogs, LoadCatalog, ProviderRosterEntry } from "../../providers/index.ts"
+import { isMacPlatform } from "../../../platform/index.ts"
+import type { SidecarIpcBridge } from "../../../transport/index.ts"
+import type { ProviderLoadStatus, SidecarStatus } from "../../../contracts/index.ts"
 import { ChatView } from "./ChatView.tsx"
 import { ComposerModelPicker } from "./ComposerModelPicker.tsx"
 

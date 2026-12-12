@@ -1,4 +1,4 @@
-import { Chunk, Effect, Exit, Fiber, ManagedRuntime, Queue, Scope, Stream } from "effect"
+import { Effect, Exit, Fiber, ManagedRuntime, Queue, Stream } from "effect"
 import { AIError, InvalidRequest, toAIError } from "../core/errors.ts"
 import {
   Media as InternalMedia,
@@ -56,7 +56,9 @@ import type {
 } from "../public-types.ts"
 import { Api as InternalApi } from "../registry/api.ts"
 import { Provider as InternalProvider } from "../registry/provider.ts"
-import { AI as EffectAI, AIServiceTag, ai as effectAi, collectStreamEvents } from "./ai-service.ts"
+import { AI as EffectAI, AIServiceTag } from "./ai-service.ts"
+import { ai as effectAi } from "./effect-client.ts"
+import { collectStreamEvents } from "./stream-results.ts"
 import { RequestExecutor } from "./executor.ts"
 
 const makeDisposedError = (): AIError =>
@@ -283,6 +285,7 @@ const makePromiseClient = (options?: {
               try {
                 await runtime.runPromise(Queue.shutdown(queue))
               } catch (shutdownErr: unknown) {
+                // Queue may already be shut down if client disposed concurrently
                 void shutdownErr
               }
             }
@@ -296,6 +299,7 @@ const makePromiseClient = (options?: {
               try {
                 await runtime.runPromise(Fiber.interrupt(fiberHandle))
               } catch (interruptError: unknown) {
+                // Fiber interruption during teardown may fail if runtime already disposed
                 void interruptError
               }
             }
@@ -385,7 +389,6 @@ const makePromiseClient = (options?: {
     const { controller, cleanup } = linkAbortSignals(activeControllers, callOptions?.signal)
     try {
       const internal = toInternalAsset(asset)
-      // Check if AbortSignal already aborted before reading/fetching
       if (controller.signal.aborted) {
         throw new AIError({
           details: { kind: "network", code: "ABORT_ERR" },
@@ -537,18 +540,14 @@ export const Message: {
 }
 
 export type ToolCallPart = ToolCallPartType
-export const ToolCallPart: {
-  readonly make: (input: Omit<ToolCallPartType, "type">) => ToolCallPartType
-} = {
-  make: (input) => InternalToolCallPart.make(input) as unknown as ToolCallPartType,
-}
+export const ToolCallPart = {
+  make: InternalToolCallPart.make,
+} as const
 
 export type ToolResultPart = ToolResultPartType
-export const ToolResultPart: {
-  readonly make: (input: Omit<ToolResultPartType, "type">) => ToolResultPartType
-} = {
-  make: (input) => InternalToolResultPart.make(input) as unknown as ToolResultPartType,
-}
+export const ToolResultPart = {
+  make: InternalToolResultPart.make,
+} as const
 
 export const Media: {
   readonly bytes: (data: Uint8Array | ArrayBuffer, mediaType?: string) => MediaAsset
@@ -618,13 +617,11 @@ export const Provider: {
   ) => PromiseProviderFactory<Apis>
 }
 
-export const ToolDefinition: {
-  readonly make: (input: ToolDefinitionType) => ToolDefinitionType
-} = {
-  make: (input) => InternalToolDefinition.make(input) as unknown as ToolDefinitionType,
-}
+export const ToolDefinition = {
+  make: InternalToolDefinition.make,
+} as const
 
-export function tool<
+export const tool = makePromiseTool as unknown as <
   Name extends string,
   InputSchema extends PublicSchemaInput<unknown>,
   OutputSchema extends PublicSchemaInput<unknown> | undefined = undefined,
@@ -640,64 +637,14 @@ export function tool<
   ) =>
     | (OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>)
     | Promise<OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>>
-}): PromiseTool<
+}) => PromiseTool<
   Name,
   InferPublicSchema<InputSchema>,
   OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>
-> {
-  return makePromiseTool(config as unknown as Parameters<typeof makePromiseTool>[0]) as unknown as PromiseTool<
-    Name,
-    InferPublicSchema<InputSchema>,
-    OutputSchema extends undefined ? unknown : InferPublicSchema<OutputSchema>
-  >
-}
+>
 
 export type StreamEvent = StreamEventType
-export const StreamEvent: {
-  readonly raw: (data: unknown) => StreamEventType
-  readonly textStart: (input: { readonly id: string }) => StreamEventType
-  readonly textDelta: (input: { readonly id: string; readonly text: string }) => StreamEventType
-  readonly textEnd: (input: { readonly id: string }) => StreamEventType
-  readonly reasoningStart: (input: { readonly id: string }) => StreamEventType
-  readonly reasoningDelta: (input: { readonly id: string; readonly text: string }) => StreamEventType
-  readonly reasoningEnd: (input: { readonly id: string }) => StreamEventType
-  readonly media: (input: { readonly asset: MediaAsset }) => StreamEventType
-  readonly toolCallStart: (input: { readonly id: string; readonly name: string }) => StreamEventType
-  readonly toolCallDelta: (input: { readonly id: string; readonly delta: string }) => StreamEventType
-  readonly toolCall: (input: {
-    readonly id: string
-    readonly name: string
-    readonly input: unknown
-    readonly providerExecuted?: boolean
-  }) => StreamEventType
-  readonly toolResult: (input: {
-    readonly id: string
-    readonly name: string
-    readonly output: unknown
-    readonly isError?: boolean
-    readonly providerExecuted?: boolean
-  }) => StreamEventType
-  readonly stepStart: (input?: { readonly step?: number }) => StreamEventType
-  readonly stepFinish: (input: {
-    readonly reason?: FinishReason
-    readonly finish?: FinishType
-    readonly detail?: string
-    readonly raw?: string
-    readonly usage?: UsageType
-    readonly message?: AssistantMessage
-    readonly native?: Record<string, unknown>
-  }) => StreamEventType
-  readonly finish: (input: {
-    readonly reason?: FinishReason
-    readonly finish?: FinishType
-    readonly detail?: string
-    readonly raw?: string
-    readonly usage?: UsageType
-    readonly message?: AssistantMessage
-    readonly object?: unknown
-    readonly native?: Record<string, unknown>
-  }) => StreamEventType
-} = InternalStreamEvent as unknown as {
+export const StreamEvent = InternalStreamEvent as unknown as {
   readonly raw: (data: unknown) => StreamEventType
   readonly textStart: (input: { readonly id: string }) => StreamEventType
   readonly textDelta: (input: { readonly id: string; readonly text: string }) => StreamEventType
@@ -745,9 +692,6 @@ export const StreamEvent: {
 
 export type GenerationOptions = GenerationOptionsType
 export const GenerationOptions = {
-  // Pure placeholder namespace for structural parity without leaking Schema types
+  // Structural parity with core GenerationOptions without leaking Schema types onto the root surface
   kind: "GenerationOptions" as const,
 } as const
-
-void Chunk
-void Scope

@@ -120,6 +120,32 @@ export const getApiStreamHandler = (api: ApiDescriptor): AnyApiStreamFn | undefi
 export const getApiCompileHandler = (api: ApiDescriptor): ApiCompileFn | undefined =>
   apiCompileRegistry.get(api)
 
+const mergeOptionalRecord = <T extends Record<string, unknown>>(
+  base: T | undefined,
+  overrides: Partial<T> | undefined,
+): T | undefined =>
+  base !== undefined || overrides !== undefined
+    ? ({ ...(base ?? {}), ...(overrides ?? {}) } as T)
+    : undefined
+
+const pickDescriptorFields = <
+  K extends ModelKind,
+  NativeOpts extends Record<string, unknown>,
+>(
+  source: Omit<ApiDescriptor, "kind"> & { readonly kind: K; readonly options?: NativeOpts },
+): Omit<ApiDescriptor, "kind"> & { readonly kind: K; readonly options?: NativeOpts } => ({
+  name: source.name,
+  kind: source.kind,
+  ...(source.baseURL !== undefined ? { baseURL: source.baseURL } : {}),
+  ...(source.metadataKey !== undefined ? { metadataKey: source.metadataKey } : {}),
+  ...(source.auth !== undefined ? { auth: source.auth } : {}),
+  ...(source.query !== undefined ? { query: source.query } : {}),
+  ...(source.options !== undefined ? { options: source.options } : {}),
+  ...(source.compatibility !== undefined ? { compatibility: source.compatibility } : {}),
+  ...(source.capabilities !== undefined ? { capabilities: source.capabilities } : {}),
+  ...(source.http !== undefined ? { http: source.http } : {}),
+})
+
 const buildApiDescriptor = <
   K extends ModelKind,
   NativeOpts extends Record<string, unknown>,
@@ -129,47 +155,24 @@ const buildApiDescriptor = <
   compileHandler?: ApiCompileFn<K, NativeOpts>,
 ): ApiDefinition<K, NativeOpts> => {
   const api: ApiDefinition<K, NativeOpts> = {
-    name: base.name,
-    kind: base.kind,
-    ...(base.baseURL !== undefined ? { baseURL: base.baseURL } : {}),
-    ...(base.metadataKey !== undefined ? { metadataKey: base.metadataKey } : {}),
-    ...(base.auth !== undefined ? { auth: base.auth } : {}),
-    ...(base.query !== undefined ? { query: base.query } : {}),
-    ...(base.options !== undefined ? { options: base.options } : {}),
-    ...(base.compatibility !== undefined ? { compatibility: base.compatibility } : {}),
-    ...(base.capabilities !== undefined ? { capabilities: base.capabilities } : {}),
-    ...(base.http !== undefined ? { http: base.http } : {}),
+    ...pickDescriptorFields(base),
     with(overrides: ApiWithOptions<NativeOpts>): ApiDefinition<K, NativeOpts> {
-      const mergedQuery =
-        base.query !== undefined || overrides.query !== undefined
-          ? { ...(base.query ?? {}), ...(overrides.query ?? {}) }
-          : undefined
-      const mergedOptions =
-        base.options !== undefined || overrides.options !== undefined
-          ? ({ ...(base.options ?? {}), ...(overrides.options ?? {}) } as NativeOpts)
-          : undefined
-      const mergedCompatibility =
-        base.compatibility !== undefined || overrides.compatibility !== undefined
-          ? { ...(base.compatibility ?? {}), ...(overrides.compatibility ?? {}) }
-          : undefined
-      const mergedCapabilities =
-        base.capabilities !== undefined || overrides.capabilities !== undefined
-          ? { ...(base.capabilities ?? {}), ...(overrides.capabilities ?? {}) }
-          : undefined
+      const mergedQuery = mergeOptionalRecord(base.query, overrides.query)
+      const mergedOptions = mergeOptionalRecord(base.options, overrides.options)
+      const mergedCompatibility = mergeOptionalRecord(base.compatibility, overrides.compatibility)
+      const mergedCapabilities = mergeOptionalRecord(base.capabilities, overrides.capabilities)
+
+      const mergedHttpHeaders = mergeOptionalRecord(base.http?.headers, overrides.http?.headers)
+      const mergedHttpQuery = mergeOptionalRecord(base.http?.query, overrides.http?.query)
+      const mergedHttpBody = mergeOptionalRecord(base.http?.body, overrides.http?.body)
       const mergedHttp =
         base.http !== undefined || overrides.http !== undefined
           ? {
               ...(base.http ?? {}),
               ...(overrides.http ?? {}),
-              ...(base.http?.headers || overrides.http?.headers
-                ? { headers: { ...(base.http?.headers ?? {}), ...(overrides.http?.headers ?? {}) } }
-                : {}),
-              ...(base.http?.query || overrides.http?.query
-                ? { query: { ...(base.http?.query ?? {}), ...(overrides.http?.query ?? {}) } }
-                : {}),
-              ...(base.http?.body || overrides.http?.body
-                ? { body: { ...(base.http?.body ?? {}), ...(overrides.http?.body ?? {}) } }
-                : {}),
+              ...(mergedHttpHeaders !== undefined ? { headers: mergedHttpHeaders } : {}),
+              ...(mergedHttpQuery !== undefined ? { query: mergedHttpQuery } : {}),
+              ...(mergedHttpBody !== undefined ? { body: mergedHttpBody } : {}),
             }
           : undefined
 
@@ -231,18 +234,7 @@ function makeApi<
     })
   }
   return buildApiDescriptor(
-    {
-      name: config.name,
-      kind: config.kind,
-      ...(config.baseURL !== undefined ? { baseURL: config.baseURL } : {}),
-      ...(config.metadataKey !== undefined ? { metadataKey: config.metadataKey } : {}),
-      ...(config.auth !== undefined ? { auth: config.auth } : {}),
-      ...(config.query !== undefined ? { query: config.query } : {}),
-      ...(config.options !== undefined ? { options: config.options } : {}),
-      ...(config.compatibility !== undefined ? { compatibility: config.compatibility } : {}),
-      ...(config.capabilities !== undefined ? { capabilities: config.capabilities } : {}),
-      ...(config.http !== undefined ? { http: config.http } : {}),
-    },
+    pickDescriptorFields(config),
     config.stream,
     config.compile,
   )

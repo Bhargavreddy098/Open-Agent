@@ -1,7 +1,7 @@
 # OpenAgent design reference
 
 > [!NOTE]
-> **Feature `008-desktop-brand-foundation` Precedence Notice (2026-12-09):** Under the revised [008 specification](../specs/008-desktop-brand-foundation/spec.md), [preview.html](../specs/008-desktop-brand-foundation/preview.html) is the authoritative visual reference for desktop surfaces, colors, typography density, and layout/component geometry, paired with [Logo.svg](../assets/Logo.svg). The CSS tokens below remain preserved as historical brand reference tokens only and are superseded wherever they conflict with `preview.html`.
+> **Desktop theme.** Astryx Neutral is the default and follows the system color mode. The [theme registry](../apps/desktop/src/astryx-themes.ts) loads the packaged `@astryxdesign/theme-neutral` preset and its fonts. Astryx also generated an [editable Neutral fork](../apps/desktop/src/themes/neutral/neutralTheme.ts) via `theme eject neutral`. The [feature 008 reference](../specs/008-desktop-brand-foundation/preview.html) documents workbench geometry and the retired OpenAgent light preset, paired with [Logo.svg](../assets/Logo.svg). The original CSS tokens below are historical.
 
 ### Original Design Tokens
 

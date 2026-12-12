@@ -182,20 +182,6 @@ const normalizeSystem = (
   )
 }
 
-export const isLLMRequest = <M extends ModelRecord<"language", Record<string, unknown>>>(
-  value: RequestInput<M> | LLMRequest<M>,
-): value is LLMRequest<M> => {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "cache" in value &&
-    value.cache !== undefined &&
-    Array.isArray(value.messages) &&
-    !("prompt" in value && value.prompt !== undefined) &&
-    (value.system === undefined || Array.isArray(value.system))
-  )
-}
-
 export const buildLLMRequest = <M extends ModelRecord<"language", Record<string, unknown>>>(
   input: RequestInput<M> | LLMRequest<M> | PublicRequestInput<M> | PublicLLMRequest<M>,
 ): LLMRequest<M> => {
@@ -347,10 +333,16 @@ const buildAuthHeader = (
   return { [headerName]: `${prefix}${token}` }
 }
 
-export const compileRequestBase = (
+export const resolveBaseCompileContext = (
   request: LLMRequest<ModelRecord<"language", Record<string, unknown>>>,
   options?: { readonly redactSecrets?: boolean },
-): CompiledRequest => {
+): {
+  readonly baseURL: string
+  readonly headers: Record<string, string>
+  readonly query: Record<string, string | number | boolean>
+  readonly layered: ReturnType<typeof layerRequestOptions>
+  readonly metadataKey: string
+} => {
   const model = request.model
   const baseURL = model.requireBaseURL ? model.baseURL : (model.baseURL ?? model.api.baseURL)
   if (baseURL === undefined || baseURL.length === 0) {
@@ -398,6 +390,22 @@ export const compileRequestBase = (
     ...(layered.http.query ?? {}),
   }
 
+  return {
+    baseURL,
+    headers,
+    query,
+    layered,
+    metadataKey: model.api.metadataKey ?? model.provider,
+  }
+}
+
+export const compileRequestBase = (
+  request: LLMRequest<ModelRecord<"language", Record<string, unknown>>>,
+  options?: { readonly redactSecrets?: boolean },
+): CompiledRequest => {
+  const ctx = resolveBaseCompileContext(request, options)
+  const model = request.model
+
   const body: Record<string, unknown> = {
     model: model.id,
     messages: request.messages,
@@ -405,21 +413,21 @@ export const compileRequestBase = (
     ...(request.tools !== undefined ? { tools: request.tools } : {}),
     ...(request.toolChoice !== undefined ? { toolChoice: request.toolChoice } : {}),
     cache: request.cache,
-    ...layered.bodyPayload,
+    ...ctx.layered.bodyPayload,
     ...(model.body ?? {}),
-    ...(layered.http.body ?? {}),
+    ...(ctx.layered.http.body ?? {}),
   }
 
   return {
-    url: baseURL,
-    headers,
-    query,
+    url: ctx.baseURL,
+    headers: ctx.headers,
+    query: ctx.query,
     body,
-    ...(layered.http.timeout !== undefined ? { timeout: layered.http.timeout } : {}),
+    ...(ctx.layered.http.timeout !== undefined ? { timeout: ctx.layered.http.timeout } : {}),
     options: {
-      portable,
+      portable: ctx.layered.portable,
       ...(request.affinity !== undefined ? { affinity: request.affinity } : {}),
-      native: layered.native,
+      native: ctx.layered.native,
       cache: request.cache,
     },
   }

@@ -6,7 +6,7 @@ description: "Dependency-ordered implementation and verification tasks for Apps 
 
 **Input** — [Specification](spec.md), [implementation plan](plan.md), [research](research.md), [data model](data-model.md), [contracts](contracts/conformance.md), and [quickstart](quickstart.md).
 
-**Tests & Verification** — Under [OpenAgent Constitution v1.4.0](../../.specify/memory/constitution.md), every applicable guarantee requires automated evidence. Use the actual authenticated Tauri/WebView2 runtime when Desktop UI, IPC, or runtime behavior is affected.
+**Tests & Verification** — Under [OpenAgent Constitution v1.5.0](../../.specify/memory/constitution.md), every applicable guarantee requires automated evidence. Use the actual authenticated Tauri/WebView2 runtime when Desktop UI, IPC, or runtime behavior is affected.
 
 **Organization** — Each story has an independent acceptance check. Corrections proceed only from reproduced findings. Run read-only `/speckit-analyze` and resolve every CRITICAL finding before starting these tasks.
 

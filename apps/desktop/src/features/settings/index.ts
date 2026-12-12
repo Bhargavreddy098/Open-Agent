@@ -1,0 +1,6 @@
+export { SettingsDialog } from "./SettingsDialog.tsx"
+export type { SettingsDialogProps, SettingsRuntimeProps } from "./SettingsDialog.tsx"
+export { SettingsView } from "./SettingsView.tsx"
+export type { SettingsTab, SettingsViewProps } from "./SettingsView.tsx"
+export { DEFAULT_PANEL, PANELS, PANEL_GROUPS } from "./settingsData.ts"
+export type { PanelId } from "./settingsData.ts"

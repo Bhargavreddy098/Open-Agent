@@ -1,67 +1,65 @@
-import type { AIError } from "./core/errors.ts"
 import type { Secret } from "./core/secret.ts"
 
-export type FetchMiddleware = (
-  request: Request,
-  next: (request: Request) => Promise<Response>,
-) => Promise<Response>
+// Canonical types are imported from `core/` and re-exported directly on the root surface.
+import type { FetchMiddleware } from "./core/transport.ts"
+import type {
+  GenerationOptions,
+  HttpTimeout,
+  HttpOptions,
+  CacheHint,
+  CachePolicy,
+  CacheSetting,
+} from "./core/options.ts"
+import type { MediaSource } from "./core/media.ts"
+import type {
+  TextPart,
+  ReasoningPart,
+  ToolCallPart,
+  ToolResultPart,
+  ToolMessage,
+} from "./core/message.ts"
+import type { Usage, FinishReason, Finish } from "./core/stream-event.ts"
+import type { AIError } from "./core/errors.ts"
+import type {
+  StandardSchemaIssue,
+  StandardJsonSchemaOptions,
+  StandardJsonSchemaConverter,
+  StandardTypedSchema,
+} from "./core/schema-adapter.ts"
+import type { ToolDefinition, ToolExecuteContext } from "./core/tool.ts"
+import type { ModelKind, ProviderAuthConfig, ApiDescriptor, ModelRecord } from "./core/request.ts"
 
-export interface CallOptions {
-  readonly signal?: AbortSignal
-  readonly middleware?: FetchMiddleware
+export type {
+  FetchMiddleware,
+  GenerationOptions,
+  HttpTimeout,
+  HttpOptions,
+  CacheHint,
+  CachePolicy,
+  CacheSetting,
+  MediaSource,
+  TextPart,
+  ReasoningPart,
+  ToolCallPart,
+  ToolResultPart,
+  ToolMessage,
+  Usage,
+  FinishReason,
+  Finish,
+  StandardSchemaIssue,
+  StandardJsonSchemaOptions,
+  StandardJsonSchemaConverter,
+  StandardTypedSchema,
+  ToolDefinition,
+  ToolExecuteContext,
+  ModelKind,
+  ProviderAuthConfig,
+  ApiDescriptor,
+  ModelRecord,
 }
 
-export interface GenerationOptions {
-  readonly maxTokens?: number
-  readonly temperature?: number
-  readonly topP?: number
-  readonly topK?: number
-  readonly frequencyPenalty?: number
-  readonly presencePenalty?: number
-  readonly seed?: number
-  readonly stop?: ReadonlyArray<string>
-}
-
-export type HttpTimeout =
-  | number
-  | false
-  | {
-      readonly total?: number
-      readonly headers?: number
-      readonly chunk?: number
-    }
-
-export interface HttpOptions {
-  readonly headers?: Record<string, string>
-  readonly query?: Record<string, string | number | boolean>
-  readonly body?: Record<string, unknown>
-  readonly timeout?: HttpTimeout
-  readonly fetch?: typeof globalThis.fetch
-  readonly encoding?: string
-  readonly tls?: Record<string, unknown>
-}
-
-export interface CacheHint {
-  readonly type: "ephemeral"
-  readonly ttl?: string
-}
-
-export interface CachePolicy {
-  readonly tools?: boolean
-  readonly system?: boolean
-  readonly messages?: false | "latest-user-message" | "latest-assistant" | { readonly tail: number }
-  readonly ttl?: string
-}
-
-export type CacheSetting = "auto" | "none" | CachePolicy
-
-export type MediaSource =
-  | { readonly type: "bytes"; readonly bytes: Uint8Array; readonly mediaType: string }
-  | { readonly type: "base64"; readonly data: string; readonly mediaType: string }
-  | { readonly type: "url"; readonly url: string; readonly mediaType?: string }
-  | { readonly type: "ref"; readonly provider: string; readonly id: string; readonly mediaType?: string }
-  | { readonly type: "file"; readonly path: string; readonly mediaType?: string }
-
+// Promise-surface types that differ from core schemas (Effect-free MediaAsset, input media unions,
+// secret inputs, call options, tool generics).
 export interface MediaAsset {
   readonly source: MediaSource
   readonly mediaType: string
@@ -69,47 +67,12 @@ export interface MediaAsset {
   toJSON(): Record<string, unknown>
 }
 
-export interface TextPart {
-  readonly type: "text"
-  readonly text: string
-  readonly cache?: CacheHint
-  readonly native?: Record<string, unknown>
-}
-
-export interface ReasoningPart {
-  readonly type: "reasoning"
-  readonly text: string
-  readonly signature?: string
-  readonly redacted?: boolean
-  readonly native?: Record<string, unknown>
-}
-
 export interface MediaPart {
   readonly type: "media"
   readonly media: MediaAsset
   readonly mediaType?: string
   readonly filename?: string
-  readonly native?: Record<string, unknown>
-}
-
-export interface ToolCallPart {
-  readonly type: "tool-call"
-  readonly id: string
-  readonly name: string
-  readonly input: unknown
-  readonly providerExecuted?: boolean
-  readonly native?: Record<string, unknown>
-}
-
-export interface ToolResultPart {
-  readonly type: "tool-result"
-  readonly id: string
-  readonly name: string
-  readonly output: unknown
-  readonly isError?: boolean
-  readonly providerExecuted?: boolean
-  readonly cache?: CacheHint
-  readonly native?: Record<string, unknown>
+  readonly native?: Readonly<Record<string, unknown>>
 }
 
 export type UserContentPart = TextPart | MediaPart
@@ -123,12 +86,7 @@ export interface UserMessage {
 export interface AssistantMessage {
   readonly role: "assistant"
   readonly content: ReadonlyArray<AssistantContentPart>
-  readonly native?: Record<string, unknown>
-}
-
-export interface ToolMessage {
-  readonly role: "tool"
-  readonly content: ReadonlyArray<ToolResultPart>
+  readonly native?: Readonly<Record<string, unknown>>
 }
 
 export type Message = UserMessage | AssistantMessage | ToolMessage
@@ -148,64 +106,51 @@ export type UserMediaInput =
       readonly native?: Record<string, unknown>
     }
 
-export interface Usage {
-  readonly inputTokens?: number
-  readonly outputTokens?: number
-  readonly totalTokens?: number
-  readonly reasoningTokens?: number
-  readonly cacheReadInputTokens?: number
-  readonly cacheWriteInputTokens?: number
-  readonly contextTokens?: number
-  readonly cost?: number
-  readonly native?: Record<string, unknown>
-}
-
-export type FinishReason = "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-
-export interface Finish {
-  readonly reason: FinishReason
-  readonly detail?: string
-  readonly raw?: string
-  readonly native?: Record<string, unknown>
-}
-
 export interface AIPartialResponse {
   readonly message: AssistantMessage
   readonly usage?: Usage
   readonly finish: Finish
 }
 
-export interface StandardSchemaIssue {
-  readonly message: string
-  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
-}
+export type StreamEvent =
+  | { readonly type: "raw"; readonly data: unknown }
+  | { readonly type: "text-start"; readonly id: string }
+  | { readonly type: "text-delta"; readonly id: string; readonly text: string }
+  | { readonly type: "text-end"; readonly id: string }
+  | { readonly type: "reasoning-start"; readonly id: string }
+  | { readonly type: "reasoning-delta"; readonly id: string; readonly text: string }
+  | { readonly type: "reasoning-end"; readonly id: string }
+  | { readonly type: "media"; readonly asset: MediaAsset }
+  | { readonly type: "tool-call-start"; readonly id: string; readonly name: string }
+  | { readonly type: "tool-call-delta"; readonly id: string; readonly delta: string }
+  | {
+      readonly type: "tool-call"
+      readonly id: string
+      readonly name: string
+      readonly input: unknown
+      readonly providerExecuted?: boolean
+    }
+  | {
+      readonly type: "tool-result"
+      readonly id: string
+      readonly name: string
+      readonly output: unknown
+      readonly isError?: boolean
+      readonly providerExecuted?: boolean
+    }
+  | { readonly type: "step-finish"; readonly finish: Finish; readonly usage?: Usage; readonly message?: AssistantMessage }
+  | {
+      readonly type: "finish"
+      readonly finish: Finish
+      readonly usage?: Usage
+      readonly message?: AssistantMessage
+      readonly object?: unknown
+    }
+  | { readonly type: "step-start"; readonly step?: number }
 
-export interface StandardJsonSchemaOptions {
-  readonly target: string
-  readonly libraryOptions?: Record<string, unknown>
-}
-
-export interface StandardJsonSchemaConverter {
-  readonly input: (options: StandardJsonSchemaOptions) => Record<string, unknown>
-  readonly output?: (options: StandardJsonSchemaOptions) => Record<string, unknown>
-}
-
-export interface StandardTypedSchema<Input = unknown, Output = Input> {
-  readonly "~standard": {
-    readonly version: 1
-    readonly vendor: string
-    readonly validate: (
-      value: unknown,
-    ) =>
-      | { readonly value: Output; readonly issues?: undefined }
-      | { readonly issues: ReadonlyArray<StandardSchemaIssue> }
-      | Promise<
-          | { readonly value: Output; readonly issues?: undefined }
-          | { readonly issues: ReadonlyArray<StandardSchemaIssue> }
-        >
-    readonly jsonSchema?: StandardJsonSchemaConverter
-    readonly types?: { readonly input: Input; readonly output: Output }
-  }
+export interface CallOptions {
+  readonly signal?: AbortSignal
+  readonly middleware?: FetchMiddleware
 }
 
 export interface StructuralEffectSchema<A = unknown> {
@@ -224,18 +169,6 @@ export type InferPublicSchema<S> =
     : S extends { readonly "~standard": { readonly types?: { readonly output: infer O } } }
       ? O
       : unknown
-
-export interface ToolDefinition {
-  readonly name: string
-  readonly description?: string
-  readonly parameters: Record<string, unknown>
-  readonly outputSchema?: Record<string, unknown>
-  readonly cache?: CacheHint
-}
-
-export interface ToolExecuteContext {
-  readonly signal: AbortSignal
-}
 
 export interface PromiseTool<
   Name extends string = string,
@@ -306,75 +239,6 @@ export type TypedGenerationResponse<T = unknown, HasSchema extends boolean = fal
         readonly finish: Finish
         readonly object?: T
       }
-
-export type StreamEvent =
-  | { readonly type: "raw"; readonly data: unknown }
-  | { readonly type: "text-start"; readonly id: string }
-  | { readonly type: "text-delta"; readonly id: string; readonly text: string }
-  | { readonly type: "text-end"; readonly id: string }
-  | { readonly type: "reasoning-start"; readonly id: string }
-  | { readonly type: "reasoning-delta"; readonly id: string; readonly text: string }
-  | { readonly type: "reasoning-end"; readonly id: string }
-  | { readonly type: "media"; readonly asset: MediaAsset }
-  | { readonly type: "tool-call-start"; readonly id: string; readonly name: string }
-  | { readonly type: "tool-call-delta"; readonly id: string; readonly delta: string }
-  | { readonly type: "tool-call"; readonly id: string; readonly name: string; readonly input: unknown; readonly providerExecuted?: boolean }
-  | { readonly type: "tool-result"; readonly id: string; readonly name: string; readonly output: unknown; readonly isError?: boolean; readonly providerExecuted?: boolean }
-  | { readonly type: "step-start"; readonly step?: number }
-  | { readonly type: "step-finish"; readonly finish: Finish; readonly usage?: Usage; readonly message?: AssistantMessage }
-  | { readonly type: "finish"; readonly finish: Finish; readonly usage?: Usage; readonly message?: AssistantMessage; readonly object?: unknown }
-
-export type ModelKind =
-  | "language"
-  | "image"
-  | "video"
-  | "speech"
-  | "transcription"
-  | "decision"
-  | "embedding"
-
-export interface ProviderAuthConfig {
-  readonly type: "api-key"
-  readonly env: ReadonlyArray<string>
-  readonly header: string
-  readonly prefix: string
-  readonly authToken?: boolean
-}
-
-export interface ApiDescriptor {
-  readonly name: string
-  readonly kind: ModelKind
-  readonly baseURL?: string
-  readonly metadataKey?: string
-  readonly auth?: ProviderAuthConfig | false
-  readonly query?: Record<string, string>
-  readonly options?: Record<string, unknown>
-  readonly compatibility?: Record<string, unknown>
-  readonly capabilities?: Record<string, boolean>
-  readonly http?: Omit<HttpOptions, "fetch">
-}
-
-export interface ModelRecord<
-  K extends ModelKind = ModelKind,
-  NativeOpts extends Record<string, unknown> = Record<string, unknown>,
-> {
-  readonly kind: K
-  readonly id: string
-  readonly provider: string
-  readonly api: ApiDescriptor
-  readonly auth?: ProviderAuthConfig | false
-  readonly apiKey?: Secret | false
-  readonly authToken?: Secret | false
-  readonly baseURL?: string
-  readonly requireBaseURL?: boolean
-  readonly headers?: Record<string, string>
-  readonly body?: Record<string, unknown>
-  readonly http?: Omit<HttpOptions, "fetch">
-  readonly native?: NativeOpts
-  readonly limits?: Record<string, unknown>
-  readonly cost?: Record<string, unknown>
-  readonly modalities?: Record<string, unknown>
-}
 
 export interface LLMRequest<
   M extends ModelRecord<"language", Record<string, unknown>> = ModelRecord<"language", Record<string, unknown>>,
@@ -565,7 +429,6 @@ export interface PromiseProviderSettings {
   readonly authToken?: Secret | string | false
   readonly auth?: ProviderAuthConfig | false
   readonly baseURL?: string
-  readonly requireBaseURL?: boolean
   readonly headers?: Record<string, string>
   readonly body?: Record<string, unknown>
   readonly http?: Omit<HttpOptions, "fetch">
@@ -575,7 +438,6 @@ export interface PromiseProviderSettings {
 export interface PromiseModelSettings<NativeOpts extends Record<string, unknown> = Record<string, unknown>> {
   readonly api?: string
   readonly baseURL?: string
-  readonly requireBaseURL?: boolean
   readonly headers?: Record<string, string>
   readonly body?: Record<string, unknown>
   readonly http?: Omit<HttpOptions, "fetch">
@@ -594,54 +456,54 @@ export type PromiseProviderAccessors<Apis extends PromiseProviderApisConfig> =
         ) => ModelRecord<"language", ExtractPromiseNative<Apis["language"]>>
       }
     : unknown) &
-    (Apis["image"] extends PromiseApiEntry<"image", Record<string, unknown>>
-      ? {
-          readonly image: (
-            id: string,
-            settings?: PromiseModelSettings<ExtractPromiseNative<Apis["image"]>>,
-          ) => ModelRecord<"image", ExtractPromiseNative<Apis["image"]>>
-        }
-      : unknown) &
-    (Apis["video"] extends PromiseApiEntry<"video", Record<string, unknown>>
-      ? {
-          readonly video: (
-            id: string,
-            settings?: PromiseModelSettings<ExtractPromiseNative<Apis["video"]>>,
-          ) => ModelRecord<"video", ExtractPromiseNative<Apis["video"]>>
-        }
-      : unknown) &
-    (Apis["speech"] extends PromiseApiEntry<"speech", Record<string, unknown>>
-      ? {
-          readonly speech: (
-            id: string,
-            settings?: PromiseModelSettings<ExtractPromiseNative<Apis["speech"]>>,
-          ) => ModelRecord<"speech", ExtractPromiseNative<Apis["speech"]>>
-        }
-      : unknown) &
-    (Apis["transcription"] extends PromiseApiEntry<"transcription", Record<string, unknown>>
-      ? {
-          readonly transcription: (
-            id: string,
-            settings?: PromiseModelSettings<ExtractPromiseNative<Apis["transcription"]>>,
-          ) => ModelRecord<"transcription", ExtractPromiseNative<Apis["transcription"]>>
-        }
-      : unknown) &
-    (Apis["decision"] extends PromiseApiEntry<"decision", Record<string, unknown>>
-      ? {
-          readonly decision: (
-            id: string,
-            settings?: PromiseModelSettings<ExtractPromiseNative<Apis["decision"]>>,
-          ) => ModelRecord<"decision", ExtractPromiseNative<Apis["decision"]>>
-        }
-      : unknown) &
-    (Apis["embedding"] extends PromiseApiEntry<"embedding", Record<string, unknown>>
-      ? {
-          readonly embedding: (
-            id: string,
-            settings?: PromiseModelSettings<ExtractPromiseNative<Apis["embedding"]>>,
-          ) => ModelRecord<"embedding", ExtractPromiseNative<Apis["embedding"]>>
-        }
-      : unknown)
+  (Apis["image"] extends PromiseApiEntry<"image", Record<string, unknown>>
+    ? {
+        readonly image: (
+          id: string,
+          settings?: PromiseModelSettings<ExtractPromiseNative<Apis["image"]>>,
+        ) => ModelRecord<"image", ExtractPromiseNative<Apis["image"]>>
+      }
+    : unknown) &
+  (Apis["video"] extends PromiseApiEntry<"video", Record<string, unknown>>
+    ? {
+        readonly video: (
+          id: string,
+          settings?: PromiseModelSettings<ExtractPromiseNative<Apis["video"]>>,
+        ) => ModelRecord<"video", ExtractPromiseNative<Apis["video"]>>
+      }
+    : unknown) &
+  (Apis["speech"] extends PromiseApiEntry<"speech", Record<string, unknown>>
+    ? {
+        readonly speech: (
+          id: string,
+          settings?: PromiseModelSettings<ExtractPromiseNative<Apis["speech"]>>,
+        ) => ModelRecord<"speech", ExtractPromiseNative<Apis["speech"]>>
+      }
+    : unknown) &
+  (Apis["transcription"] extends PromiseApiEntry<"transcription", Record<string, unknown>>
+    ? {
+        readonly transcription: (
+          id: string,
+          settings?: PromiseModelSettings<ExtractPromiseNative<Apis["transcription"]>>,
+        ) => ModelRecord<"transcription", ExtractPromiseNative<Apis["transcription"]>>
+      }
+    : unknown) &
+  (Apis["decision"] extends PromiseApiEntry<"decision", Record<string, unknown>>
+    ? {
+        readonly decision: (
+          id: string,
+          settings?: PromiseModelSettings<ExtractPromiseNative<Apis["decision"]>>,
+        ) => ModelRecord<"decision", ExtractPromiseNative<Apis["decision"]>>
+      }
+    : unknown) &
+  (Apis["embedding"] extends PromiseApiEntry<"embedding", Record<string, unknown>>
+    ? {
+        readonly embedding: (
+          id: string,
+          settings?: PromiseModelSettings<ExtractPromiseNative<Apis["embedding"]>>,
+        ) => ModelRecord<"embedding", ExtractPromiseNative<Apis["embedding"]>>
+      }
+    : unknown)
 
 export type PromiseProviderInstance<Apis extends PromiseProviderApisConfig> =
   PromiseProviderAccessors<Apis> & {

@@ -1,11 +1,10 @@
 <!--
 Sync Impact Report
-- Version change: 1.3.0 -> 1.4.0
-- Modified principles: None.
-- Added sections: Workspace Skills for Implementation, under Development Workflow & Quality Gates.
+- Version change: 1.5.0 -> 1.6.0
+- Modified principles: VIII. Modular Architecture & Separation of Concerns now requires justification for advanced patterns and allows simple implementations of lifecycle and dependency contracts.
+- Added sections: None.
 - Removed governance sections: None.
-- Dependent templates: No changes required. Existing Constitution Checks apply the new rule.
-- Follow-up TODOs: None.
+- Follow-up TODOs: Existing Spec 010 work to add automated module-boundary probes remains open.
 -->
 
 # OpenAgent Constitution
@@ -76,7 +75,7 @@ Verification MUST remain fast, offline-deterministic in CI, and strictly scoped 
 Every feature, including backend-only work, MUST assess frontend impact by tracing affected contracts, user-visible state, latency and failures. A finding of no impact MUST identify the boundaries examined. Features with frontend impact MUST document all five RADIO dimensions and satisfy Frontend Principles I–X:
 
 - **Requirements** MUST identify workflows, failure cases and measurable success criteria.
-- **Architecture** MUST define module responsibilities and dependency direction. Each piece of mutable state MUST have one authoritative owner. Actions MUST flow to that owner and updates MUST flow back to consumers through typed contracts. Presentation, transport and execution responsibilities MUST respect Core Principles I–V and Frontend Principle IV.
+- **Architecture** MUST define module responsibilities and dependency direction. Each piece of mutable state MUST have one authoritative owner. Actions MUST flow to that owner and updates MUST flow back to consumers through typed contracts. Presentation, transport and execution responsibilities MUST respect Core Principles I–V and VIII and Frontend Principle IV.
 - **Data Model** MUST identify entities, identifiers, state transitions and persistence needs.
 - **Interface Design** MUST specify interaction states and typed commands, events and errors at affected boundaries, including how consumers recover from failure.
 - **Optimizations** MUST identify relevant workloads and performance budgets. Teams SHOULD use measurements to select optimizations (avoiding premature complexity) and MAY retain a design that meets its budget without unnecessary caching or memoization.
@@ -92,13 +91,53 @@ The project MUST maintain a shared frontend system design coverage matrix in ver
 
 Architecture decisions MUST record the chosen approach, alternatives considered, trade-offs and reasons for rejecting alternatives. Features MUST reuse or evolve existing foundations where they meet current requirements. Any new pattern or abstraction MUST identify the current requirement and explain why a simpler change to the existing design is insufficient. Speculative abstractions and duplicate infrastructure are prohibited.
 
+### VIII. Modular Architecture & Separation of Concerns
+
+Modules are defined by responsibility, ownership, contracts, and dependency direction — never by file size or file count. Splitting a large file into many smaller files without establishing those boundaries MUST NOT be reported, reviewed, or accepted as an architectural improvement.
+
+- **Explicit Module Responsibility**: Every module (an AI SDK area, a sidecar capability, a desktop feature, or a native shell command group) MUST have one documented responsibility, one accountable owner, an explicit public entry point, and stated non-responsibilities. A module that cannot state what it does not own is not a module boundary.
+- **Responsibility-Driven Decomposition**: File decomposition MUST be driven by responsibility and cohesion, not arbitrary line-count limits. A change that only relocates code between files, without introducing or clarifying a boundary, contract, owner, or dependency direction, is a refactor — not modularization — and MUST NOT be justified as satisfying this principle.
+- **Explicit Public Interfaces & Information Hiding**: Each module MUST expose an intentional public surface (its declared `index.ts`/export map or equivalent) and MUST keep implementation files private. Consumers MUST NOT deep-import another module's internals; internal contracts MUST be distinguishable from stable public contracts.
+- **Layered Responsibility & Dependency Direction**: Transport, orchestration, domain logic, state transitions, and presentation MUST maintain explicit boundaries, and dependencies MUST point only from volatile layers toward stable ones (presentation → transport → domain/service → contracts). Domain and state logic MUST NOT import UI frameworks, DOM APIs, transport clients, or platform bindings. Cross-boundary collaboration MUST use declared contracts, which may be typed function signatures. When a dedicated port is justified, supply its concrete adapter at the composition edge.
+- **Simplest Sufficient Implementation**: Use Effect services, formal state machines, dedicated
+  dependency-injection ports, or comparable advanced patterns only where a named invariant or
+  non-trivial lifecycle demands them. The design record MUST name the invariant or lifecycle and
+  explain why a plain function, simple discriminated union, or direct control flow cannot satisfy
+  the contract. When a simpler hand-written form meets the contract, use it. Existing package,
+  runtime and trust-boundary requirements still apply.
+- **Runtime Validation at Trust Boundaries**: Untrusted data MUST be validated with runtime schemas exactly once at the ingress trust boundary (HTTP/SSE, Tauri IPC, persistence, external provider payloads) and converted to canonical typed models. Validation MUST NOT be skipped at ingress or duplicated as defensive re-parsing in every downstream layer. Business logic MUST remain independent of UI frameworks wherever practical.
+- **Single Contract Source**: Types and schemas MUST NOT be unnecessarily duplicated; canonical types SHOULD be derived from their schemas. Where a contract is mirrored across a process boundary, the canonical source MUST be identified and drift MUST be covered by a contract or fixture test.
+- **Pure State Transitions & Isolated Side Effects**: State transition logic (reducers, state machines, selectors, domain functions) MUST be pure and independently testable without React, DOM, network, timers, or platform APIs. Side effects (I/O, subscriptions, streaming, timers, persistence) MUST be isolated at explicit boundaries with a named owner, cancellation path, and deterministic cleanup. UI components MUST render projections of owned state rather than reimplement business rules.
+- **Explicit Lifecycle Transitions**: State with non-trivial transitions (streaming runs, provider authentication, connection lifecycle, approvals) MUST define its states, events, legal transitions, terminal states, and illegal-transition handling. Consumers MUST use the declared lifecycle state. Illegal transitions MUST fail explicitly. The simplest sufficient implementation rule governs whether the lifecycle needs a formal state machine.
+- **Colocation & Justified Sharing**: Feature-specific code (contracts, schemas, constants, services, state transitions, stream handling, selectors, and the feature hook) SHOULD be colocated inside its owning feature module. Code MUST be promoted to a shared module only when a second real consumer exists; speculative shared abstractions are prohibited.
+- **Dependency Injection & Test Seams**: Modules that perform I/O MUST accept collaborators (clients, stores, clocks, ID generators, randomness) through explicit parameters or ports so they can be exercised with deterministic fakes. Module-level mutable singletons MUST NOT be introduced where they prevent isolation, and state owners MUST NOT be duplicated to create a test seam.
+- **High Cohesion, Low Coupling & Cycle Ban**: A module SHOULD depend on the smallest stable surface it actually needs. Dependency cycles between modules or layers are forbidden, and boundary checks MUST fail closed on any edge they cannot classify.
+
+#### Architecture Concept Anchors
+
+The following concepts are the shared vocabulary for this principle. Applicable obligations above are enforced through Constitution Checks, RADIO Architecture evidence, ownership records, and boundary checks (Spec 010 `DEP-ALLOW-*` / `DEP-DENY-*`).
+
+| Concept | Obligation in OpenAgent |
+|---|---|
+| Separation of Concerns (SoC) | Transport, orchestration, domain/state, presentation, and native shell remain separately owned. |
+| Single Responsibility Principle (SRP) | One reason to change per module; a module's non-responsibilities are documented. |
+| High Cohesion / Low Coupling | Feature code lives together; cross-module dependencies use small explicit contracts. |
+| Modular & Layered Architecture | Declared modules inside the four architectural layers, with permitted dependency direction only. |
+| Dependency Inversion (DIP) | Domain code depends on typed contracts. Dedicated ports use adapters supplied at composition edges when justified. |
+| Information Hiding | Only the declared public entry point is importable; internals stay private. |
+| Contract-First Design | Schemas define canonical types; runtime validation occurs at ingress and contracts are versioned or drift-tested. |
+| Pure Functions & Side Effects | State transitions are pure; side effects live at explicit, cancellable boundaries. |
+| Colocation | Feature contracts, logic, state, and presentation live in the owning feature module. |
+| Lifecycle Transitions | Non-trivial lifecycle states, events, transitions, and terminals are explicit and tested. Formal state machines require justification. |
+| Dependency Injection | I/O collaborators are injectable so modules are testable in isolation with deterministic fakes. |
+
 ## Frontend Engineering, Design Governance & Verification Principles
 
 The following principles govern all UI, presentation logic, design tokens, desktop interactions, and verification across `apps/desktop` and any feature with frontend impact. They adapt strict design-system governance and runtime engineering discipline to OpenAgent's Tauri v2, React 19, Astryx (`@astryxdesign/core/*`), and authenticated local sidecar architecture.
 
 ### I. Design System First
 
-All frontend implementations MUST follow a centralized, documented design system with one authoritative token and theme source (`apps/desktop/src/astryx-themes.ts` and `apps/desktop/src/themes/openagent/openagentTheme.ts` via `defineTheme`, paired with canonical OpenAgent layout tokens).
+All frontend implementations MUST follow a centralized, documented design system with one authoritative token and theme source (`apps/desktop/src/astryx-themes.ts` and the ejected Neutral fork at `apps/desktop/src/themes/neutral/neutralTheme.ts` via `defineTheme`, paired with canonical OpenAgent layout tokens).
 
 - **Semantic Token Authority**: Colors, typography scales and licensed font stacks, spacing, borders, radii, icons, elevation, color-scheme tokens, and motion timings MUST consume approved semantic tokens. Ad-hoc raw color values, hardcoded pixel overrides, and parallel theme authorities inside feature components are forbidden.
 - **Brand & Surface Fidelity**: Canonical OpenAgent branding (`assets/Logo.svg`) MUST be preserved across shell and application surfaces. Background and surface fills MUST read from semantic theme tokens rather than assuming hardcoded white or black backgrounds so future color-scheme or theme extensions remain safe.
@@ -177,7 +216,7 @@ A feature or slice MUST NOT be marked complete until all applicable acceptance g
 Approved visual, interaction, and architectural decisions MUST be maintained in canonical, version-controlled project documentation, and coding agents MUST read applicable instructions before modifying frontend code.
 
 - **Mandatory Pre-Edit Reading**: Before modifying any frontend file, coding agents MUST read the repository [AGENTS.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/AGENTS.md), [apps/desktop/AGENTS.md](file:///c:/Users/bharg/OneDrive/Desktop/openagent/apps/desktop/AGENTS.md), the active feature's `spec.md`, `plan.md`, and `contracts/`, and inspect Astryx component documentation via `@astryxdesign/cli`. Agents MUST re-read target files immediately prior to editing.
-- **Canonical Decision Records**: Visual references, token authorities, component contracts, Visual Deviation Registers, and 33-concept matrix updates MUST live in canonical project documentation (`docs/frontend-architecture.md`, `docs/architecture-coverage.md`, `docs/brand-design-reference.md`, `apps/desktop/src/themes/openagent/openagentTheme.ts`, and feature `plan.md` / `visual-review.md` artifacts) rather than ephemeral chat transcripts or unreviewed scratch files.
+- **Canonical Decision Records**: Visual references, token authorities, component contracts, Visual Deviation Registers, and 33-concept matrix updates MUST live in canonical project documentation (`docs/frontend-architecture.md`, `docs/architecture-coverage.md`, `docs/brand-design-reference.md`, `apps/desktop/src/themes/neutral/neutralTheme.ts`, and feature `plan.md` / `visual-review.md` artifacts) rather than ephemeral chat transcripts or unreviewed scratch files.
 
 ## Architectural Boundaries & Security Constraints
 
@@ -233,10 +272,10 @@ Each gate MUST pass before work advances. Changes to scope or contracts MUST reo
 
 ## Governance
 
-This Constitution supersedes all other local coding conventions and architectural shortcuts. Any feature specification, implementation plan, task breakdown, or pull request MUST demonstrate compliance with Core Principles I–VII and Frontend Principles I–X.
+This Constitution supersedes all other local coding conventions and architectural shortcuts. Any feature specification, implementation plan, task breakdown, or pull request MUST demonstrate compliance with Core Principles I–VIII and Frontend Principles I–X.
 
 - **Amendment Procedure**: Amendments require a documented rationale, explicit review of affected architectural boundaries and package contracts, and an accompanying update to any impacted Spec Kit templates, agent instructions, or plans.
 - **Versioning Policy**: Constitution revisions follow semantic versioning (`MAJOR.MINOR.PATCH`): `MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or materially expanded guidance, and `PATCH` for non-semantic clarifications or wording fixes.
-- **Compliance Review**: All PRs and design reviews MUST verify process isolation, `@openagent/ai` package purity, credential redaction, typed error handling, least-privilege Tauri capabilities, design-system/Astryx and WCAG 2.2 AA compliance, actual Desktop runtime verification, and green fixture-first test/Rust gates. Any justified exception MUST be recorded explicitly in the feature plan's Complexity Tracking table (and Visual Deviation Register for visual/accessibility variances) before implementation.
+- **Compliance Review**: All PRs and design reviews MUST verify process isolation, `@openagent/ai` package purity, credential redaction, typed error handling, least-privilege Tauri capabilities, design-system/Astryx and WCAG 2.2 AA compliance, actual Desktop runtime verification, green fixture-first test/Rust gates, and module-boundary compliance under Core Principle VIII. Any justified exception MUST be recorded explicitly in the feature plan's Complexity Tracking table (and Visual Deviation Register for visual/accessibility variances) before implementation.
 
-**Version**: 1.4.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-11
+**Version**: 1.6.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-12

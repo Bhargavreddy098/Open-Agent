@@ -14,9 +14,10 @@
       "version": "0.1.0",
       "dependencies": {
         "@astryxdesign/core": "^0.7.20",
-        "@astryxdesign/theme-neutral": "^0.7.20",
+        "@astryxdesign/theme-neutral": "0.7.20",
         "@stylexjs/stylex": "^0.19.2",
         "@tauri-apps/api": "^2.4.0",
+        "lucide-react": "^1.66.0",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
       },

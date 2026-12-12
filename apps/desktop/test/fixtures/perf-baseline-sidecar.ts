@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto"
 import { appendFile } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
-import type { DiscoveredModelCatalog, ProviderSummary, StreamEvent } from "../../src/types/sidecar.ts"
+import type { DiscoveredModelCatalog, ProviderSummary, StreamEvent } from "../../src/contracts/index.ts"
 
 const token = Bun.env.OPENAGENT_SIDECAR_TOKEN
 if (!token) {

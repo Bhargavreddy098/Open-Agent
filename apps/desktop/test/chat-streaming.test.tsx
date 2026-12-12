@@ -6,11 +6,11 @@ await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
-const { ErrorBoundary } = await import("../src/components/ErrorBoundary.tsx")
+const { ErrorBoundary } = await import("../src/components/index.ts")
 const { Theme } = await import("@astryxdesign/core/theme")
-const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
-import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
-import type { ProviderSummary, SidecarConnection, SidecarStatus } from "../src/types/sidecar.ts"
+const { themes, defaultThemeSlug, themeModes } = await import("../src/astryx-themes.ts")
+import type { SidecarIpcBridge } from "../src/transport/index.ts"
+import type { ProviderSummary, SidecarConnection, SidecarStatus } from "../src/contracts/index.ts"
 
 const encoder = new TextEncoder()
 
@@ -122,14 +122,13 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
     // Wait for provider + target readiness, then open upward searchable model picker (disconnected providers excluded)
-    const topBar = view.container.querySelector("header")!
-    await within(topBar).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     const pickerButton = await view.findByRole("button", { name: /select model/i })
     fireEvent.click(pickerButton)
     const pickerDialog = await view.findByRole("dialog", { name: /select model and provider/i })
@@ -143,8 +142,8 @@ describe("Desktop React streaming foundation", () => {
       expect(Boolean(view.queryByRole("dialog", { name: /select model and provider/i }))).toBe(false),
     )
 
-    // Non-interactive top-bar chip reflects the active target
-    expect(within(topBar).getByText("OpenAI / gpt-4o-mini")).toBeTruthy()
+    // The composer's model trigger reflects the active target
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o-mini"))
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Hello" } })
@@ -157,7 +156,7 @@ describe("Desktop React streaming foundation", () => {
     fireEvent.keyDown(prompt, { key: "Enter", isComposing: true })
     fireEvent.keyDown(window, { key: ",", ctrlKey: true, isComposing: true })
     expect(seenPayloads).toEqual([])
-    expect(view.queryByRole("region", { name: "Settings" })).toBeNull()
+    expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull()
 
     // Enter submits
     fireEvent.keyDown(prompt, { key: "Enter" })
@@ -218,7 +217,7 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
@@ -262,7 +261,7 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
@@ -312,7 +311,7 @@ describe("Desktop React streaming foundation", () => {
   test("disables composer and routes empty state to Settings Models when no target is ready, and shows zero-call preview notice", async () => {
     let fetches = 0
     const previewView = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App
           fetchImpl={createFetchStub(async () => {
             fetches += 1
@@ -328,8 +327,8 @@ describe("Desktop React streaming foundation", () => {
     expect(previewPrompt.readOnly).toBe(true)
     const setupButton = previewView.getByRole("button", { name: /set up a provider/i })
     fireEvent.click(setupButton)
-    const settingsRegion = await previewView.findByRole("region", { name: "Settings" })
-    expect(within(settingsRegion).getByRole("tab", { name: "Models" }).getAttribute("aria-selected")).toBe("true")
+    const settingsDialog = await previewView.findByRole("dialog", { name: "Settings" })
+    expect(within(settingsDialog).getByRole("tabpanel", { name: "Models" })).toBeTruthy()
     expect(fetches).toBe(0)
   })
 
@@ -344,7 +343,7 @@ describe("Desktop React streaming foundation", () => {
     console.error = () => {}
     try {
       const view = render(
-        <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
           <ErrorBoundary>
             <FlakyChild />
           </ErrorBoundary>
@@ -414,13 +413,12 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    const topBar = view.container.querySelector("header")!
-    await within(topBar).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Mid-stream restart" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -430,19 +428,23 @@ describe("Desktop React streaming foundation", () => {
       ),
     )
 
-    // Open Settings -> Sidecar tab and click Restart Sidecar
+    // Open Settings -> Sidecar panel and click Restart Sidecar
     fireEvent.keyDown(window, { key: ",", ctrlKey: true })
-    const settingsRegion = await view.findByRole("region", { name: "Settings" })
-    fireEvent.click(within(settingsRegion).getByRole("tab", { name: "Sidecar" }))
-    fireEvent.click(await within(settingsRegion).findByRole("button", { name: /restart sidecar/i }))
-    await waitFor(() => expect(within(settingsRegion).getByText("127.0.0.1:50251")).toBeTruthy())
+    const settingsDialog = await view.findByRole("dialog", { name: "Settings" })
+    fireEvent.click(within(settingsDialog).getByRole("button", { name: "Sidecar" }))
+    fireEvent.click(await within(settingsDialog).findByRole("button", { name: /restart sidecar/i }))
+    await waitFor(() => expect(within(settingsDialog).getByText("127.0.0.1:50251")).toBeTruthy())
     expect(abortCount).toBe(1)
 
     // Return to Chat: partial reply & restart interruption banner preserved, ready to stream again
-    fireEvent.click(within(settingsRegion).getByRole("button", { name: /back to chat/i }))
+    fireEvent.click(within(settingsDialog).getByRole("button", { name: "Close" }))
     expect(await view.findByText("Partial before restart")).toBeTruthy()
     expect(view.getByText(/Response stopped while the local runtime restarted/)).toBeTruthy()
-    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: /select model/i }).textContent).toContain(
+        "OpenAI / gpt-4o",
+      ),
+    )
 
     fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "After restart" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -493,13 +495,12 @@ describe("Desktop React streaming foundation", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={ipc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    const topBar = view.container.querySelector("header")!
-    await within(topBar).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
     fireEvent.change(prompt, { target: { value: "Turn 1" } })
     fireEvent.click(view.getByLabelText("Send"))
@@ -521,7 +522,7 @@ describe("Desktop React streaming foundation", () => {
     fireEvent.click(pickerButton)
     const dialog = await view.findByRole("dialog", { name: /select model and provider/i })
     fireEvent.click(within(dialog).getByRole("button", { name: /gpt-4o-mini/i }))
-    await within(topBar).findByText("OpenAI / gpt-4o-mini")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o-mini"))
 
     fireEvent.change(view.getByLabelText(/prompt/i), { target: { value: "Turn 2" } })
     fireEvent.click(view.getByLabelText("Send"))

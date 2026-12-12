@@ -8,16 +8,14 @@ import { Api, type ApiDefinition } from "../registry/api.ts"
 import { Provider } from "../registry/provider.ts"
 import { applyOpenAICacheFields } from "./shared/cache.ts"
 import {
-  buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
-  normalizeJsonHeaders,
   parseToolArgumentsSafe,
   resolveBaseCompileContext,
   stringifyToolOutput,
 } from "./shared/compile-helpers.ts"
-import { normalizeMidStreamError, normalizeProviderHttpError } from "./shared/error-map.ts"
-import { parseSSEStream } from "./shared/sse.ts"
+import { normalizeMidStreamError } from "./shared/error-map.ts"
+import { postSSEJsonFrames } from "./shared/sse.ts"
 
 export interface ResponsesNativeOptions extends Record<string, unknown> {
   readonly reasoningEffort?: string
@@ -269,20 +267,8 @@ export const Responses: ApiDefinition<"language", ResponsesNativeOptions> = Api.
   compile: compileResponses,
   async *stream(request, model, { fetch, signal }) {
     const compiled = compileResponses(request, model, { redactSecrets: false })
-    const fullUrl = buildUrlWithQuery(compiled.url, compiled.query)
 
     try {
-      const response = await fetch(fullUrl, {
-        method: "POST",
-        headers: normalizeJsonHeaders(compiled.headers),
-        body: JSON.stringify(compiled.body),
-        signal,
-      })
-
-      if (!response.ok) {
-        throw await normalizeProviderHttpError(response, "openai")
-      }
-
       const textBuffers = new Map<string, string>()
       const textStarted = new Set<string>()
       const reasoningBuffers = new Map<string, string>()
@@ -299,14 +285,13 @@ export const Responses: ApiDefinition<"language", ResponsesNativeOptions> = Api.
       let responseNative: Record<string, unknown> | undefined
       let sawTerminal = false
 
-      for await (const frame of parseSSEStream(response, signal)) {
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(frame.data) as Record<string, unknown>
-        } catch (parseErr: unknown) {
-          throw toAIError(parseErr, "Invalid JSON frame in Responses SSE stream")
-        }
-
+      for await (const { frame, data: parsed } of postSSEJsonFrames({
+        compiled,
+        providerHint: "openai",
+        apiLabel: "Responses",
+        fetch,
+        signal,
+      })) {
         if (request.includeRaw) {
           yield StreamEvent.raw(parsed)
         }

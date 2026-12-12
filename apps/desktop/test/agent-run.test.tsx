@@ -6,19 +6,22 @@ await import("./setup.ts")
 const { describe, expect, test } = await import("bun:test")
 const { act, fireEvent, render, renderHook, waitFor, within } = await import("@testing-library/react")
 const { App } = await import("../src/App.tsx")
-const { useChatSession } = await import("../src/chat-session.ts")
-const { createSidecarClient } = await import("../src/transport/sidecar-client.ts")
+const { useChatSession } = await import("../src/features/chat/index.ts")
+const { createSidecarClient } = await import("../src/transport/index.ts")
 const { Theme } = await import("@astryxdesign/core/theme")
-const { themes, defaultThemeSlug } = await import("../src/astryx-themes.ts")
-import type { AgentRunRequest, SidecarClient } from "../src/transport/sidecar-client.ts"
-import type { SidecarIpcBridge } from "../src/transport/tauri-ipc.ts"
+const { themes, defaultThemeSlug, themeModes } = await import("../src/astryx-themes.ts")
+import type {
+  AgentRunRequest,
+  SidecarClient,
+  SidecarIpcBridge,
+} from "../src/transport/index.ts"
 import type {
   AgentRunTerminalStatus,
   ProviderSummary,
   SidecarConnection,
   SidecarStatus,
   StreamEvent,
-} from "../src/types/sidecar.ts"
+} from "../src/contracts/index.ts"
 
 const encoder = new TextEncoder()
 
@@ -107,13 +110,12 @@ describe("Agent run desktop UI & transport integration", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={defaultIpc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    const topBar = view.container.querySelector("header")!
-    await within(topBar).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
 
     const modeGroup = view.getByRole("radiogroup", { name: "Execution mode" })
     const chatRadio = within(modeGroup).getByRole("radio", { name: "Chat" })
@@ -218,7 +220,7 @@ describe("Agent run desktop UI & transport integration", () => {
     expect(view.getByText("42 tokens")).toBeTruthy()
     await view.findByLabelText("Send")
     expect(chatRadio.getAttribute("aria-disabled")).not.toBe("true")
-    expect(view.container.querySelector(".truncate, .text-ellipsis")).toBeNull()
+    expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o")
     view.unmount()
   })
 
@@ -259,12 +261,12 @@ describe("Agent run desktop UI & transport integration", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={defaultIpc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     fireEvent.click(view.getByRole("radio", { name: "Agent" }))
 
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
@@ -360,12 +362,12 @@ describe("Agent run desktop UI & transport integration", () => {
       })
 
       const view = render(
-        <Theme theme={themes[defaultThemeSlug]} mode="light">
+        <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
           <App ipc={defaultIpc} fetchImpl={fetchMock} />
         </Theme>,
       )
 
-      await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+      await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
       fireEvent.click(view.getByRole("radio", { name: "Agent" }))
       const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
       fireEvent.change(prompt, { target: { value: `Test ${testCase.status}` } })
@@ -436,12 +438,12 @@ describe("Agent run desktop UI & transport integration", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={defaultIpc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
 
     // Default Chat mode hits /v1/chat/stream
@@ -601,12 +603,12 @@ describe("Agent run desktop UI & transport integration", () => {
     })
 
     const view = render(
-      <Theme theme={themes[defaultThemeSlug]} mode="light">
+      <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "system"}>
         <App ipc={defaultIpc} fetchImpl={fetchMock} />
       </Theme>,
     )
 
-    await within(view.container.querySelector("header")!).findByText("OpenAI / gpt-4o")
+    await waitFor(() => expect(view.getByRole("button", { name: /select model/i }).textContent).toContain("OpenAI / gpt-4o"))
     fireEvent.click(view.getByRole("radio", { name: "Agent" }))
     const prompt = await view.findByPlaceholderText("Ask OpenAgent…")
 

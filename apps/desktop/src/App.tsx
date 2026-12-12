@@ -1,30 +1,30 @@
 import { Stack } from "@astryxdesign/core/Stack"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  buildProviderRoster,
+  ChatPanel,
   resolveEffectiveChatTarget,
   useChatSession,
   type ChatModelSelection,
-} from "./chat-session.ts"
-import { ChatPanel } from "./components/ChatPanel.tsx"
-import { ErrorBoundary } from "./components/ErrorBoundary.tsx"
-import { SettingsView, type SettingsTab } from "./components/SettingsView.tsx"
-import { Sidebar } from "./components/Sidebar.tsx"
-import { isMacPlatform } from "./design-tokens.ts"
-import { useModelCatalogs } from "./model-catalogs.ts"
-import { useProviderAliases } from "./provider-aliases.ts"
-import { useProviderAuthSession } from "./provider-auth-session.ts"
-import { createSidecarClient } from "./transport/sidecar-client.ts"
-import { createTauriIpcBridge, type SidecarIpcBridge } from "./transport/tauri-ipc.ts"
+} from "./features/chat/index.ts"
+import { SettingsDialog, type PanelId } from "./features/settings/index.ts"
+import {
+  buildProviderRoster,
+  useModelCatalogs,
+  useProviderAliases,
+  useProviderAuthSession,
+} from "./features/providers/index.ts"
+import { ErrorBoundary, Sidebar } from "./components/index.ts"
+import { isMacPlatform } from "./platform/index.ts"
+import { createSidecarClient, createTauriIpcBridge, type SidecarIpcBridge } from "./transport/index.ts"
 import type {
   DiscoveredModelCatalog,
   ProviderLoadStatus,
   ProviderSummary,
   SidecarStatus,
-} from "./types/sidecar.ts"
+} from "./contracts/index.ts"
 
 export type Surface = "chat" | "settings"
-export type { SettingsTab, ChatModelSelection }
+export type { PanelId, ChatModelSelection }
 
 export interface AppProps {
   readonly ipc?: SidecarIpcBridge
@@ -34,7 +34,7 @@ export interface AppProps {
 
 export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps): React.JSX.Element {
   const [surface, setSurface] = useState<Surface>(defaultProvidersOpen ? "settings" : "chat")
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("models")
+  const [settingsPanel, setSettingsPanel] = useState<PanelId>("models")
   const [selectedProviderId, setSelectedProviderId] = useState<string | undefined>()
   const [hasManualProviderSelection, setHasManualProviderSelection] = useState(false)
   const [hasAppliedConnectedDefault, setHasAppliedConnectedDefault] = useState(false)
@@ -204,7 +204,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
   )
 
   const openModelSettings = useCallback((): void => {
-    setSettingsTab("models")
+    setSettingsPanel("models")
     setSurface("settings")
   }, [])
 
@@ -284,66 +284,67 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
 
         <Stack
           as="main"
-          aria-label={surface === "settings" ? "Settings" : "Chat"}
+          aria-label="Chat"
           className="my-panel-inset mr-panel-inset rounded-panel min-h-0 min-w-0 flex-1 overflow-hidden border border-line bg-panel"
         >
-          {surface === "settings" ? (
-            <SettingsView
-              activeTab={settingsTab}
-              onTabChange={setSettingsTab}
-              selectedProviderId={selectedProviderId}
-              hasManualProviderSelection={hasManualProviderSelection}
-              hasAppliedConnectedDefault={hasAppliedConnectedDefault}
-              onMarkAppliedConnectedDefault={() => setHasAppliedConnectedDefault(true)}
-              onSelectProvider={handleSelectSettingsProvider}
-              roster={roster}
-              hasLoadedProviders={hasLoadedProviders}
-              providerLoadStatus={providerLoadStatus}
-              providerLoadError={providerLoadError}
-              onRetryProviders={() => void reloadProviders()}
-              onCommitAlias={commitAlias}
-              aliasPersistenceWarning={persistenceWarning}
-              onDismissAliasPersistenceWarning={clearPersistenceWarning}
-              client={client}
-              ipc={ipcBridge}
-              catalogs={catalogs}
-              loadCatalog={loadCatalog}
-              clearCatalog={clearCatalog}
-              authSession={authSession}
-              reloadProviders={reloadProviders}
-              onPluginRegistryChange={handlePluginRegistryChange}
-              onModelsImported={handleModelsImported}
-              onUseModelInChat={handleUseModelInChat}
-              sidecarStatus={status}
-              isPreview={isPreview}
-              isRestarting={isRestarting}
-              restartError={restartError}
-              onRestartSidecar={restartSidecar}
-              onClose={() => setSurface("chat")}
-            />
-          ) : (
-            <ChatPanel
-              session={session}
-              target={effectiveTarget}
-              roster={roster}
-              catalogs={catalogs}
-              loadCatalog={loadCatalog}
-              providerLoadStatus={providerLoadStatus}
-              providerLoadError={providerLoadError}
-              onRetryProviders={() => void reloadProviders()}
-              onSelectModel={(nextProvider, nextModel) =>
-                setSelection({ provider: nextProvider, model: nextModel })
-              }
-              onOpenModelSettings={openModelSettings}
-              ipc={ipcBridge}
-              isPreview={isPreview}
-              isRuntimeReady={!isPreview && status.state === "running" && !isRestarting}
-              sidecarStatus={status}
-              isRestarting={isRestarting}
-            />
-          )}
+          <ChatPanel
+            session={session}
+            target={effectiveTarget}
+            roster={roster}
+            catalogs={catalogs}
+            loadCatalog={loadCatalog}
+            providerLoadStatus={providerLoadStatus}
+            providerLoadError={providerLoadError}
+            onRetryProviders={() => void reloadProviders()}
+            onSelectModel={(nextProvider, nextModel) =>
+              setSelection({ provider: nextProvider, model: nextModel })
+            }
+            onOpenModelSettings={openModelSettings}
+            ipc={ipcBridge}
+            isPreview={isPreview}
+            isRuntimeReady={!isPreview && status.state === "running" && !isRestarting}
+            sidecarStatus={status}
+            isRestarting={isRestarting}
+          />
         </Stack>
       </Stack>
+
+      <SettingsDialog
+        isOpen={surface === "settings"}
+        onClose={() => setSurface("chat")}
+        activePanel={settingsPanel}
+        onActivePanelChange={setSettingsPanel}
+        runtime={{
+          selectedProviderId,
+          hasManualProviderSelection,
+          hasAppliedConnectedDefault,
+          onMarkAppliedConnectedDefault: () => setHasAppliedConnectedDefault(true),
+          onSelectProvider: handleSelectSettingsProvider,
+          roster,
+          hasLoadedProviders,
+          providerLoadStatus,
+          providerLoadError,
+          onRetryProviders: () => void reloadProviders(),
+          onCommitAlias: commitAlias,
+          aliasPersistenceWarning: persistenceWarning,
+          onDismissAliasPersistenceWarning: clearPersistenceWarning,
+          client,
+          ipc: ipcBridge,
+          catalogs,
+          loadCatalog,
+          clearCatalog,
+          authSession,
+          reloadProviders,
+          onPluginRegistryChange: handlePluginRegistryChange,
+          onModelsImported: handleModelsImported,
+          onUseModelInChat: handleUseModelInChat,
+          sidecarStatus: status,
+          isPreview,
+          isRestarting,
+          restartError,
+          onRestartSidecar: restartSidecar,
+        }}
+      />
     </ErrorBoundary>
   )
 }

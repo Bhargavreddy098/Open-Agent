@@ -1,6 +1,7 @@
 import { Effect, Layer, Stream } from "effect"
 import type { AIError } from "../core/errors.ts"
-import { AIServiceTag, collectEventsToGenerationResponse, type AIService } from "../runtime/ai-service.ts"
+import { AIServiceTag, type AIService } from "../runtime/ai-service.ts"
+import { collectEventsToGenerationResponse } from "../runtime/stream-results.ts"
 
 export interface PartialMediaGroupImpl {
   readonly request?: (input: unknown) => never

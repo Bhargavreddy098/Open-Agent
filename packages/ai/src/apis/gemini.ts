@@ -7,14 +7,12 @@ import { resolveEffectiveToolsAndChoice, type ToolChoice } from "../core/tool.ts
 import { Api, type ApiDefinition } from "../registry/api.ts"
 import { Provider } from "../registry/provider.ts"
 import {
-  buildUrlWithQuery,
   joinUrlPath,
   mediaAssetToInlineData,
-  normalizeJsonHeaders,
   resolveBaseCompileContext,
 } from "./shared/compile-helpers.ts"
-import { normalizeMidStreamError, normalizeProviderHttpError } from "./shared/error-map.ts"
-import { parseSSEStream } from "./shared/sse.ts"
+import { normalizeMidStreamError } from "./shared/error-map.ts"
+import { postSSEJsonFrames } from "./shared/sse.ts"
 
 export interface GeminiNativeOptions extends Record<string, unknown> {
   readonly thinkingConfig?: Record<string, unknown>
@@ -253,20 +251,8 @@ export const Gemini: ApiDefinition<"language", GeminiNativeOptions> = Api.make<
   compile: compileGemini,
   async *stream(request, model, { fetch, signal }) {
     const compiled = compileGemini(request, model, { redactSecrets: false })
-    const fullUrl = buildUrlWithQuery(compiled.url, compiled.query)
 
     try {
-      const response = await fetch(fullUrl, {
-        method: "POST",
-        headers: normalizeJsonHeaders(compiled.headers),
-        body: JSON.stringify(compiled.body),
-        signal,
-      })
-
-      if (!response.ok) {
-        throw await normalizeProviderHttpError(response, "google")
-      }
-
       let textStarted = false
       let textAccum = ""
       let reasoningStarted = false
@@ -277,14 +263,13 @@ export const Gemini: ApiDefinition<"language", GeminiNativeOptions> = Api.make<
       let usage: Usage | undefined
       let toolCallCounter = 0
 
-      for await (const frame of parseSSEStream(response, signal)) {
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(frame.data) as Record<string, unknown>
-        } catch (parseErr: unknown) {
-          throw toAIError(parseErr, "Invalid JSON frame in Gemini SSE stream")
-        }
-
+      for await (const { data: parsed } of postSSEJsonFrames({
+        compiled,
+        providerHint: "google",
+        apiLabel: "Gemini",
+        fetch,
+        signal,
+      })) {
         if (request.includeRaw) {
           yield StreamEvent.raw(parsed)
         }

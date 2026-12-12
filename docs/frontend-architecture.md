@@ -6,18 +6,37 @@ Use this catalog with the [coverage matrix](architecture-coverage.md) and [gover
 
 | Boundary | Starting point | Evidence to inspect for reuse |
 |---|---|---|
-| React presentation | [App-owned chat session](../apps/desktop/src/chat-session.ts) owns draft, transcript and cancellation. [Transport](../apps/desktop/src/transport/sidecar-client.ts) isolates HTTP/SSE. | [Session fixtures](../apps/desktop/test/chat-session.test.tsx) exercise navigation during streaming and interrupted EOF. Follow [desktop instructions](../apps/desktop/AGENTS.md) for Astryx composition. |
-| Bun sidecar | [AgentRunManager](../apps/sidecar/src/agent-runtime.ts) owns run execution and abort scope. | [Agent fixtures](../apps/sidecar/test/agent.test.ts) cover cancellation, terminal events, limits and denied requests. |
+| React presentation | [Chat feature module](../apps/desktop/src/features/chat/index.ts) owns draft, transcript projection, target resolution and cancellation; the [provider feature module](../apps/desktop/src/features/providers/index.ts) owns roster, aliases, catalogs and auth sessions. [Transport](../apps/desktop/src/transport/sidecar-client.ts) isolates HTTP/SSE. | [Session fixtures](../apps/desktop/test/chat-session.test.tsx) exercise navigation during streaming and interrupted EOF. Follow [desktop instructions](../apps/desktop/AGENTS.md) for Astryx composition and the [module map](#desktop-module-map-core-viii) for ownership. |
+| Desktop theme | The [Astryx registry](../apps/desktop/src/astryx-themes.ts) selects Neutral (packaged `@astryxdesign/theme-neutral`, with an [ejected local fork](../apps/desktop/src/themes/neutral/neutralTheme.ts)) and [root Theme](../apps/desktop/src/main.tsx) resolves its mode to `system`. [Workbench aliases](../apps/desktop/src/tokens.css) take their colors from the active theme's semantic tokens. | [Workbench layout fixture](../apps/desktop/test/workbench-layout.test.tsx) covers shell geometry and the Neutral default. [Theme verification](architecture-coverage.md#desktop-neutral-theme) records evidence. |
+| Bun sidecar | [AgentRunManager](../apps/sidecar/src/agent-runtime.ts) owns run execution and abort scope. [Auth workflows](../apps/sidecar/src/auth-workflows.ts) own sign-in sessions. [OAuth token refresh](../apps/sidecar/src/oauth-token-refresh.ts) coalesces refresh requests per provider and applies the result through the provider manager and vault. | [Agent fixtures](../apps/sidecar/test/agent.test.ts) cover cancellation and terminal events. [Provider fixtures](../apps/sidecar/test/providers.test.ts) cover refresh concurrency and revocation. |
 | Rust shell | [Shell source](../apps/desktop/src-tauri/src) owns child supervision, native secrets and IPC. | [Shell feature contracts](../specs/003-desktop-sidecar-shell/contracts) describe the boundary. [Sandbox verification](../specs/007-sandbox-remediation/verification-report.md) records historical Windows/Kiri results and the outstanding native Linux qualification. |
-| AI SDK | [SDK source](../packages/ai/src) owns schema-first provider and protocol logic. | [Type checks](../packages/ai/test/types) and [offline integration fixtures](../packages/ai/test/integration) are candidates for feature-specific evidence. |
+| AI SDK | The [Effect client](../packages/ai/src/runtime/effect-client.ts) composes the [AI service](../packages/ai/src/runtime/ai-service.ts) with the [tool loop](../packages/ai/src/runtime/tool-loop.ts). The service runs one request through [stream transport](../packages/ai/src/runtime/stream-transport.ts). [Structured output](../packages/ai/src/runtime/structured-output.ts) handles schema decoding, and [stream results](../packages/ai/src/runtime/stream-results.ts) assemble events into responses. | [Type checks](../packages/ai/test/types) and [offline integration fixtures](../packages/ai/test/integration) cover the SDK entry points, cancellation, tool execution and results. |
 
 Specs 001–002 describe SDK and protocol foundations, 003–004 cover shell and provider lifecycle, and the two 005 specs describe workbench and chat/auth contracts. Use full feature directory names as IDs. Historical plans express intent. A test file identifies a check; a passing result for the delivered revision establishes verification.
+
+## Desktop module map (Core VIII)
+
+Each desktop module declares one responsibility, an accountable owner, a single public entry point, and what it must not own. Consumers import the entry point, never a file inside another module.
+
+| Module | Responsibility | Public entry point | Non-responsibilities | Allowed dependencies |
+|---|---|---|---|---|
+| `src/contracts` | Sidecar HTTP/SSE and Tauri IPC payload shapes, derived from runtime validation at ingress | `contracts/index.ts` | No React, no fetching, no state, no UI copy | none |
+| `src/transport` | HTTP/SSE and Tauri IPC adapters, auth headers, stream framing, error normalization | `transport/index.ts` | No React, no feature state, no provider policy | `contracts` |
+| `src/platform` | Platform detection, shortcut labels, viewport presets | `platform/index.ts` | No React components, no state | none |
+| `src/components` | Shared presentational primitives and icons | `components/index.ts` | No feature state, no transport, no domain rules | `platform` |
+| `src/features/chat` | Chat contracts, SSE payload parsers, transcript projection, target resolution, status derivation, streaming session hook, chat projections | `features/chat/index.ts` | No provider persistence or auth orchestration | `contracts`, `transport`, `platform`, `components`, `features/providers` (public API) |
+| `src/features/providers` | Provider roster, alias persistence, catalog cache, OAuth/device orchestration, models settings projection | `features/providers/index.ts` | No chat transcript or draft ownership | `contracts`, `transport`, `platform`, `components` |
+| `src/features/plugins` | Plugin registry projection and management UI | `features/plugins/index.ts` | No provider or chat state | `contracts`, `transport` |
+| `src/features/settings` | Settings shell and tab composition | `features/settings/index.ts` | No domain logic of its own | `features/providers`, `features/plugins`, `contracts`, `transport`, `platform` |
+| `src/App.tsx` | Composition root only | n/a (entry) | No business rules | public entry points of every module above |
+
+Dependency direction is `App → features → transport → contracts`, with `features` also using `platform` and `components`. Cycles and feature-to-feature deep imports are forbidden; `chat → providers` is the only feature-to-feature edge and uses the provider entry point.
 
 ## Core frontend
 
 | ID | Concept | Applicability trigger | Purpose and design pattern | Trade-off and anti-pattern | Verification strategy |
 |---|---|---|---|---|---|
-| FE01 | Modularity | A feature crosses packages | Keep feature behavior beside its owner and expose a narrow module API | More seams to coordinate; avoid shared modules that import consumers | Assert zero forbidden dependency edges. |
+| FE01 | Modularity | A feature crosses packages | Keep feature behavior beside its owner and expose a narrow module API | More seams to coordinate; avoid shared modules that import consumers | Assert zero forbidden dependency edges and cycles; review each affected module's declared responsibility, owner, public entry point, and non-responsibilities. |
 | FE02 | Composition and lifecycle | A view mounts, hides or remounts | Compose Astryx components and scope effects to their lifetime | Lifting state preserves continuity but extends lifetime; avoid mount-driven duplicate work | Mount twice and assert one active subscription, then zero after unmount. |
 | FE03 | State, normalization and subscriptions | Multiple views read or edit the same entity | Assign one writer, index by stable ID, derive selectors and subscribe to the smallest needed slice | Indexes need consistency; avoid copying selected entities into independent stores | Update one entity and assert both readers agree and unrelated subscriptions stay idle. |
 | FE04 | Unidirectional flow | Commands change visible state | Send intent to the owner and render its state or events | Acknowledgement adds latency; avoid sibling mutations and feedback loops | Replay the same input sequence and compare terminal snapshots. |

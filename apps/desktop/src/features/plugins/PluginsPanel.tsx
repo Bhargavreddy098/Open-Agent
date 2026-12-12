@@ -12,8 +12,8 @@ import { Table, type TableColumn } from "@astryxdesign/core/Table"
 import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 import { useEffect, useState } from "react"
-import type { RegisterPluginInput, SidecarClient } from "../transport/sidecar-client.ts"
-import type { PluginSummary } from "../types/sidecar.ts"
+import type { RegisterPluginInput, SidecarClient } from "../../transport/index.ts"
+import type { PluginSummary } from "../../contracts/index.ts"
 
 const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 const MAX_PLUGIN_ID_LENGTH = 48
@@ -240,33 +240,35 @@ export function PluginsPanel({
 
   const registrationForm = (
     <form noValidate onSubmit={handleSubmit}>
-      <Stack gap={3} paddingBlock={2}>
-        <Stack direction="horizontal" gap={3}>
-          <TextInput
-            label="Plugin ID"
-            placeholder="my-gateway"
-            size="sm"
-            width="100%"
-            value={id}
-            onChange={setId}
-            isDisabled={isBusy || !isReady || isPreview}
-            controlClassName="font-mono"
-            isRequired
-          />
-          <TextInput
-            label="Plugin name"
-            placeholder="My Gateway"
-            size="sm"
-            width="100%"
-            value={name}
-            onChange={setName}
-            isDisabled={isBusy || !isReady || isPreview}
-            isRequired
-          />
-        </Stack>
+      <Stack gap={4} paddingBlock={2} className="w-full max-w-settings-form">
+        <TextInput
+          label="Plugin ID"
+          description="Lowercase letters, digits, and hyphens. Used as the provider ID, for example my-gateway."
+          placeholder="my-gateway"
+          size="sm"
+          width="100%"
+          value={id}
+          onChange={setId}
+          isDisabled={isBusy || !isReady || isPreview}
+          controlClassName="font-mono"
+          isRequired
+        />
+        <TextInput
+          label="Plugin name"
+          description="Shown in the provider dropdown and the chat model picker."
+          placeholder="My Gateway"
+          size="sm"
+          width="100%"
+          value={name}
+          onChange={setName}
+          isDisabled={isBusy || !isReady || isPreview}
+          isRequired
+        />
         <Selector
           label="API compatibility"
+          description="The request and response format this endpoint speaks."
           size="sm"
+          width="100%"
           value={kind}
           isDisabled={isBusy || !isReady || isPreview}
           onChange={(value) => {
@@ -282,6 +284,7 @@ export function PluginsPanel({
         <TextInput
           type="url"
           label="Plugin base URL"
+          description="Base URL of the endpoint, including the API version path."
           size="sm"
           width="100%"
           placeholder="https://gateway.example/v1"
@@ -318,9 +321,15 @@ export function PluginsPanel({
       aria-label="Plugins"
       padding={6}
       gap={5}
-      className="w-full max-w-settings-form"
+      className="w-full"
     >
-      <Heading level={1}>Provider plugins</Heading>
+      <Stack gap={1}>
+        <Heading level={1}>Provider plugins</Heading>
+        <Text size="sm" color="secondary">
+          Register a compatible HTTP endpoint as an additional provider, or remove a plugin you no
+          longer use. Registered plugins appear in the provider dropdown under Models.
+        </Text>
+      </Stack>
 
       {error && (
         <Banner
@@ -346,15 +355,17 @@ export function PluginsPanel({
       ) : (
         <>
           {plugins.length === 0 ? (
-            <Stack gap={3}>
+            <Stack gap={4}>
               <Text size="sm" color="secondary">
                 No plugins registered. Register a compatible HTTP provider endpoint below.
               </Text>
               <Divider />
+              <Heading level={2}>Register a plugin</Heading>
               {registrationForm}
             </Stack>
           ) : (
             <Stack gap={4}>
+              <Heading level={2}>Registered plugins</Heading>
               <Table
                 data={pluginRows}
                 columns={[...columns]}

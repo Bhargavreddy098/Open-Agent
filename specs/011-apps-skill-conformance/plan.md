@@ -2,7 +2,7 @@
 
 **Branch**: `011-apps-skill-conformance` (Spec Kit identifier in this snapshot) | **Date**: 2026-12-11 | **Spec**: [spec.md](spec.md)
 
-**Input**: [Active feature specification](spec.md) and [OpenAgent Constitution v1.4.0](../../.specify/memory/constitution.md).
+**Input**: [Active feature specification](spec.md) and [OpenAgent Constitution v1.5.0](../../.specify/memory/constitution.md).
 
 ## Summary
 
@@ -29,7 +29,7 @@ Inventory all files under `apps/`, assess first-party code and code-bearing conf
 | Core IV & Frontend I–III | Apply Astryx props and canonical theme and icons. Read Desktop guidance before edits. | Component and visual requirements below define states, shared primitives, and focus rules. |
 | Frontend IV–VI | Preserve one owner per state, keyboard/focus/contrast, and rendering stability. | RADIO, fixture mapping, and native verification define evidence for these guarantees. |
 | Core VI–VII & Frontend VII–X | Use fixture-first slices, matrix evidence, scope reopening, and native verification. | All 33 catalog rows are classified and mapped where applicable. A check stays open until evidence covers the delivered revision. |
-| Workspace skills | Apply the relevant repository-local skill files. | Record the chosen skill, rule, and observed evidence for every applicable layer. Apply the gap fallback in Constitution v1.4.0 when there is no matching skill. |
+| Workspace skills | Apply the relevant repository-local skill files. | Record the chosen skill, rule, and observed evidence for every applicable layer. Apply the gap fallback in Constitution v1.5.0 when there is no matching skill. |
 
 Design review passes for planning. Delivery gates remain unverified. The architecture CLI analyzed zero paths in research, so this plan requires scoped evidence with real input coverage. No exception is requested.
 

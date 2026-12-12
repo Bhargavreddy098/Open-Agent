@@ -131,6 +131,24 @@ export type ProviderFactory<Apis extends ProviderApisConfig> = ((
 
 export type SettingsOf<P> = P extends ProviderFactory<infer _Apis> ? ProviderSettings : never
 
+const KIND_METHOD_ENTRIES: ReadonlyArray<readonly [ModelKind, string]> = [
+  ["language", "model"],
+  ["image", "image"],
+  ["video", "video"],
+  ["speech", "speech"],
+  ["transcription", "transcription"],
+  ["decision", "decision"],
+  ["embedding", "embedding"],
+]
+
+const mergeOptionalRecords = <T extends Record<string, unknown>>(
+  base: T | undefined,
+  override: T | undefined,
+): T | undefined =>
+  base !== undefined || override !== undefined
+    ? ({ ...(base ?? {}), ...(override ?? {}) } as T)
+    : undefined
+
 const toApiList = <K extends ModelKind>(
   entry: ApiEntry<K, Record<string, unknown>> | undefined,
 ): ReadonlyArray<ApiDefinition<K, Record<string, unknown>>> => {
@@ -169,17 +187,8 @@ export const Provider = {
     config: ProviderMakeConfig<Apis>,
   ): ProviderFactory<Apis> => {
     const normalizedApis: Record<string, ReadonlyArray<ApiDefinition>> = {}
-    const kinds: ReadonlyArray<ModelKind> = [
-      "language",
-      "image",
-      "video",
-      "speech",
-      "transcription",
-      "decision",
-      "embedding",
-    ]
 
-    for (const kind of kinds) {
+    for (const [kind] of KIND_METHOD_ENTRIES) {
       const list = toApiList(config.apis[kind] as ApiEntry<ModelKind, Record<string, unknown>> | undefined)
       if (list.length > 0) {
         normalizedApis[kind] = list
@@ -232,25 +241,10 @@ export const Provider = {
           config.baseURL ??
           (config.requireBaseURL ? undefined : selectedApi.baseURL)
 
-        const mergedHeaders =
-          settings.headers || modelSettings?.headers
-            ? { ...(settings.headers ?? {}), ...(modelSettings?.headers ?? {}) }
-            : undefined
-
-        const mergedBody =
-          settings.body || modelSettings?.body
-            ? { ...(settings.body ?? {}), ...(modelSettings?.body ?? {}) }
-            : undefined
-
-        const mergedNative =
-          settings.native || modelSettings?.native
-            ? ({ ...(settings.native ?? {}), ...(modelSettings?.native ?? {}) } as N)
-            : undefined
-
-        const mergedHttp =
-          settings.http || modelSettings?.http
-            ? { ...(settings.http ?? {}), ...(modelSettings?.http ?? {}) }
-            : undefined
+        const mergedHeaders = mergeOptionalRecords(settings.headers, modelSettings?.headers)
+        const mergedBody = mergeOptionalRecords(settings.body, modelSettings?.body)
+        const mergedNative = mergeOptionalRecords(settings.native as N | undefined, modelSettings?.native)
+        const mergedHttp = mergeOptionalRecords(settings.http, modelSettings?.http)
 
         const resolvedAuth = settings.auth !== undefined ? settings.auth : (selectedApi.auth ?? config.auth)
         const apiKeySecret = wrapSecret(settings.apiKey)
@@ -283,17 +277,7 @@ export const Provider = {
         apis: normalizedApis,
       }
 
-      const kindMethodMap: ReadonlyArray<readonly [ModelKind, string]> = [
-        ["language", "model"],
-        ["image", "image"],
-        ["video", "video"],
-        ["speech", "speech"],
-        ["transcription", "transcription"],
-        ["decision", "decision"],
-        ["embedding", "embedding"],
-      ]
-
-      for (const [kind, methodName] of kindMethodMap) {
+      for (const [kind, methodName] of KIND_METHOD_ENTRIES) {
         if (normalizedApis[kind] !== undefined) {
           instance[methodName] = (id: string, modelSettings?: ModelSettings<Record<string, unknown>>) =>
             buildModel(kind, id, modelSettings)

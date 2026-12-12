@@ -4,7 +4,7 @@ ensureDomGlobals()
 
 const { afterEach } = await import("bun:test")
 const { cleanup } = await import("@testing-library/react")
-const { setPlatformOverride, VIEWPORT_PRESETS } = await import("../src/design-tokens.ts")
+const { setPlatformOverride, VIEWPORT_PRESETS } = await import("../src/platform/index.ts")
 
 export function setTestViewport(width: number, height: number): void {
   Object.defineProperty(window, "innerWidth", { value: width, configurable: true, writable: true })
