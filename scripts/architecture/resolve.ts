@@ -71,7 +71,7 @@ function walkFiles(root: string, dir: string, out: string[], ignored: string[]):
 /** Enumerate every source file under the declared layer source roots. */
 export function enumerateSourceFiles(config: LoadedConfig): string[] {
   const files: string[] = []
-  const ignored = config.layers.ignoredPaths.map((entry) => entry.split('#')[0].trim())
+  const ignored = config.layers.ignoredPaths.map((entry) => (entry.split('#')[0] ?? '').trim())
   for (const sr of config.sourceRoots) {
     walkFiles(config.root, join(config.root, sr.root), files, ignored)
   }
@@ -131,7 +131,7 @@ function resolveRelative(root: string, fromFile: string, specifier: string): { f
 
 function packageNameOf(specifier: string): string {
   const parts = specifier.split('/')
-  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? '')
 }
 
 export function resolveImports(config: LoadedConfig): ResolveResult {
@@ -170,9 +170,9 @@ export function resolveImports(config: LoadedConfig): ResolveResult {
       }
 
       // declared alias
-      const aliasKey = Object.keys(config.layers.pathAliases).find((k) => raw.specifier === k || raw.specifier.startsWith(`${k}/`))
-      if (aliasKey) {
-        const mapped = config.layers.pathAliases[aliasKey]
+      const alias = Object.entries(config.layers.pathAliases).find(([k]) => raw.specifier === k || raw.specifier.startsWith(`${k}/`))
+      if (alias && alias[0]) {
+        const [aliasKey, mapped] = alias
         const rest = raw.specifier.slice(aliasKey.length).replace(/^\//, '')
         const target = rest ? `${mapped.replace(/\/$/, '')}/${rest}` : mapped
         const { file: resolved, escapes } = resolveRelative(config.root, 'package.json', target)
@@ -207,7 +207,7 @@ export function resolveImports(config: LoadedConfig): ResolveResult {
       }
 
       // platform
-      if (PLATFORM_PREFIXES.some((p) => raw.specifier.startsWith(p)) || NODE_BUILTINS.has(raw.specifier.split('/')[0])) {
+      if (PLATFORM_PREFIXES.some((p) => raw.specifier.startsWith(p)) || NODE_BUILTINS.has(raw.specifier.split('/')[0] ?? '')) {
         edges.push({ ...base, toTarget: { variant: 'platform', module: raw.specifier }, resolution: 'external' })
         continue
       }

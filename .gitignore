@@ -13,3 +13,11 @@ Thumbs.db
 *.swp
 .vscode/
 .idea/
+
+.env
+.env.local
+.env.*.local
+# Temporary test execution outputs
+/apps/desktop/test/.all-out.txt
+/apps/desktop/test/.provider-out.txt
+/apps/desktop/test/.one.txt

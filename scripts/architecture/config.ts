@@ -207,10 +207,8 @@ function validateLayers(
       }
     }
   }
-  for (let i = 0; i < layers.length; i++) {
-    for (let j = i + 1; j < layers.length; j++) {
-      const a = layers[i]
-      const b = layers[j]
+  for (const [i, a] of layers.entries()) {
+    for (const b of layers.slice(i + 1)) {
       for (const ra of a.sourceRoots) {
         for (const rb of b.sourceRoots) {
           if (rootsOverlap(ra, rb)) {
@@ -227,7 +225,7 @@ function validateLayers(
     }
   }
   for (const ignored of (raw.ignoredPaths as string[]) ?? []) {
-    if (!ignored.includes('#') || ignored.split('#')[1].trim().length === 0) {
+    if (!ignored.includes('#') || (ignored.split('#')[1] ?? '').trim().length === 0) {
       violations.push(makeViolation({ ruleId: 'ARCH-CONFIG-INVALID', file: 'docs/architecture/layers.json', message: `ignoredPaths entry has no reason: ${ignored}`, remediation: 'Use "<path>#<reason>" for every ignored path.' }))
     }
   }

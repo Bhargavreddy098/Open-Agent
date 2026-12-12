@@ -5,6 +5,7 @@ import {
   google,
   openai,
   openaiCompatible,
+  bifrost
 } from "@openagent/ai/providers"
 import type { ProviderManager } from "./provider-manager.ts"
 
@@ -12,6 +13,7 @@ export type SupportedProviderId =
   | "openai"
   | "anthropic"
   | "google"
+  | "bifrost"
   | "openai-compatible"
   | "anthropic-compatible"
 
@@ -47,6 +49,7 @@ const PROVIDER_ENV_VARS: Record<SupportedProviderId, ReadonlyArray<string>> = {
   google: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
   "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
   "anthropic-compatible": ["ANTHROPIC_COMPATIBLE_API_KEY"],
+  bifrost: ["BIFROST_VIRTUAL_KEY"],
 }
 
 const readProviderEnvKey = (
@@ -74,6 +77,19 @@ const buildBuiltinModel = (
       return openai({
         apiKey: credential,
         ...(baseURL !== undefined ? { baseURL } : {}),
+      }).model(modelId)
+    case "bifrost":
+      if (!baseURL) {
+        throw new SidecarRequestError(
+          400,
+          "INVALID_REQUEST",
+          "Bifrost requires BIFROST_BASE_URL configuration",
+        )
+      }
+
+      return bifrost({
+        apiKey: credential,
+        baseURL,
       }).model(modelId)
     case "anthropic":
       return anthropic({
@@ -111,7 +127,8 @@ export const isSupportedProvider = (value: string): value is SupportedProviderId
   value === "anthropic" ||
   value === "google" ||
   value === "openai-compatible" ||
-  value === "anthropic-compatible"
+  value === "anthropic-compatible" ||
+  value === "bifrost"
 
 /**
  * Resolves a sidecar model lazily from connected ProviderManager credentials (wrapped in Secret),
@@ -145,6 +162,48 @@ export const resolveSidecarModel = async (
       400,
       "MODEL_NOT_CONFIGURED",
       "Both provider and model are required when overriding the default sidecar model",
+    )
+  }
+  if (requestedProvider === "bifrost") {
+    if (input.baseURL !== undefined) {
+      throw new SidecarRequestError(
+        400,
+        "INVALID_REQUEST",
+        "Per-request Bifrost baseURL overrides are not permitted",
+      )
+    }
+
+    if (options?.providerManager?.pluginRegistry.get("bifrost")) {
+      throw new SidecarRequestError(
+        400,
+        "INVALID_REQUEST",
+        "Provider ID bifrost is reserved for the gateway",
+      )
+    }
+
+    if (!requestedModel) {
+      throw new SidecarRequestError(
+        400,
+        "MODEL_NOT_CONFIGURED",
+        "Model is required for Bifrost",
+      )
+    }
+
+    const credential = readProviderEnvKey("bifrost", env)
+
+    if (!credential) {
+      throw new SidecarRequestError(
+        400,
+        "MODEL_NOT_CONFIGURED",
+        "Missing BIFROST_VIRTUAL_KEY configuration",
+      )
+    }
+
+    return buildBuiltinModel(
+      "bifrost",
+      requestedModel,
+      credential,
+      env.BIFROST_BASE_URL?.trim(),
     )
   }
 
@@ -238,7 +297,12 @@ export const resolveSidecarModel = async (
 
   const envApiKey = readProviderEnvKey(requestedProvider, env)
   if (envApiKey) {
-    return buildBuiltinModel(requestedProvider, requestedModel, envApiKey, input.baseURL)
+    return buildBuiltinModel(
+      requestedProvider,
+      requestedModel,
+      envApiKey,
+      input.baseURL,
+    )
   }
 
   throw new SidecarRequestError(

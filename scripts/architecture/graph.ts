@@ -65,9 +65,11 @@ export function tarjanScc(nodes: string[], adj: Map<string, string[]>): string[]
 
     while (frames.length > 0) {
       const frame = frames[frames.length - 1]
+      if (frame === undefined) throw new Error('Tarjan invariant: missing active frame')
       const neighbours = adj.get(frame.node) ?? []
       if (frame.next < neighbours.length) {
         const neighbour = neighbours[frame.next]
+        if (neighbour === undefined) throw new Error('Tarjan invariant: missing neighbour')
         frame.next += 1
         if (!indices.has(neighbour)) {
           indices.set(neighbour, index)
@@ -83,6 +85,7 @@ export function tarjanScc(nodes: string[], adj: Map<string, string[]>): string[]
         frames.pop()
         if (frames.length > 0) {
           const parent = frames[frames.length - 1]
+          if (parent === undefined) throw new Error('Tarjan invariant: missing parent frame')
           lowlink.set(parent.node, Math.min(lowlink.get(parent.node) ?? 0, lowlink.get(frame.node) ?? 0))
         }
         if ((lowlink.get(frame.node) ?? 0) === (indices.get(frame.node) ?? 0)) {
@@ -147,10 +150,12 @@ export function detectCycles(config: LoadedConfig, edges: ImportEdge[]): { cycle
   const advisory = new Set(config.layers.cyclePolicy.advisoryScopes)
 
   for (const scc of sccs) {
+    const start = scc[0]
+    if (start === undefined) throw new Error('Tarjan invariant: empty component')
     const members = new Set(scc)
-    const selfLoop = scc.length === 1 && (graph.adj.get(scc[0]) ?? []).includes(scc[0])
+    const selfLoop = scc.length === 1 && (graph.adj.get(start) ?? []).includes(start)
     if (scc.length < 2 && !selfLoop) continue
-    const path = shortestCycle(scc[0], members, graph.adj)
+    const path = shortestCycle(start, members, graph.adj)
     const layers = new Set(scc.map((f) => layerForFile(config, f) ?? 'unknown'))
     const packages = new Set(scc.map((f) => packageForFile(config, f) ?? 'unknown'))
     const scope: CycleReport['scope'] = layers.size > 1 ? 'cross-layer' : packages.size > 1 ? 'cross-package' : 'intra-layer'
