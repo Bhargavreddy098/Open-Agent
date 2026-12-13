@@ -15,7 +15,7 @@ import {
   type LoadCatalog,
   type ProviderRosterEntry,
 } from "../../providers/index.ts"
-import { ChevronUpIcon } from "../../../components/index.ts"
+import { ChevronUpIcon, ProviderLogo } from "../../../components/index.ts"
 
 interface ComposerModelPickerProps {
   readonly roster: ReadonlyArray<ProviderRosterEntry>
@@ -59,7 +59,7 @@ export function ComposerModelPicker({
   const selectedModelId = target?.model
 
   const popoverContent = (
-    <Stack gap={0} className="max-h-[380px] overflow-hidden">
+    <Stack gap={0} className="oa-model-popover max-h-[430px] overflow-hidden">
       <div className="p-2">
         <TextInput
           type="search"
@@ -83,7 +83,7 @@ export function ComposerModelPicker({
         />
       </div>
 
-      <Stack className="max-h-[320px] overflow-y-auto overscroll-contain">
+      <Stack className="max-h-[370px] overflow-y-auto overscroll-contain">
         {groups.length === 0 && (
           <Stack padding={3}>
             <Text size="sm" color="secondary">
@@ -103,6 +103,7 @@ export function ComposerModelPicker({
               paddingBlock={2}
             >
               <Stack direction="horizontal" align="center" gap={2} className="min-w-0 flex-wrap">
+                <ProviderLogo providerId={provider.brandId} name={provider.displayName} size="sm" />
                 <StatusDot variant="success" label="Connected" />
                 <Text type="label" size="sm" weight="semibold">
                   {provider.displayName}
@@ -147,7 +148,7 @@ export function ComposerModelPicker({
                       key={id}
                       itemKey={id}
                       label={
-                        <Text type="code" size="sm">
+                        <Text type="code" size="sm" className="break-all">
                           {id}
                         </Text>
                       }
@@ -182,7 +183,7 @@ export function ComposerModelPicker({
     <Popover
       label="Select model and provider"
       placement="above"
-      width="320px"
+      width="380px"
       padding={0}
       isEnabled={!isDisabled && connected.length > 0}
       isOpen={isOpen}
@@ -197,15 +198,13 @@ export function ComposerModelPicker({
         size="sm"
         label="Select model"
         isDisabled={isDisabled || connected.length === 0}
-        icon={
-          <StatusDot
-            variant={target ? "success" : "neutral"}
-            label={target ? "Model ready" : "No model ready"}
-          />
-        }
+        className="oa-model-trigger min-w-0"
+        icon={target ? <span role="img" aria-label="Model ready"><ProviderLogo providerId={target.provider.brandId} name={target.provider.displayName} size="sm" /></span> :
+          <StatusDot variant="neutral" label="No model ready" />}
+
         endContent={<Icon icon={isOpen ? ChevronUpIcon : "chevronDown"} size="xsm" />}
       >
-        <Text type="code" size="xsm">
+        <Text type="code" size="xsm" className="oa-model-trigger-label truncate">
           {triggerLabel}
         </Text>
       </Button>

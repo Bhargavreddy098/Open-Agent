@@ -1,4 +1,4 @@
-import { JSONSchema, Schema } from "effect"
+import { Schema, SchemaRepresentation } from "effect"
 import { AIError, InvalidRequest } from "./errors.ts"
 
 export interface StandardSchemaIssue {
@@ -54,7 +54,7 @@ export type InferSchemaType<S> =
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-export const isEffectSchema = (value: unknown): value is Schema.Schema<unknown, unknown, never> =>
+export const isEffectSchema = (value: unknown): value is Schema.ConstraintDecoder<unknown> =>
   Schema.isSchema(value)
 
 export const isStandardSchema = (value: unknown): value is StandardTypedSchema<unknown, unknown> => {
@@ -97,7 +97,8 @@ export const compileSchemaToJsonSchema = (
   mode: "input" | "output" = "input",
 ): Record<string, unknown> => {
   if (isEffectSchema(schema)) {
-    return JSONSchema.make(schema) as unknown as Record<string, unknown>
+    const document = SchemaRepresentation.toRepresentation(schema.ast)
+    return SchemaRepresentation.toJsonSchemaDocument(document).schema as unknown as Record<string, unknown>
   }
 
   if (isStandardSchema(schema)) {

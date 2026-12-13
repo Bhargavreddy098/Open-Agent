@@ -87,7 +87,7 @@ export const applySingleTurnSchemaToStream = (
   schema: unknown,
   hiddenName: string,
 ): Stream.Stream<StreamEvent, AIError> =>
-  Stream.unwrapScoped(
+  Stream.unwrap(
     Effect.sync(() => {
       const capturedEvents: Array<StreamEvent> = []
       return baseStream.pipe(

@@ -75,20 +75,7 @@ export const UnsupportedDetailsSchema = Schema.Struct({
   operation: Schema.optional(Schema.String),
 })
 
-export const AIErrorDetailsSchema = Schema.Union(
-  RateLimitDetailsSchema,
-  QuotaExceededDetailsSchema,
-  ContextOverflowDetailsSchema,
-  PayloadTooLargeDetailsSchema,
-  InvalidReasoningDetailsSchema,
-  InvalidRequestDetailsSchema,
-  AuthDetailsSchema,
-  ContentFilterDetailsSchema,
-  ProviderDetailsSchema,
-  TimeoutDetailsSchema,
-  NetworkDetailsSchema,
-  UnsupportedDetailsSchema,
-)
+export const AIErrorDetailsSchema = Schema.Union([RateLimitDetailsSchema, QuotaExceededDetailsSchema, ContextOverflowDetailsSchema, PayloadTooLargeDetailsSchema, InvalidReasoningDetailsSchema, InvalidRequestDetailsSchema, AuthDetailsSchema, ContentFilterDetailsSchema, ProviderDetailsSchema, TimeoutDetailsSchema, NetworkDetailsSchema, UnsupportedDetailsSchema, ])
 
 export const AIErrorSchema: Schema.Schema<AIError> = Schema.declare(
   (value): value is AIError => value instanceof AIError,

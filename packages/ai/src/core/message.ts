@@ -2,13 +2,13 @@ import { Schema } from "effect"
 import { MediaAsset, MediaAssetSchema, Media } from "./media.ts"
 import { CacheHintSchema } from "./options.ts"
 
-const opt = <S extends Schema.Schema.Any>(schema: S) => Schema.optionalWith(schema, { exact: true })
+const opt = <S extends Schema.Constraint>(schema: S) => Schema.optionalKey(schema)
 
 export const TextPartSchema = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
   cache: opt(CacheHintSchema),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type TextPart = Schema.Schema.Type<typeof TextPartSchema>
@@ -18,7 +18,7 @@ export const ReasoningPartSchema = Schema.Struct({
   text: Schema.String,
   signature: opt(Schema.String),
   redacted: opt(Schema.Boolean),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type ReasoningPart = Schema.Schema.Type<typeof ReasoningPartSchema>
@@ -28,7 +28,7 @@ export const MediaPartSchema = Schema.Struct({
   media: MediaAssetSchema,
   mediaType: opt(Schema.String),
   filename: opt(Schema.String),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type MediaPart = Schema.Schema.Type<typeof MediaPartSchema>
@@ -39,7 +39,7 @@ export const ToolCallPartSchema = Schema.Struct({
   name: Schema.String,
   input: Schema.Unknown,
   providerExecuted: opt(Schema.Boolean),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type ToolCallPart = Schema.Schema.Type<typeof ToolCallPartSchema>
@@ -60,7 +60,7 @@ export const ToolResultPartSchema = Schema.Struct({
   isError: opt(Schema.Boolean),
   providerExecuted: opt(Schema.Boolean),
   cache: opt(CacheHintSchema),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type ToolResultPart = Schema.Schema.Type<typeof ToolResultPartSchema>
@@ -73,15 +73,10 @@ export const ToolResultPart = {
   }),
 } as const
 
-export const UserContentPartSchema = Schema.Union(TextPartSchema, MediaPartSchema)
+export const UserContentPartSchema = Schema.Union([TextPartSchema, MediaPartSchema])
 export type UserContentPart = Schema.Schema.Type<typeof UserContentPartSchema>
 
-export const AssistantContentPartSchema = Schema.Union(
-  TextPartSchema,
-  ReasoningPartSchema,
-  MediaPartSchema,
-  ToolCallPartSchema,
-)
+export const AssistantContentPartSchema = Schema.Union([TextPartSchema, ReasoningPartSchema, MediaPartSchema, ToolCallPartSchema, ])
 export type AssistantContentPart = Schema.Schema.Type<typeof AssistantContentPartSchema>
 
 export const UserMessageSchema = Schema.Struct({
@@ -94,7 +89,7 @@ export type UserMessage = Schema.Schema.Type<typeof UserMessageSchema>
 export const AssistantMessageSchema = Schema.Struct({
   role: Schema.Literal("assistant"),
   content: Schema.Array(AssistantContentPartSchema),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type AssistantMessage = Schema.Schema.Type<typeof AssistantMessageSchema>
@@ -106,11 +101,7 @@ export const ToolMessageSchema = Schema.Struct({
 
 export type ToolMessage = Schema.Schema.Type<typeof ToolMessageSchema>
 
-export const MessageSchema = Schema.Union(
-  UserMessageSchema,
-  AssistantMessageSchema,
-  ToolMessageSchema,
-)
+export const MessageSchema = Schema.Union([UserMessageSchema, AssistantMessageSchema, ToolMessageSchema, ])
 
 export type Message = Schema.Schema.Type<typeof MessageSchema>
 

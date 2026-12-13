@@ -4,6 +4,7 @@ import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 
 import { useState } from "react"
+import { ProviderLogo } from "../../../components/index.ts"
 
 import type { CatalogProvider } from "../contracts.ts"
 import type { ConnectionControls } from "../useProviderConnections.ts"
@@ -81,22 +82,13 @@ export function ProviderConnectionForm({
     <Stack
       gap={5}
       aria-busy={controls.busy}
-      className="w-full max-w-settings-form"
+      className="oa-connection-form w-full max-w-settings-form"
     >
-      <header className="border-b border-line pb-4">
-        <Stack gap={1}>
-          <Text
-            as="h2"
-            weight="semibold"
-          >
-            {provider.displayName || "Custom provider"}
-          </Text>
-
-          <Text size="sm" color="secondary">
-            {rotation
-              ? "Replace the API key for this connection."
-              : "Provider configuration"}
-          </Text>
+      <header className="oa-detail-header">
+        <ProviderLogo providerId={provider.id} name={provider.displayName || "Custom provider"} size="lg" />
+        <Stack gap={1} className="min-w-0">
+          <h2 className="oa-section-title break-words">{provider.displayName || "Custom provider"}</h2>
+          <Text size="sm" color="secondary">{rotation ? "Replace the API key for this connection." : "Provider configuration"}</Text>
         </Stack>
       </header>
 
@@ -107,6 +99,7 @@ export function ProviderConnectionForm({
               <CustomProviderForm
                 id={providerId}
                 fixed={!!provider.id}
+                busy={controls.busy}
                 change={setId}
                 type={type}
                 choose={setType}
@@ -140,7 +133,7 @@ export function ProviderConnectionForm({
                 color="secondary"
               >
                 {custom
-                  ? "Enter the compatible provider endpoint."
+                  ? "Enter the provider’s upstream HTTPS origin or documented base URL."
                   : "Leave empty to use the provider default."}
               </Text>
             </Stack>
@@ -170,11 +163,7 @@ export function ProviderConnectionForm({
       {error && (
         <div
           role="alert"
-          className="
-            rounded-control
-            border border-error-line
-            p-3 text-sm text-error
-          "
+          className="oa-inline-notice"
         >
           {error}
         </div>

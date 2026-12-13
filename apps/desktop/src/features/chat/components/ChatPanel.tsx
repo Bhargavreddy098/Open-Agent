@@ -1,3 +1,4 @@
+import { Button } from "@astryxdesign/core/Button"
 import { ChatComposer, ChatSendButton } from "@astryxdesign/core/Chat"
 import { Icon } from "@astryxdesign/core/Icon"
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl"
@@ -27,6 +28,7 @@ export interface ChatPanelProps {
   readonly onRetryProviders?: (() => void) | undefined
   readonly onSelectModel: (providerId: string, modelId: string) => void
   readonly onOpenModelSettings: () => void
+  readonly onOpenSidecarSettings?: (() => void) | undefined
   readonly ipc: SidecarIpcBridge
   readonly isPreview: boolean
   readonly isRuntimeReady: boolean
@@ -45,6 +47,7 @@ export function ChatPanel({
   onRetryProviders,
   onSelectModel,
   onOpenModelSettings,
+  onOpenSidecarSettings,
   ipc,
   isPreview,
   isRuntimeReady,
@@ -130,22 +133,40 @@ export function ChatPanel({
         direction="horizontal"
         align="center"
         gap={3}
-        className="h-topbar shrink-0 border-b border-header-rule px-6"
+        className="oa-chat-header h-topbar shrink-0 border-b border-header-rule px-6"
       >
         <Text type="label" weight="medium" className="truncate">
           Chat
         </Text>
-        <Stack
-          direction="horizontal"
-          align="center"
-          gap={1}
-          className="shrink-0 rounded-control bg-status px-1.5 py-0.5"
-        >
-          <StatusDot variant={status.variant} label={status.label} isPulsing={status.isPulsing} />
-          <Text type="supporting" size="xsm" color="secondary">
-            {status.label}
-          </Text>
-        </Stack>
+        {sidecarStatus.state === "error" && !isPreview && onOpenSidecarSettings ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            label={status.label}
+            tooltip="Open Sidecar diagnostics"
+            onClick={onOpenSidecarSettings}
+            className="oa-runtime-pill oa-runtime-pill-action h-auto min-h-0 px-2 py-0.5"
+          >
+            <Stack direction="horizontal" align="center" gap={1.5}>
+              <StatusDot variant={status.variant} label={status.label} isPulsing={status.isPulsing} />
+              <Text type="supporting" size="xsm" color="secondary">
+                {status.label}
+              </Text>
+            </Stack>
+          </Button>
+        ) : (
+          <Stack
+            direction="horizontal"
+            align="center"
+            gap={1.5}
+            className="oa-runtime-pill shrink-0 rounded-control bg-status px-2 py-0.5"
+          >
+            <StatusDot variant={status.variant} label={status.label} isPulsing={status.isPulsing} />
+            <Text type="supporting" size="xsm" color="secondary">
+              {status.label}
+            </Text>
+          </Stack>
+        )}
 
         {tokenLabel && (
           <Text
@@ -168,12 +189,15 @@ export function ChatPanel({
         providerLoadError={providerLoadError}
         onRetryProviders={onRetryProviders}
         isPreview={isPreview}
+        sidecarStatus={sidecarStatus}
         ipc={ipc}
         onOpenModelSettings={onOpenModelSettings}
+        onOpenSidecarSettings={onOpenSidecarSettings}
       />
 
-      <Stack className="shrink-0 px-6 pb-3.5">
-        <Stack className="mx-auto w-full max-w-transcript">
+      <Stack className="oa-composer-area shrink-0 px-6 pb-3.5">
+        <Stack gap={2} className="mx-auto w-full max-w-transcript">
+          <div className={canSend ? "oa-composer-shell" : "oa-composer-shell oa-composer-shell--disabled"}>
           <ChatComposer
             value={session.draft}
             onChange={session.setDraft}
@@ -254,6 +278,10 @@ export function ChatPanel({
               />
             }
           />
+          </div>
+          <Text size="xsm" color="secondary" className="oa-composer-hint text-center">
+            {session.mode === "agent" ? "Agent mode can use tools. Review its output before relying on it." : "AI responses may be inaccurate. Verify important information."}
+          </Text>
         </Stack>
       </Stack>
     </Stack>

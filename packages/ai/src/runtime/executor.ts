@@ -1,7 +1,6 @@
-import type { HttpClientRequest, HttpClientResponse } from "@effect/platform"
-import * as HttpClientRequestMod from "@effect/platform/HttpClientRequest"
-import * as HttpClientResponseMod from "@effect/platform/HttpClientResponse"
-import { Effect, FiberRef, Layer, Stream } from "effect"
+import * as HttpClientRequestMod from "effect/http/HttpClientRequest"
+import * as HttpClientResponseMod from "effect/http/HttpClientResponse"
+import { Effect, Layer, Stream } from "effect"
 import { AIError, normalizeHttpError, toAIError } from "../core/errors.ts"
 import {
   activeProviderOriginRef,
@@ -23,15 +22,19 @@ const resolveTimeoutMs = (
   return timeout.headers ?? timeout.total
 }
 
-const toWebRequest = (req: HttpClientRequest.HttpClientRequest, signal: AbortSignal): Request => {
+const toWebRequest = (req: HttpClientRequestMod.HttpClientRequest, signal: AbortSignal): Request => {
   const url = new URL(req.url)
   for (const [key, value] of req.urlParams) {
-    url.searchParams.append(key, value)
+    if (typeof value === "string") {
+      url.searchParams.append(key, value)
+    }
   }
 
   const headers = new Headers()
   for (const [key, value] of Object.entries(req.headers)) {
-    headers.set(key, value)
+    if (typeof value === "string") {
+      headers.set(key, value)
+    }
   }
 
   const init: RequestInit = {
@@ -54,8 +57,8 @@ const toWebRequest = (req: HttpClientRequest.HttpClientRequest, signal: AbortSig
 }
 
 type TerminalExecute = (
-  request: HttpClientRequest.HttpClientRequest,
-) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>
+  request: HttpClientRequestMod.HttpClientRequest,
+) => Effect.Effect<HttpClientResponseMod.HttpClientResponse, AIError>
 
 const composeMiddlewares = (
   middlewares: ReadonlyArray<HttpMiddleware>,
@@ -73,19 +76,19 @@ const makeExecutorService = (
 ): RequestExecutorService => {
   const execute: RequestExecutorService["execute"] = (request, options) => {
     return Effect.gen(function* () {
-      const scoped = options?.bypassScopedMiddleware ? [] : yield* FiberRef.get(scopedMiddlewareRef)
+      const scoped = options?.bypassScopedMiddleware ? [] : yield* scopedMiddlewareRef
       const explicit = options?.explicitMiddleware ? [options.explicitMiddleware] : []
 
       // Executor-wide middleware wraps call-scoped or explicit asset middleware
       const chain = [...executorMiddlewares, ...scoped, ...explicit]
 
       const terminal = (
-        finalReq: HttpClientRequest.HttpClientRequest,
-      ): Effect.Effect<HttpClientResponse.HttpClientResponse, AIError> => {
+        finalReq: HttpClientRequestMod.HttpClientRequest,
+      ): Effect.Effect<HttpClientResponseMod.HttpClientResponse, AIError> => {
         const timeoutMs = resolveTimeoutMs(options?.timeout)
         const fetcher = options?.fetch ?? defaultFetch
 
-        return Effect.async<HttpClientResponse.HttpClientResponse, AIError>((resume) => {
+        return Effect.callback<HttpClientResponseMod.HttpClientResponse, AIError>((resume) => {
           const controller = new AbortController()
           let timedOut = false
           let timer: ReturnType<typeof setTimeout> | undefined
@@ -159,7 +162,7 @@ const makeExecutorService = (
   return {
     execute,
     activeScopedMiddleware: () =>
-      Effect.map(FiberRef.get(scopedMiddlewareRef), (mws) =>
+      Effect.map(scopedMiddlewareRef, (mws) =>
         mws.length === 0
           ? undefined
           : (req, next) => composeMiddlewares(mws, next)(req),
@@ -174,13 +177,13 @@ export const makeRequestExecutorLayer = (
 
 export const withMiddleware = (mw: HttpMiddleware) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.locallyWith(effect, scopedMiddlewareRef, (prev) => [...prev, mw])
+    Effect.updateService(effect, scopedMiddlewareRef, (prev) => [...prev, mw])
 
 export const withStreamMiddleware = (mw: HttpMiddleware) =>
   <A, E, R>(stream: Stream.Stream<A, E, R>): Stream.Stream<A, E, R> =>
-    Stream.unwrapScoped(
+    Stream.unwrap(
       Effect.as(
-        Effect.locallyScopedWith(scopedMiddlewareRef, (prev) => [...prev, mw]),
+        Effect.updateServiceScoped(scopedMiddlewareRef, (prev) => [...prev, mw]),
         stream,
       ),
     )
@@ -192,9 +195,7 @@ export const withProviderOrigin = <A, E, R>(
   if (origin === undefined) {
     return stream
   }
-  return Stream.unwrapScoped(
-    Effect.as(Effect.locallyScoped(activeProviderOriginRef, origin), stream),
-  )
+  return Stream.provideService(stream, activeProviderOriginRef, origin)
 }
 
 export const RequestExecutor = {

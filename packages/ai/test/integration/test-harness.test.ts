@@ -45,7 +45,7 @@ describe("@openagent/ai/testing deterministic harness", () => {
     )
     expect(Exit.isFailure(exit)).toBe(true)
     if (Exit.isFailure(exit)) {
-      expect(Cause.isDie(exit.cause)).toBe(true)
+      expect(Cause.hasDies(exit.cause)).toBe(true)
     }
   })
 
@@ -57,10 +57,12 @@ describe("@openagent/ai/testing deterministic harness", () => {
 
           // Wait resolves on arrival
           yield* testClient.push(TestLLM.text("gated", "t1"))
-          const waiterFiber = yield* Effect.fork(testClient.wait(1))
+          const waiterFiber = yield* Effect.forkChild(testClient.wait(1), { startImmediately: true })
 
           const gate = yield* testClient.gate()
-          const callFiber = yield* Effect.fork(ai.generate({ model, prompt: "wait-for-gate" }))
+          const callFiber = yield* Effect.forkChild(ai.generate({ model, prompt: "wait-for-gate" }), {
+            startImmediately: true,
+          })
 
           yield* Fiber.await(waiterFiber)
           expect(yield* gate.started).toBe(1)
@@ -88,7 +90,7 @@ describe("@openagent/ai/testing deterministic harness", () => {
           // hangAfter emits initial events then stays open until interrupted
           yield* testClient.push(TestLLM.hangAfter(StreamEvent.textDelta({ id: "t1", text: "before-hang" })))
           const gotFirst = yield* Deferred.make<void>()
-          const hangFiber = yield* Effect.fork(
+          const hangFiber = yield* Effect.forkChild(
             ai.stream({ model, prompt: "hang" }).pipe(
               Stream.tap(() => Deferred.succeed(gotFirst, undefined)),
               Stream.runDrain,

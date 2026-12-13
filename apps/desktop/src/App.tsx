@@ -124,8 +124,15 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
   }, [providers, catalogs, loadCatalog, status.state, isRestarting, isPreview])
 
   const roster = useMemo(
-    () => buildProviderRoster(providers, catalogs, aliases),
-    [providers, catalogs, aliases],
+    () => {
+      // Routing identity is a connection ID. Resolve the brand from its actual
+      // provider, never by guessing from the user-editable display name.
+      const brands = new Map(controls.connections.map(c => [c.id, c.providerId]))
+      return buildProviderRoster(providers, catalogs, aliases).map(entry => ({
+        ...entry, brandId: brands.get(entry.providerId),
+      }))
+    },
+    [providers, catalogs, aliases, controls.connections],
   )
 
   const effectiveTarget = useMemo(
@@ -140,6 +147,11 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
 
   const openModelSettings = useCallback((): void => {
     setSettingsPanel("models")
+    setSurface("settings")
+  }, [])
+
+  const openSidecarSettings = useCallback((): void => {
+    setSettingsPanel("sidecar")
     setSurface("settings")
   }, [])
 
@@ -192,7 +204,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
         direction="horizontal"
         width="100%"
         height="100dvh"
-        className="overflow-hidden bg-window text-ink"
+        className="oa-workbench overflow-hidden bg-window text-ink"
       >
         <Sidebar
           onNewChat={() => {
@@ -207,7 +219,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
         <Stack
           as="main"
           aria-label="Chat"
-          className="my-panel-inset mr-panel-inset rounded-panel min-h-0 min-w-0 flex-1 overflow-hidden border border-line bg-panel"
+          className="oa-chat-main my-panel-inset mr-panel-inset rounded-panel min-h-0 min-w-0 flex-1 overflow-hidden border border-line bg-panel"
         >
           <ChatPanel
             session={session}
@@ -222,6 +234,7 @@ export function App({ ipc, fetchImpl, defaultProvidersOpen = false }: AppProps):
               setSelection({ provider: nextProvider, model: nextModel })
             }
             onOpenModelSettings={openModelSettings}
+            onOpenSidecarSettings={openSidecarSettings}
             ipc={ipcBridge}
             isPreview={isPreview}
             isRuntimeReady={!isPreview && status.state === "running" && !isRestarting}

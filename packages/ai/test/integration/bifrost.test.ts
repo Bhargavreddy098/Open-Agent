@@ -3,11 +3,21 @@ import { AI } from "../../src/index.ts"
 import { bifrost } from "../../src/providers/bifrost.ts"
 
 const virtualKey = process.env.BIFROST_VIRTUAL_KEY
-
+const runLiveTests =
+    process.env.BIFROST_RUN_LIVE_INFERENCE_TESTS === "1"
 describe("Bifrost Gateway integration", () => {
-    test.skipIf(!virtualKey || !process.env.BIFROST_BASE_URL)(
+    test.skipIf(!runLiveTests)(
         "generates text through Bifrost using a custom provider",
         async () => {
+            if (
+                !virtualKey?.trim() ||
+                !process.env.BIFROST_BASE_URL?.trim()
+            ) {
+                throw new Error(
+                    "Missing Bifrost live inference configuration",
+                )
+            }
+
             const client = AI.make()
 
             try {

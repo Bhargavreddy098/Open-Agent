@@ -2,7 +2,7 @@
  * @file SettingsDialog.tsx
  * @input Astryx Dialog/Layout/SideNav, the settings registry, the runtime settings body
  * @output The Settings surface: a modal dialog with navigation, search, and responsive shells
- * @position Feature component; owns panel selection and local preference state
+ * @position Feature component; owns panel selection and search state
  *
  * The side navigation and the panel content read from one registry, so a
  * destination cannot drift out of one shell. Below 640px the rail becomes a
@@ -10,7 +10,7 @@
  *
  * The app's own destinations (Models, Sidecar) render the real
  * `SettingsView` body in its embedded variant, so this dialog is the single
- * Settings surface and no provider, plugin, or sidecar control is left behind.
+ * Settings surface and no provider or sidecar control is left behind.
  */
 
 import { Button } from "@astryxdesign/core/Button"
@@ -31,13 +31,11 @@ import {
   useId,
   useMemo,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from "react"
 import { SettingsPanelBody } from "./SettingsPanels.tsx"
 import { SettingsView, type SettingsViewProps } from "./SettingsView.tsx"
 import {
-  INITIAL_SETTINGS,
   isRuntimePanel,
   PANEL_GROUPS,
   PANELS,
@@ -47,8 +45,6 @@ import {
   type PanelId,
   type PreferencePanelId,
   type SearchableSetting,
-  type SettingsState,
-  type UpdateSetting,
 } from "./settingsData.ts"
 import { ChevronRightIcon, SearchIcon } from "./settingsIcons.tsx"
 
@@ -59,7 +55,7 @@ const NARROW_VIEWPORT = "(max-width: 640px)"
  * The container query every settings row answers. See `SettingsPanels`; it is
  * declared here as well because the content pane is the row's container.
  */
-const PANEL_COLUMN_CLASS = "@container/settings-panel flex flex-col gap-4"
+const PANEL_COLUMN_CLASS = "@container/settings-panel flex flex-col gap-4 oa-preferences-pane"
 
 export type SettingsRuntimeProps = Omit<
   SettingsViewProps,
@@ -123,7 +119,10 @@ function useSettingsSearch(onSelectPanel: (panel: PanelId) => void): {
     } else if (event.key === "Enter") {
       event.preventDefault()
       const result = results[activeIndex]
-      if (result) onSelectPanel(result.panel)
+      if (result) {
+        onSelectPanel(result.panel)
+        setQuery("")
+      }
     }
   }
 
@@ -256,7 +255,7 @@ function SettingsSideNav({
   return (
     <SideNav
       aria-label="Settings sections"
-      className="shrink-0"
+      className="shrink-0 oa-settings-nav"
       header={
         <HStack gap={2} align="center" paddingInline={2} minHeight={32}>
           {/* Also the dialog's accessible name, so the painted title and the
@@ -304,16 +303,12 @@ function SettingsSideNav({
  */
 function SettingsContentPane({
   panel,
-  settings,
-  update,
   runtime,
   onClose,
 }: {
   readonly panel: PanelId
   readonly runtime: SettingsRuntimeProps
 } & {
-  readonly settings: SettingsState
-  readonly update: UpdateSetting
   readonly onClose: () => void
 }): React.JSX.Element {
   const isRuntime = isRuntimePanel(panel)
@@ -360,8 +355,6 @@ function SettingsContentPane({
           </HStack>
           <SettingsPanelBody
             panel={panel as PreferencePanelId}
-            settings={settings}
-            update={update}
           />
         </VStack>
       )}
@@ -409,8 +402,6 @@ function SettingsNarrowShell({
   titleId,
   search,
   activePanel,
-  settings,
-  update,
   runtime,
   onSelectPanel,
   onClose,
@@ -421,8 +412,6 @@ function SettingsNarrowShell({
   readonly onSelectPanel: (panel: PanelId) => void
   readonly onClose: () => void
 } & {
-  readonly settings: SettingsState
-  readonly update: UpdateSetting
   readonly runtime: SettingsRuntimeProps
 }): React.JSX.Element {
   const isRuntime = isRuntimePanel(activePanel)
@@ -486,8 +475,6 @@ function SettingsNarrowShell({
                 <SettingsPanelHeading panel={activePanel} />
                 <SettingsPanelBody
                   panel={activePanel as PreferencePanelId}
-                  settings={settings}
-                  update={update}
                 />
               </VStack>
             )}
@@ -505,13 +492,8 @@ export function SettingsDialog({
   onActivePanelChange,
   runtime,
 }: SettingsDialogProps): React.JSX.Element | null {
-  const [settings, setSettings] = useState<SettingsState>(INITIAL_SETTINGS)
   const titleId = useId()
   const isNarrow = useMediaQuery(NARROW_VIEWPORT)
-
-  const update: UpdateSetting = (key, value) => {
-    setSettings((current) => ({ ...current, [key]: value }))
-  }
 
   const search = useSettingsSearch(onActivePanelChange)
 
@@ -525,8 +507,6 @@ export function SettingsDialog({
       titleId={titleId}
       search={search}
       activePanel={activePanel}
-      settings={settings}
-      update={update}
       runtime={runtime}
       onSelectPanel={selectPanel}
       onClose={onClose}
@@ -544,8 +524,6 @@ export function SettingsDialog({
       content={
         <SettingsContentPane
           panel={activePanel}
-          settings={settings}
-          update={update}
           runtime={runtime}
           onClose={onClose}
         />
@@ -555,7 +533,7 @@ export function SettingsDialog({
 
   // The dialog's children stay mounted while closed, so a second copy of every
   // runtime panel would sit in the document and answer role and text queries.
-  // The shell state above outlives this return, so preferences survive a close.
+  // Appearance is owned by the application root, not the modal.
   if (!isOpen) return null
 
   return (
@@ -565,7 +543,7 @@ export function SettingsDialog({
         if (!open) onClose()
       }}
       purpose="form"
-      width={1120}
+      width={1180}
       maxHeight="min(800px, calc(100dvh - 2rem))"
       padding={0}
       aria-labelledby={titleId}
@@ -573,7 +551,7 @@ export function SettingsDialog({
     >
       {/* One height for every panel, so the frame does not grow and shrink as
           you click through the navigation; the panel scrolls inside it. */}
-      <VStack height="100%" className="h-settings-shell">
+      <VStack height="100%" className="h-settings-shell min-h-0 oa-settings-shell">
         {shell}
       </VStack>
     </Dialog>

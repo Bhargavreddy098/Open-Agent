@@ -5,28 +5,14 @@ import { Text } from "@astryxdesign/core/Text"
 import { ProviderList } from "./ProviderList.tsx"
 
 import type { ConnectionControls } from "../useProviderConnections.ts"
-import type { ProviderRosterEntry } from "../roster.ts"
 import type { Catalogs, LoadCatalog } from "../catalogs.ts"
-import type { AliasValidationResult } from "../aliases.ts"
 import type { ProviderLoadStatus } from "../../../contracts/index.ts"
 
 interface SettingsModelsTabProps {
   readonly controls?: ConnectionControls | undefined
-  readonly roster: ReadonlyArray<ProviderRosterEntry>
-  readonly hasLoadedProviders: boolean
   readonly providerLoadStatus?: ProviderLoadStatus | undefined
   readonly providerLoadError?: string | undefined
   readonly onRetryProviders?: (() => void) | undefined
-
-  readonly onCommitAlias: (
-    providerId: string,
-    raw: string,
-  ) => AliasValidationResult
-
-  readonly aliasPersistenceWarning?: string | undefined
-
-  readonly onDismissAliasPersistenceWarning?:
-  (() => void) | undefined
 
   readonly catalogs: Catalogs
   readonly loadCatalog: LoadCatalog
@@ -53,23 +39,18 @@ export function SettingsModelsTab(
         h-full min-h-0 min-w-0 flex-1
         overflow-y-auto overscroll-contain
         bg-panel
-        @min-[650px]/providers:overflow-hidden
+        @min-[650px]/providers:overflow-hidden oa-settings-models
       "
     >
       <div
         className="
           flex min-h-0 min-w-0 flex-1
-          flex-col gap-5 p-5
+          flex-col gap-5 p-5 oa-settings-models-inner
         "
       >
         <header className="shrink-0 pr-10">
           <Stack gap={1}>
-            <Text
-              as="h1"
-              weight="semibold"
-            >
-              Models &amp; Providers
-            </Text>
+            <h1 className="oa-page-title">Models &amp; Providers</h1>
 
             <Text
               size="sm"

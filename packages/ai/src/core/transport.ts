@@ -1,15 +1,17 @@
-import type { HttpClientRequest, HttpClientResponse } from "@effect/platform"
-import * as HttpClientRequestMod from "@effect/platform/HttpClientRequest"
-import * as HttpClientResponseMod from "@effect/platform/HttpClientResponse"
-import { Context, Effect, FiberRef, Runtime } from "effect"
+import * as HttpClientRequestMod from "effect/http/HttpClientRequest"
+import * as HttpClientResponseMod from "effect/http/HttpClientResponse"
+import { Context, Effect } from "effect"
 import { toAIError, type AIError } from "./errors.ts"
 
+type HttpClientRequest = HttpClientRequestMod.HttpClientRequest
+type HttpClientResponse = HttpClientResponseMod.HttpClientResponse
+
 export type HttpMiddleware = (
-  request: HttpClientRequest.HttpClientRequest,
+  request: HttpClientRequestMod.HttpClientRequest,
   next: (
-    request: HttpClientRequest.HttpClientRequest,
-  ) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>,
-) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>
+    request: HttpClientRequestMod.HttpClientRequest,
+  ) => Effect.Effect<HttpClientResponseMod.HttpClientResponse, AIError>,
+) => Effect.Effect<HttpClientResponseMod.HttpClientResponse, AIError>
 
 export type FetchMiddleware = (
   request: Request,
@@ -18,7 +20,7 @@ export type FetchMiddleware = (
 
 export interface RequestExecutorService {
   readonly execute: (
-    request: HttpClientRequest.HttpClientRequest,
+    request: HttpClientRequestMod.HttpClientRequest,
     options?: {
       readonly timeout?: number | false | { readonly total?: number; readonly headers?: number; readonly chunk?: number }
       readonly fetch?: typeof globalThis.fetch
@@ -26,17 +28,22 @@ export interface RequestExecutorService {
       readonly bypassScopedMiddleware?: boolean
       readonly explicitMiddleware?: HttpMiddleware
     },
-  ) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>
+  ) => Effect.Effect<HttpClientResponseMod.HttpClientResponse, AIError>
   readonly activeScopedMiddleware: () => Effect.Effect<HttpMiddleware | undefined>
 }
 
-export class RequestExecutorTag extends Context.Tag("@openagent/ai/RequestExecutor")<
-  RequestExecutorTag,
-  RequestExecutorService
->() {}
+export class RequestExecutorTag extends Context.Service<RequestExecutorTag, RequestExecutorService>()(
+  "@openagent/ai/RequestExecutor",
+) {}
 
-export const activeProviderOriginRef = FiberRef.unsafeMake<string | undefined>(undefined)
-export const scopedMiddlewareRef = FiberRef.unsafeMake<ReadonlyArray<HttpMiddleware>>([])
+export const activeProviderOriginRef = Context.Reference<string | undefined>(
+  "@openagent/ai/ActiveProviderOrigin",
+  { defaultValue: () => undefined },
+)
+export const scopedMiddlewareRef = Context.Reference<ReadonlyArray<HttpMiddleware>>(
+  "@openagent/ai/ScopedMiddleware",
+  { defaultValue: () => [] },
+)
 
 export const fetchMiddlewareToHttpMiddleware = (mw: FetchMiddleware): HttpMiddleware => {
   return (request, next) => {
@@ -55,15 +62,14 @@ export const fetchMiddlewareToHttpMiddleware = (mw: FetchMiddleware): HttpMiddle
     }
 
     const webRequest = new Request(request.url, reqInit)
-    return Effect.flatMap(Effect.runtime<never>(), (runtime) =>
+    return Effect.flatMap(Effect.context<never>(), (callerContext) =>
       Effect.tryPromise({
         try: async (signal) => {
           const syncedRequest = new Request(webRequest, { signal })
           const response = await mw(syncedRequest, async (modifiedReq) => {
             let updated = HttpClientRequestMod.make(
-              modifiedReq.method as HttpClientRequest.HttpClientRequest["method"],
+              modifiedReq.method as import("effect/http/HttpMethod").HttpMethod,
             )(modifiedReq.url)
-
             const headerEntries: Record<string, string> = {}
             modifiedReq.headers.forEach((v, k) => {
               headerEntries[k] = v
@@ -77,8 +83,10 @@ export const fetchMiddlewareToHttpMiddleware = (mw: FetchMiddleware): HttpMiddle
               updated = { ...updated, body: request.body }
             }
 
-            const effRes = await Runtime.runPromise(runtime)(next(updated))
-            const resBytes = await Runtime.runPromise(runtime)(
+            const effRes = await Effect.runPromise(
+              next(updated).pipe(Effect.provideContext(callerContext)),
+            )
+            const resBytes = await Effect.runPromise(
               effRes.arrayBuffer.pipe(
                 Effect.map((ab) => new Uint8Array(ab)),
                 Effect.mapError((e) => toAIError(e)),

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import * as HttpClientRequest from "@effect/platform/HttpClientRequest"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
 import { Effect, Layer, Stream } from "effect"
 import { AI, Media as PromiseMedia, StreamEvent as PromiseStreamEvent } from "../../src/index.ts"
 import { ai as effectAi, AI as EffectAI, Api, Media as EffectMedia, Provider, StreamEvent, type ApiEffectStreamContext } from "../../src/effect.ts"

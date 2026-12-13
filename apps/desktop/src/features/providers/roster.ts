@@ -9,6 +9,7 @@ export type ProviderSource = "builtin" | "compatible" | "plugin"
 
 export interface ProviderRosterEntry {
   readonly providerId: string
+  readonly brandId?: string | undefined
   readonly canonicalName: string
   readonly displayName: string
   readonly source: ProviderSource

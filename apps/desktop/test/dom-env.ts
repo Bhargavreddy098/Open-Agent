@@ -65,6 +65,24 @@ export const ensureDomGlobals = (): void => {
   const win = new GlobalWindow({ url: "http://localhost:1420/" })
   const globals = globalThis as Record<string, unknown>
 
+  // happy-dom 21 rejects Animation#finished on cancel() without marking the
+  // rejection handled, which Bun reports as an unhandled rejection. The Web
+  // Animations spec treats that rejection as internally handled, so consumers
+  // such as Astryx motion that cancel animations on unmount see no error in
+  // real browsers. Restore that behavior for the test DOM.
+  const animationProto = (
+    win as unknown as {
+      Animation?: { prototype: { cancel: () => void; readonly finished?: Promise<unknown> } }
+    }
+  ).Animation?.prototype
+  if (animationProto) {
+    const cancel = animationProto.cancel
+    animationProto.cancel = function (this: { readonly finished?: Promise<unknown> }): void {
+      void this.finished?.catch(() => { })
+      cancel.call(this)
+    }
+  }
+
   globals.window = win
   const winRecord = win as unknown as Record<string, unknown>
   for (const key of Object.getOwnPropertyNames(win)) {

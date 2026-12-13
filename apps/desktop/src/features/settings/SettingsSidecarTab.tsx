@@ -138,9 +138,9 @@ export function SettingsSidecarTab({
       aria-label="Sidecar"
       className="min-w-0 flex-1 overflow-y-auto overscroll-contain"
     >
-      <Stack padding={6} gap={5} className="w-full">
-        <Stack gap={1}>
-          <Heading level={1}>Sidecar</Heading>
+      <Stack padding={5} gap={5} className="w-full">
+        <Stack gap={1} className="pr-10">
+          <h1 className="oa-page-title">Sidecar</h1>
           <Text size="sm" color="secondary">
             The local runtime that hosts providers and models over a loopback HTTP connection.
           </Text>
@@ -155,7 +155,7 @@ export function SettingsSidecarTab({
           />
         )}
 
-        <Stack direction="horizontal" align="center" justify="between" gap={4} wrap="wrap">
+        <Stack direction="horizontal" align="center" justify="between" gap={4} wrap="wrap" className="oa-runtime-card">
           <Stack direction="horizontal" align="center" gap={3} className="min-w-0">
             <StatusDot
               variant={dotMeta.variant}
@@ -183,11 +183,11 @@ export function SettingsSidecarTab({
 
         <Divider />
 
-        <Stack gap={0} className="w-full max-w-settings-form">
+        <Stack gap={0} className="oa-diagnostics-card w-full max-w-settings-form">
           {rows.map((row, index) => (
             <Stack key={row.id}>
               {index > 0 && <Divider />}
-              <Stack direction="horizontal" align="start" gap={4} className="min-w-0 py-3">
+              <Stack direction="horizontal" align="start" gap={4} className="min-w-0 oa-diagnostics-row">
                 <Text
                   type="supporting"
                   size="sm"

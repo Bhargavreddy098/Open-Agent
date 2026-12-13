@@ -6,18 +6,19 @@ import { TextInput } from "@astryxdesign/core/TextInput"
 export function CustomProviderForm(props: {
   id: string
   fixed: boolean
+  busy?: boolean
   change: (id: string) => void
   type: "openai" | "anthropic"
   choose: (type: "openai" | "anthropic") => void
 }) {
   return <Stack gap={2}>
-    <TextInput label="Provider identifier" isReadOnly={props.fixed} value={props.id} onChange={props.change} />
+    <TextInput label="Provider identifier" isReadOnly={props.fixed} isDisabled={!!props.busy} value={props.id} onChange={props.change} />
     <Text type="label">Compatible API</Text>
     <Stack direction="horizontal" gap={2}>
       {(["openai", "anthropic"] as const).map(type =>
         <Button key={type} label={type === "openai" ? "OpenAI" : "Anthropic"}
           aria-pressed={type === props.type} variant={type === props.type ? "primary" : "ghost"}
-          onClick={() => props.choose(type)} />)}
+          isDisabled={!!props.busy} onClick={() => props.choose(type)} />)}
     </Stack>
   </Stack>
 }

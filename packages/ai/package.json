@@ -30,9 +30,8 @@
     }
   },
   "dependencies": {
-    "@effect/platform": "^0.97.3",
-    "@effect/platform-node": "^0.108.4",
-    "effect": "^3.22.6"
+    "@effect/platform-node": "^4.2.1",
+    "effect": "^4.2.1"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

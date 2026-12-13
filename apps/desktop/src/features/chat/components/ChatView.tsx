@@ -1,3 +1,5 @@
+import markUrl from "../../../assets/openagent-mark.svg"
+import { ProviderLogo } from "../../../components/index.ts"
 import { Banner } from "@astryxdesign/core/Banner"
 import { Button } from "@astryxdesign/core/Button"
 import { ChatToolCalls, type ChatToolCallItem } from "@astryxdesign/core/Chat"
@@ -22,6 +24,7 @@ import type {
   AgentToolCallEntry,
   ChatMessage,
   ProviderLoadStatus,
+  SidecarStatus,
 } from "../../../contracts/index.ts"
 
 const AGENT_TERMINAL_STATUS_UI: Readonly<
@@ -146,8 +149,10 @@ interface ChatViewProps {
   readonly providerLoadError?: string | undefined
   readonly onRetryProviders?: (() => void) | undefined
   readonly isPreview: boolean
+  readonly sidecarStatus?: SidecarStatus | undefined
   readonly ipc: SidecarIpcBridge
   readonly onOpenModelSettings: () => void
+  readonly onOpenSidecarSettings?: (() => void) | undefined
 }
 
 export function ChatView({
@@ -158,8 +163,10 @@ export function ChatView({
   providerLoadError,
   onRetryProviders,
   isPreview,
+  sidecarStatus,
   ipc,
   onOpenModelSettings,
+  onOpenSidecarSettings,
 }: ChatViewProps): React.JSX.Element {
   const viewport = useRef<HTMLElement>(null)
   const followStream = useRef(true)
@@ -207,7 +214,7 @@ export function ChatView({
           align="center"
           justify="center"
           gap={3}
-          className="mx-auto w-full max-w-transcript flex-1 px-6 py-8 text-center"
+          className="oa-chat-welcome mx-auto w-full max-w-transcript flex-1 px-6 py-8 text-center"
         >
           {isPreview && (
             <Banner
@@ -218,13 +225,20 @@ export function ChatView({
             />
           )}
 
-          <Heading level={2}>Start a chat</Heading>
+          <div className="oa-welcome-mark"><img src={markUrl} alt="" draggable={false} /></div>
+          <div className="oa-welcome-heading"><Heading level={2}>Start a chat</Heading></div>
 
           {target ? (
             <>
-              <Text type="code" size="sm" color="secondary">
-                {target.provider.displayName} / {target.model}
+              <Text size="sm" color="secondary">
+                Ready with the active model below. Press Enter to send.
               </Text>
+              <div className="oa-active-model">
+                <ProviderLogo providerId={target.provider.brandId} name={target.provider.displayName} size="sm" />
+                <Text type="code" size="sm" color="secondary" className="min-w-0 break-all">
+                  {target.provider.displayName} / {target.model}
+                </Text>
+              </div>
               <Stack direction="horizontal" justify="center" wrap="wrap" gap={4}>
                 <Text type="supporting" size="sm" color="secondary">
                   <Kbd keys="Enter" /> Send
@@ -263,15 +277,41 @@ export function ChatView({
                 />
               </Stack>
             </Stack>
+          ) : !isPreview && sidecarStatus?.state === "error" ? (
+            <Stack gap={3} align="center" paddingBlockStart={1} className="w-full max-w-md text-left">
+              <Stack role="alert" width="100%">
+                <Banner
+                  status="error"
+                  elevation="none"
+                  title="Local runtime unavailable"
+                  description={
+                    sidecarStatus.lastError ??
+                    "The local sidecar process is not running. Open Sidecar settings to inspect or restart it."
+                  }
+                  {...(onOpenSidecarSettings
+                    ? {
+                        endContent: (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            label="Open Sidecar"
+                            onClick={onOpenSidecarSettings}
+                          />
+                        ),
+                      }
+                    : {})}
+                />
+              </Stack>
+            </Stack>
           ) : (
-            <Stack gap={3} align="center" paddingBlockStart={1}>
-              <Text type="supporting" size="sm" color="secondary">
-                Connect a provider in Settings and select a model before sending prompts.
+            <Stack gap={3} align="center">
+              <Text size="sm" color="secondary">
+                Connect a provider and choose a model in Settings to start chatting.
               </Text>
               <Button
                 label="Choose a model"
-                variant="primary"
-                size="sm"
+                variant="secondary"
+                size="md"
                 endContent={<Icon icon="chevronRight" size="sm" />}
                 onClick={onOpenModelSettings}
               />
@@ -286,7 +326,7 @@ export function ChatView({
                 key={message.id}
                 as="article"
                 aria-label="You"
-                className="max-w-bubble self-end rounded-bubble bg-pane px-3 py-2 shadow-low"
+                className="oa-message-user max-w-bubble self-end rounded-bubble bg-pane px-3 py-2 shadow-low"
               >
                 <Text className="whitespace-pre-wrap wrap-anywhere text-sm leading-normal text-ink">
                   {message.content}
@@ -300,12 +340,14 @@ export function ChatView({
                 (message.toolCalls && message.toolCalls.length > 0)) && (
                 <Stack key={message.id} as="article" aria-label="OpenAgent" gap={2} width="100%">
                   {message.metadata && (
-                    <Text type="code" size="xsm" color="secondary">
-                      {(roster.find((p) => p.providerId === message.metadata?.providerId)
-                        ?.displayName ?? message.metadata.providerId) +
-                        " / " +
-                        message.metadata.modelId}
-                    </Text>
+                    <div className="oa-message-provenance">
+                      <ProviderLogo providerId={roster.find(p => p.providerId === message.metadata?.providerId)?.brandId}
+                        name={roster.find(p => p.providerId === message.metadata?.providerId)?.displayName ?? message.metadata.providerId} size="sm" />
+                      <Text type="code" size="xsm" color="secondary" className="min-w-0 break-all">
+                        {(roster.find((p) => p.providerId === message.metadata?.providerId)
+                          ?.displayName ?? message.metadata.providerId) + " / " + message.metadata.modelId}
+                      </Text>
+                    </div>
                   )}
                   {message.agentRun && (
                     <Stack direction="horizontal" gap={2} align="center" aria-live="polite">

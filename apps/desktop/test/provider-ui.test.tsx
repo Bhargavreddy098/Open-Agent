@@ -25,7 +25,7 @@ import type {
 
 const createFetchStub = (
   impl: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
-): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => {} })
+): typeof globalThis.fetch => Object.assign(impl, { preconnect: (): void => { } })
 describe("Provider settings", () => {
   test("renders Sidecar diagnostics panel, serializes restart, handles error/stopped states, and enforces zero-call browser preview (US6)", async () => {
     let conn: SidecarConnection = { baseUrl: "http://127.0.0.1:50540", token: "tok-s1" }
@@ -46,7 +46,7 @@ describe("Provider settings", () => {
           }
         })
       },
-      openExternalUrl: async () => {},
+      openExternalUrl: async () => { },
     }
 
     const fetchMock = createFetchStub(async (input) => {
@@ -136,7 +136,7 @@ describe("Provider settings", () => {
       getSidecarConnection: async () => conn,
       getSidecarStatus: async () => status,
       restartSidecar: async () => conn,
-      openExternalUrl: async () => {},
+      openExternalUrl: async () => { },
     }
 
     let shouldFail = true
@@ -390,14 +390,16 @@ test("custom connection uses the live catalog and never replays a lost creation 
   const conn = { baseUrl: "http://127.0.0.1:50000", token: "test" }
   const ipc: SidecarIpcBridge = {
     getSidecarConnection: async () => conn, restartSidecar: async () => conn,
-    getSidecarStatus: async () => ({ state: "running", restartCount: 0 }), openExternalUrl: async () => {},
+    getSidecarStatus: async () => ({ state: "running", restartCount: 0 }), openExternalUrl: async () => { },
   }
   const sent: unknown[] = []
   const fetchImpl = createFetchStub(async (url, init) => {
-    if (String(url).endsWith("/catalog")) return Response.json({ providers: [
-      { id: "azure", displayName: "Azure", kind: "builtin", configured: true },
-      { id: "openai", displayName: "OpenAI", kind: "builtin", configured: true },
-    ] })
+    if (String(url).endsWith("/catalog")) return Response.json({
+      providers: [
+        { id: "azure", displayName: "Azure", kind: "builtin", configured: true },
+        { id: "openai", displayName: "OpenAI", kind: "builtin", configured: true },
+      ]
+    })
     if (init?.method === "POST") {
       sent.push(JSON.parse(String(init.body)))
       throw new Error("response lost")
@@ -409,18 +411,36 @@ test("custom connection uses the live catalog and never replays a lost creation 
   </Theme>)
   try {
     const sw = within(await view.findByRole("dialog", { name: "Settings" }))
-    const azure = await sw.findByRole("button", { name: /Azure/ })
+    const additionalSetup = await sw.findByRole("button", {
+      name: /Additional setup required/,
+    })
+
+    expect(
+      additionalSetup.getAttribute("aria-expanded"),
+    ).toBe("false")
+
+    fireEvent.click(additionalSetup)
+
+    expect(
+      additionalSetup.getAttribute("aria-expanded"),
+    ).toBe("true")
+
+    const azure = await sw.findByRole("button", {
+      name: /Azure/,
+    })
     expect(azure.hasAttribute("disabled") || azure.getAttribute("aria-disabled") === "true").toBe(true)
     expect(sw.getByRole("button", { name: "OpenAI" })).toBeTruthy()
     fireEvent.click(sw.getByRole("button", { name: /Add Custom Provider/ }))
     for (const [label, value] of [["Provider identifier", "router"], ["Display name", "My Router"],
-      ["Base URL", "https://example.com"], ["API key", "private-fixture"]] as const) {
+    ["Base URL", "https://example.com"], ["API key", "private-fixture"]] as const) {
       fireEvent.change(sw.getByLabelText(label), { target: { value } })
     }
     fireEvent.click(sw.getByRole("button", { name: "Connect & Fetch Models" }))
     await sw.findByText(/Could not confirm/)
-    expect(sent).toEqual([{ providerId: "router", displayName: "My Router", baseURL: "https://example.com",
-      customBaseProvider: "openai", apiKey: "private-fixture" }])
+    expect(sent).toEqual([{
+      providerId: "router", displayName: "My Router", baseURL: "https://example.com",
+      customBaseProvider: "openai", apiKey: "private-fixture"
+    }])
     expect(sw.queryByLabelText("API key")).toBeNull()
     expect(view.container.innerHTML).not.toContain("private-fixture")
   } finally { view.unmount() }
@@ -432,15 +452,23 @@ test("same-name models stay bound to the selected connection and reject stale or
   const roster = buildProviderRoster(["a", "b"].map(providerId => ({
     name: providerId, providerId, status: "connected", authMode: "apiKey", supportedAuthModes: ["apiKey"], source: "builtin",
   })), {})
-  const entry = (provider: string) => ({ isLoading: false, catalog: { providerId: provider, fetchedAt: 1, source: "remote" as const,
-    models: [{ provider, id: "same", kind: "language" as const }] } })
+  const entry = (provider: string) => ({
+    isLoading: false, catalog: {
+      providerId: provider, fetchedAt: 1, source: "remote" as const,
+      models: [{ provider, id: "same", kind: "language" as const }]
+    }
+  })
   const catalogs = { a: entry("a"), b: entry("b") }
   const selection = { provider: "b", model: "same" }
   expect(resolveEffectiveChatTarget(roster, selection, catalogs)?.provider.providerId).toBe("b")
   expect(resolveEffectiveChatTarget(roster.slice(0, 1), selection, catalogs)).toBeUndefined()
   expect(resolveEffectiveChatTarget(roster, undefined, catalogs)).toBeUndefined()
   for (const change of [{ stale: true }, { models: [] }]) {
-    expect(resolveEffectiveChatTarget(roster, selection, { ...catalogs, b: { isLoading: false,
-      catalog: { ...catalogs.b.catalog, ...change } } })).toBeUndefined()
+    expect(resolveEffectiveChatTarget(roster, selection, {
+      ...catalogs, b: {
+        isLoading: false,
+        catalog: { ...catalogs.b.catalog, ...change }
+      }
+    })).toBeUndefined()
   }
 })

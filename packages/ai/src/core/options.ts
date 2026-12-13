@@ -1,31 +1,27 @@
 import { Schema } from "effect"
 
-const opt = <S extends Schema.Schema.Any>(schema: S) => Schema.optionalWith(schema, { exact: true })
+const opt = <S extends Schema.Constraint>(schema: S) => Schema.optionalKey(schema)
 
 export const GenerationOptionsSchema = Schema.Struct({
-  maxTokens: opt(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  maxTokens: opt(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
   temperature: opt(Schema.Number),
   topP: opt(Schema.Number),
-  topK: opt(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  topK: opt(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
   frequencyPenalty: opt(Schema.Number),
   presencePenalty: opt(Schema.Number),
-  seed: opt(Schema.Number.pipe(Schema.int())),
+  seed: opt(Schema.Number.check(Schema.isInt())),
   stop: opt(Schema.Array(Schema.String)),
 })
 
 export type GenerationOptions = Schema.Schema.Type<typeof GenerationOptionsSchema>
 
 export const HttpTimeoutObjectSchema = Schema.Struct({
-  total: opt(Schema.Number.pipe(Schema.nonNegative())),
-  headers: opt(Schema.Number.pipe(Schema.nonNegative())),
-  chunk: opt(Schema.Number.pipe(Schema.nonNegative())),
+  total: opt(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  headers: opt(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  chunk: opt(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 
-export const HttpTimeoutSchema = Schema.Union(
-  Schema.Number.pipe(Schema.nonNegative()),
-  Schema.Literal(false),
-  HttpTimeoutObjectSchema,
-)
+export const HttpTimeoutSchema = Schema.Union([Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)), Schema.Literal(false), HttpTimeoutObjectSchema, ])
 
 export type HttpTimeout = Schema.Schema.Type<typeof HttpTimeoutSchema>
 
@@ -35,18 +31,18 @@ export const FetchFunctionSchema: Schema.Schema<typeof globalThis.fetch> = Schem
 )
 
 export const HttpOptionsSchema = Schema.Struct({
-  headers: opt(Schema.Record({ key: Schema.String, value: Schema.String })),
+  headers: opt(Schema.Record(Schema.String, Schema.String)),
   query: opt(
-    Schema.Record({
-      key: Schema.String,
-      value: Schema.Union(Schema.String, Schema.Number, Schema.Boolean),
-    }),
+    Schema.Record(
+      Schema.String,
+      Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+    ),
   ),
-  body: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  body: opt(Schema.Record(Schema.String, Schema.Unknown)),
   timeout: opt(HttpTimeoutSchema),
   fetch: opt(FetchFunctionSchema),
   encoding: opt(Schema.String),
-  tls: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  tls: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type HttpOptions = Schema.Schema.Type<typeof HttpOptionsSchema>
@@ -62,23 +58,14 @@ export const CachePolicySchema = Schema.Struct({
   tools: opt(Schema.Boolean),
   system: opt(Schema.Boolean),
   messages: opt(
-    Schema.Union(
-      Schema.Literal(false),
-      Schema.Literal("latest-user-message"),
-      Schema.Literal("latest-assistant"),
-      Schema.Struct({ tail: Schema.Number.pipe(Schema.int(), Schema.positive()) }),
-    ),
+    Schema.Union([Schema.Literal(false), Schema.Literal("latest-user-message"), Schema.Literal("latest-assistant"), Schema.Struct({ tail: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)) }), ]),
   ),
   ttl: opt(Schema.String),
 })
 
 export type CachePolicy = Schema.Schema.Type<typeof CachePolicySchema>
 
-export const CacheSettingSchema = Schema.Union(
-  Schema.Literal("auto"),
-  Schema.Literal("none"),
-  CachePolicySchema,
-)
+export const CacheSettingSchema = Schema.Union([Schema.Literal("auto"), Schema.Literal("none"), CachePolicySchema, ])
 
 export type CacheSetting = Schema.Schema.Type<typeof CacheSettingSchema>
 

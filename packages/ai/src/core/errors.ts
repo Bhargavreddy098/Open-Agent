@@ -1,4 +1,4 @@
-import { Cause, Runtime } from "effect"
+import { Cause } from "effect"
 import type { AssistantMessage } from "./message.ts"
 import type { Finish, Usage } from "./stream-event.ts"
 
@@ -325,9 +325,6 @@ export const toAIError = (error: unknown, fallbackMessage = "AI execution failed
   }
   if (error instanceof UnsupportedOperation || error instanceof InvalidRequest || error instanceof ContentPolicyError) {
     return new AIError({ reason: error, cause: error })
-  }
-  if (Runtime.isFiberFailure(error)) {
-    return toAIError(error[Runtime.FiberFailureCauseId], fallbackMessage)
   }
   if (error instanceof Error) {
     const errTag = (error as unknown as { readonly _tag?: unknown })._tag

@@ -1,4 +1,4 @@
-﻿import { Button } from "@astryxdesign/core/Button"
+import { Button } from "@astryxdesign/core/Button"
 import { Icon } from "@astryxdesign/core/Icon"
 import { IconButton } from "@astryxdesign/core/IconButton"
 import { Stack } from "@astryxdesign/core/Stack"
@@ -15,12 +15,12 @@ interface SidebarProps {
 }
 
 /**
- * Flush sidebar rail.
+ * Sidebar rail.
  *
- * Expanded 240px, intermediate 220px below the 1050px breakpoint, collapsed 52px (D2).
- * The collapse/expand toggle lives only here, in the sidebar header, never in the content
- * header. Settings is anchored to the bottom; Models, Plugins and Sidecar are never sidebar
- * items. The collapsed arrangement stacks the mark above the toggle (D5).
+ * 240px expanded, 220px below the 1050px breakpoint, 52px collapsed (D2). The
+ * collapse toggle lives only in the sidebar header, never in the content header.
+ * Settings is anchored to the bottom; Models, Plugins and Sidecar are never sidebar
+ * items. When collapsed, the mark stacks above the toggle (D5).
  */
 export function Sidebar({
   onNewChat,
@@ -29,7 +29,7 @@ export function Sidebar({
   onToggleCollapsed,
 }: SidebarProps): React.JSX.Element {
   const brandMark = (
-    <img src={markUrl} alt="" aria-hidden="true" className="size-brand shrink-0 select-none" />
+    <img src={markUrl} alt="" aria-hidden="true" className="size-brand shrink-0 select-none oa-sidebar-mark" />
   )
 
   const toggle = (
@@ -52,8 +52,8 @@ export function Sidebar({
       justify="between"
       className={
         isCollapsed
-          ? "w-rail-collapsed shrink-0 bg-pane px-1.5 py-2.5"
-          : "w-rail max-[1050px]:w-rail-md shrink-0 bg-pane px-2.5 pt-2.5 pb-2"
+          ? "oa-sidebar w-rail-collapsed shrink-0 bg-pane px-1.5 py-2.5"
+          : "oa-sidebar w-rail max-[1050px]:w-rail-md shrink-0 bg-pane px-2.5 pt-2.5 pb-2"
       }
     >
       <Stack gap={0} className="min-h-0">
@@ -67,7 +67,7 @@ export function Sidebar({
           <Stack direction="horizontal" align="center" gap={2} className="min-w-0">
             {brandMark}
             {!isCollapsed && (
-              <Text type="label" weight="medium" className="truncate">
+              <Text type="label" weight="semibold" className="truncate oa-brand-label">
                 OpenAgent
               </Text>
             )}
@@ -75,7 +75,8 @@ export function Sidebar({
           {toggle}
         </Stack>
 
-        <Stack as="nav" aria-label="Primary" className="mt-3.5 shrink-0">
+        <Stack as="nav" aria-label="Primary" gap={2} className="mt-5 shrink-0">
+          {!isCollapsed && <span className="oa-sidebar-eyebrow">Workspace</span>}
           {isCollapsed ? (
             <Tooltip content="New Chat">
               <IconButton
@@ -88,10 +89,10 @@ export function Sidebar({
             </Tooltip>
           ) : (
             <Button
-              variant="ghost"
-              size="sm"
+              variant="secondary"
+              size="md"
               width="100%"
-              className="justify-start"
+              className="oa-new-chat justify-start"
               label="New Chat"
               icon={<Icon icon={PlusIcon} size="sm" />}
               onClick={onNewChat}
@@ -100,7 +101,7 @@ export function Sidebar({
         </Stack>
       </Stack>
 
-      <Stack className="shrink-0">
+      <Stack className="shrink-0 oa-sidebar-footer" gap={1}>
         {isCollapsed ? (
           <Tooltip content="Settings">
             <IconButton

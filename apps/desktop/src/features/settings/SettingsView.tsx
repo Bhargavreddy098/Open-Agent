@@ -1,4 +1,4 @@
-﻿import { Button } from "@astryxdesign/core/Button"
+import { Button } from "@astryxdesign/core/Button"
 import { Icon } from "@astryxdesign/core/Icon"
 import { Kbd } from "@astryxdesign/core/Kbd"
 import { Stack } from "@astryxdesign/core/Stack"
@@ -67,14 +67,9 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
   const {
     activeTab,
     onTabChange,
-    roster,
-    hasLoadedProviders,
     providerLoadStatus = "idle",
     providerLoadError,
     onRetryProviders,
-    onCommitAlias,
-    aliasPersistenceWarning,
-    onDismissAliasPersistenceWarning,
     catalogs,
     loadCatalog,
     onUseModelInChat,
@@ -108,16 +103,9 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
         >
           <SettingsModelsTab
             controls={props.controls}
-            roster={roster}
-            hasLoadedProviders={hasLoadedProviders}
             providerLoadStatus={providerLoadStatus}
             providerLoadError={providerLoadError}
             onRetryProviders={onRetryProviders}
-            onCommitAlias={onCommitAlias}
-            {...(aliasPersistenceWarning !== undefined ? { aliasPersistenceWarning } : {})}
-            {...(onDismissAliasPersistenceWarning
-              ? { onDismissAliasPersistenceWarning }
-              : {})}
             catalogs={catalogs}
             loadCatalog={loadCatalog}
             onUseModelInChat={onUseModelInChat}

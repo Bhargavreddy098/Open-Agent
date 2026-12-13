@@ -25,17 +25,17 @@ const makeDelegatingMediaGroup = (group: MediaGroupName) => ({
     })
   },
   generate: (input: unknown) =>
-    Effect.flatMap(AIServiceTag, (service) => service[group].generate(input)),
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => service[group].generate(input)),
   stream: (input: unknown) =>
-    Stream.unwrap(Effect.map(AIServiceTag, (service) => service[group].stream(input))),
+    Stream.unwrap(Effect.map(Effect.service(AIServiceTag), (service) => service[group].stream(input))),
   start: (input: unknown) =>
-    Effect.flatMap(AIServiceTag, (service) => service[group].start(input)),
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => service[group].start(input)),
   status: (model: unknown, id: string) =>
-    Effect.flatMap(AIServiceTag, (service) => service[group].status(model, id)),
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => service[group].status(model, id)),
   result: (model: unknown, id: string) =>
-    Effect.flatMap(AIServiceTag, (service) => service[group].result(model, id)),
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => service[group].result(model, id)),
   cancel: (model: unknown, id: string) =>
-    Effect.flatMap(AIServiceTag, (service) => service[group].cancel(model, id)),
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => service[group].cancel(model, id)),
 })
 
 export type EffectRequestInput<
@@ -92,7 +92,7 @@ export const ai = {
     AIError,
     AIServiceTag
   > =>
-    Effect.flatMap(AIServiceTag, (service) => {
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => {
       const req = buildLLMRequest(input as RequestInput<M>)
       // Ensure single-turn schema decoding runs even when AIService is a test double (TestLLM/TestAI)
       if (req.schema !== undefined) {
@@ -118,7 +118,7 @@ export const ai = {
     input: EffectRequestInput<M, Tools, InferSchemaType<S>> | LLMRequest<M, InferSchemaType<S>>,
   ): Stream.Stream<StreamEvent, AIError, AIServiceTag> =>
     Stream.unwrap(
-      Effect.map(AIServiceTag, (service) => {
+      Effect.map(Effect.service(AIServiceTag), (service) => {
         const req = buildLLMRequest(input as RequestInput<M>)
         if (req.schema !== undefined) {
           const hiddenName = resolveStructuredOutputToolName(req.tools)
@@ -136,7 +136,7 @@ export const ai = {
     input: EffectRequestInput<M, Tools, InferSchemaType<S>> | LLMRequest<M, InferSchemaType<S>>,
   ): Stream.Stream<StreamEvent, AIError, AIServiceTag> =>
     Stream.unwrap(
-      Effect.map(AIServiceTag, (service) =>
+      Effect.map(Effect.service(AIServiceTag), (service) =>
         makeLoopStream((stepReq) => service.stream(stepReq), input as RequestInput<M>),
       ),
     ),
@@ -153,7 +153,7 @@ export const ai = {
   >(
     input: EffectRequestInput<M, Tools, InferSchemaType<S>> & { readonly schema: S },
   ): Effect.Effect<InferSchemaType<S>, AIError, AIServiceTag> =>
-    Effect.flatMap(AIServiceTag, (service) => {
+    Effect.flatMap(Effect.service(AIServiceTag), (service) => {
       const req = buildLLMRequest(input as RequestInput<M>)
       const hiddenName = resolveStructuredOutputToolName(req.tools)
       structuredOutputHandledRequests.add(req)

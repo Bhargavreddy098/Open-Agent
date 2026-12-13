@@ -1,4 +1,4 @@
-import { Effect, Exit, Fiber, Stream } from "effect"
+import { Cause, Effect, Exit, Queue, Stream } from "effect"
 import { getInvalidToolJsonMeta } from "../apis/shared/compile-helpers.ts"
 import { toAIError, type AIError } from "../core/errors.ts"
 import { Message, type Message as MessageType, type ToolCallPart, type ToolResultPart } from "../core/message.ts"
@@ -91,15 +91,15 @@ const executeToolCallEffect = (
       try: () => validateToolInput(toolDef, call.input),
       catch: (err) => toAIError(err),
     }).pipe(
-      Effect.either,
+      Effect.result,
     )
 
-    if (validatedInput._tag === "Left") {
+    if (validatedInput._tag === "Failure") {
       return {
         type: "tool-result" as const,
         id: call.id,
         name: call.name,
-        output: { error: validatedInput.left.message },
+        output: { error: validatedInput.failure.message },
         isError: true,
       }
     }
@@ -124,17 +124,17 @@ const executeToolCallEffect = (
 
     const rawResult = yield* Effect.tryPromise({
       try: async () => {
-        const out = execFn(validatedInput.right, { signal })
+        const out = execFn(validatedInput.success, { signal })
         if (Effect.isEffect(out)) {
           return await Effect.runPromise(out as Effect.Effect<unknown, unknown, never>)
         }
         return await out
       },
       catch: (err) => err,
-    }).pipe(Effect.either)
+    }).pipe(Effect.result)
 
-    if (rawResult._tag === "Left") {
-      const err = rawResult.left
+    if (rawResult._tag === "Failure") {
+      const err = rawResult.failure
       const msg = err instanceof Error ? err.message : String(err)
       return {
         type: "tool-result" as const,
@@ -146,16 +146,16 @@ const executeToolCallEffect = (
     }
 
     const validatedOutput = yield* Effect.tryPromise({
-      try: () => validateToolOutput(toolDef, rawResult.right),
+      try: () => validateToolOutput(toolDef, rawResult.success),
       catch: (err) => toAIError(err),
-    }).pipe(Effect.either)
+    }).pipe(Effect.result)
 
-    if (validatedOutput._tag === "Left") {
+    if (validatedOutput._tag === "Failure") {
       return {
         type: "tool-result" as const,
         id: call.id,
         name: call.name,
-        output: { error: validatedOutput.left.message },
+        output: { error: validatedOutput.failure.message },
         isError: true,
       }
     }
@@ -164,7 +164,7 @@ const executeToolCallEffect = (
       type: "tool-result" as const,
       id: call.id,
       name: call.name,
-      output: validatedOutput.right,
+      output: validatedOutput.success,
     }
   })
 
@@ -193,20 +193,20 @@ const isForcedToolChoice = (choice: ToolChoice | undefined): boolean =>
   choice === "required" || (typeof choice === "object" && choice !== null && choice.type === "tool")
 
 const emitTerminalStep = (
-  emit: { readonly single: (event: StreamEvent) => void },
+  queue: Queue.Queue<StreamEvent, AIError | Cause.Done>,
   stepResponse: { readonly finish: ReturnType<typeof collectEventsToGenerationResponse>["finish"]; readonly usage?: Usage; readonly message: ReturnType<typeof collectEventsToGenerationResponse>["message"] },
   totalUsage: Usage | undefined,
   options?: { readonly message?: ReturnType<typeof collectEventsToGenerationResponse>["message"]; readonly object?: unknown },
 ): void => {
   const finalMessage = options?.message ?? stepResponse.message
-  emit.single(
+  Queue.offerUnsafe(queue,
     StreamEvent.stepFinish({
       finish: stepResponse.finish,
       ...(stepResponse.usage !== undefined ? { usage: stepResponse.usage } : {}),
       message: finalMessage,
     }),
   )
-  emit.single(
+  Queue.offerUnsafe(queue,
     StreamEvent.finish({
       finish: stepResponse.finish,
       ...(totalUsage !== undefined ? { usage: totalUsage } : {}),
@@ -220,7 +220,7 @@ export const makeLoopStream = (
   runStepStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError>,
   input: RequestInput | LLMRequest,
 ): Stream.Stream<StreamEvent, AIError> =>
-  Stream.unwrapScoped(
+  Stream.unwrap(
     Effect.gen(function* () {
       const initialRequest = yield* Effect.try({
         try: () => buildLLMRequest(input),
@@ -240,17 +240,24 @@ export const makeLoopStream = (
           ? resolveStructuredOutputToolName(initialRequest.tools)
           : undefined
 
-      return Stream.async<StreamEvent, AIError>((emit) => {
-        let cancelled = false
-
-        const runner = Effect.gen(function* () {
+      return Stream.callback<StreamEvent, AIError>((queue) =>
+        Effect.gen(function* () {
           let currentMessages: Array<MessageType> = [...initialRequest.messages]
           let currentToolChoice: ToolChoice | undefined = initialRequest.toolChoice
           const steps: Array<LoopStep> = []
           let totalUsage: Usage | undefined
           let stepIndex = 0
+          let cancelled = false
 
-          while (!cancelled) {
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              cancelled = true
+              loopAbort.abort()
+            }),
+          )
+
+          const loop = Effect.gen(function* () {
+            while (!cancelled) {
             const stepRequest: LLMRequest = {
               ...initialRequest,
               messages: currentMessages,
@@ -259,7 +266,7 @@ export const makeLoopStream = (
             structuredOutputHandledRequests.add(stepRequest)
 
             yield* Effect.sync(() => {
-              void emit.single(StreamEvent.stepStart({ step: stepIndex }))
+              Queue.offerUnsafe(queue, StreamEvent.stepStart({ step: stepIndex }))
             })
 
             const stepEvents: Array<StreamEvent> = []
@@ -268,7 +275,7 @@ export const makeLoopStream = (
                 Effect.sync(() => {
                   stepEvents.push(ev)
                   if (ev.type !== "finish") {
-                    void emit.single(ev)
+                    Queue.offerUnsafe(queue, ev)
                   }
                 }),
               ),
@@ -304,7 +311,7 @@ export const makeLoopStream = (
                     decoded,
                   )
                   yield* Effect.sync(() => {
-                    emitTerminalStep(emit, stepResponse, totalUsage, {
+                    emitTerminalStep(queue, stepResponse, totalUsage, {
                       message: transformedMsg,
                       object: decoded,
                     })
@@ -329,9 +336,9 @@ export const makeLoopStream = (
 
                 yield* Effect.sync(() => {
                   for (const res of results) {
-                    void emit.single(StreamEvent.toolResult(res))
+                    Queue.offerUnsafe(queue, StreamEvent.toolResult(res))
                   }
-                  emitTerminalStep(emit, stepResponse, totalUsage, { object: decoded })
+                  emitTerminalStep(queue, stepResponse, totalUsage, { object: decoded })
                 })
                 return
               }
@@ -342,7 +349,7 @@ export const makeLoopStream = (
                 return yield* Effect.fail(makeMissingStructuredOutputError(stepResponse))
               }
               yield* Effect.sync(() => {
-                emitTerminalStep(emit, stepResponse, totalUsage)
+                emitTerminalStep(queue, stepResponse, totalUsage)
               })
               return
             }
@@ -354,7 +361,7 @@ export const makeLoopStream = (
                   return yield* Effect.fail(makeMissingStructuredOutputError(stepResponse))
                 }
                 yield* Effect.sync(() => {
-                  emitTerminalStep(emit, stepResponse, totalUsage)
+                  emitTerminalStep(queue, stepResponse, totalUsage)
                 })
                 return
               }
@@ -368,9 +375,9 @@ export const makeLoopStream = (
 
             yield* Effect.sync(() => {
               for (const res of results) {
-                void emit.single(StreamEvent.toolResult(res))
+                Queue.offerUnsafe(queue, StreamEvent.toolResult(res))
               }
-              void emit.single(
+              Queue.offerUnsafe(queue,
                 StreamEvent.stepFinish({
                   finish: stepResponse.finish,
                   ...(stepResponse.usage !== undefined ? { usage: stepResponse.usage } : {}),
@@ -384,26 +391,24 @@ export const makeLoopStream = (
               currentToolChoice = "auto"
             }
             stepIndex += 1
-          }
-        })
+            }
+          })
 
-        const fiber = Effect.runFork(runner)
-        fiber.addObserver((exit) => {
-          if (cancelled) {
-            return
-          }
-          if (Exit.isSuccess(exit)) {
-            void emit.end()
-          } else {
-            void emit.fail(toAIError(exit.cause))
-          }
-        })
-
-        return Effect.sync(() => {
-          cancelled = true
-          loopAbort.abort()
-          void Effect.runFork(Fiber.interrupt(fiber))
-        })
-      })
+          return yield* loop.pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (cancelled || Exit.hasInterrupts(exit)) {
+                  return
+                }
+                if (Exit.isSuccess(exit)) {
+                  Queue.endUnsafe(queue)
+                } else {
+                  Queue.failCauseUnsafe(queue, Cause.fail(toAIError(exit.cause)))
+                }
+              }),
+            ),
+          )
+        }),
+      )
     }),
   )

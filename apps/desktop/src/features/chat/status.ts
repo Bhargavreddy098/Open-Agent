@@ -17,11 +17,10 @@ interface StatusInputs {
 }
 
 /**
- * Single derivation of the workbench status pill (D7).
+ * Workbench status pill (D7).
  *
- * The pill reads existing runtime state only: the polled sidecar status, the restart flag and
- * the live chat session status. It invents nothing and owns no state, so there is exactly one
- * place that decides what the pill says.
+ * Reads runtime state only: the polled sidecar status, the restart flag and the live chat
+ * session status. It keeps no state of its own, so the pill's text is decided in one place.
  */
 export function deriveWorkbenchStatus({
   sidecarStatus,

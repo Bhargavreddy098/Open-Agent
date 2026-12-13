@@ -3,7 +3,7 @@ import { AIError, UnsupportedOperation, toAIError } from "../core/errors.ts"
 import { buildLLMRequest, compileRequestInternal, type LLMRequest, type ModelRecord, type RequestInput } from "../core/request.ts"
 import type { GenerationResponse, StreamEvent } from "../core/stream-event.ts"
 import { resolveStructuredOutputToolName } from "../core/tool.ts"
-import { RequestExecutorTag, type RequestExecutorService } from "../core/transport.ts"
+import { RequestExecutorTag, activeProviderOriginRef, type RequestExecutorService } from "../core/transport.ts"
 import { getApiStreamHandler, type EffectApiStreamFn } from "../registry/api.ts"
 import { RequestExecutor, withProviderOrigin } from "./executor.ts"
 import { collectEventsToGenerationResponse } from "./stream-results.ts"
@@ -61,11 +61,11 @@ export interface AIService {
   readonly embedding: ReturnType<typeof makeUnsupportedMediaGroup>
 }
 
-export class AIServiceTag extends Context.Tag("@openagent/ai/AI")<AIServiceTag, AIService>() {}
+export class AIServiceTag extends Context.Service<AIServiceTag, AIService>()("@openagent/ai/AI") {}
 
 const makeAIService = (executor: RequestExecutorService): AIService => {
   const stream: AIService["stream"] = (input) => {
-    return Stream.unwrapScoped(
+    return Stream.unwrap(
       Effect.gen(function* () {
         const schemaHandledByCaller = typeof input === "object" && input !== null && structuredOutputHandledRequests.has(input)
         const request = yield* Effect.try({
@@ -100,17 +100,22 @@ const makeAIService = (executor: RequestExecutorService): AIService => {
           origin = undefined
         }
 
-        const runtime = yield* Effect.runtime<never>()
         const controller = new AbortController()
+
+        const baseContext = yield* Effect.context<never>()
+        const callerContext =
+          origin !== undefined
+            ? Context.add(baseContext, activeProviderOriginRef, origin)
+            : baseContext
 
         const executorFetch = makeExecutorFetch(
           executor,
-          runtime,
           {
             ...(compiled.timeout !== undefined ? { timeout: compiled.timeout } : {}),
             ...(request.http?.fetch !== undefined ? { fetch: request.http.fetch } : {}),
           },
           controller.signal,
+          callerContext,
         )
 
         const executeBound: RequestExecutorService["execute"] = (req, opts) =>
@@ -180,9 +185,8 @@ const makeAIService = (executor: RequestExecutorService): AIService => {
   }
 }
 
-export const AILayer: Layer.Layer<AIServiceTag, never, RequestExecutorTag> = Layer.effect(
-  AIServiceTag,
-  Effect.map(RequestExecutorTag, makeAIService),
+export const AILayer: Layer.Layer<AIServiceTag, never, RequestExecutorTag> = Layer.effect(AIServiceTag)(
+  Effect.map(Effect.service(RequestExecutorTag), makeAIService),
 )
 
 export const AI = {

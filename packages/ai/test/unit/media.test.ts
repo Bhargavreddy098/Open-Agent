@@ -20,11 +20,13 @@ describe("Media.Asset, lazy caching, FS bridges & Message schemas", () => {
     ])
     const toolMsg = Message.tool([ToolResultPart.make({ id: "tc-1", name: "lookup", output: { ok: true } })])
 
-    expect(Schema.decodeUnknownSync(MessageSchema)(userMsg).role).toBe("user")
+    Schema.asserts(MessageSchema, userMsg)
+    expect(userMsg.role).toBe("user")
     expect(Message.text(assistantMsg)).toBe("Answer")
     expect(Message.reasoning(assistantMsg)).toBe("Thinking...")
     expect(Message.toolCalls(assistantMsg).length).toBe(1)
-    expect(Schema.decodeUnknownSync(MessageSchema)(toolMsg).role).toBe("tool")
+    Schema.asserts(MessageSchema, toolMsg)
+    expect(toolMsg.role).toBe("tool")
 
     const pMsg = PromiseMessage.user("Hello")
     expect(PromiseMessage.text(pMsg)).toBe("Hello")

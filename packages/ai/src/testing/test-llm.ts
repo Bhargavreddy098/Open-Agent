@@ -24,10 +24,9 @@ export interface TestLLMControl {
   readonly gate: () => Effect.Effect<TestLLMGate, never, Scope.Scope>
 }
 
-export class TestLLMTag extends Context.Tag("@openagent/ai/TestLLM")<
-  TestLLMTag,
-  TestLLMControl
->() {}
+export class TestLLMTag extends Context.Service<TestLLMTag, TestLLMControl>()(
+  "@openagent/ai/TestLLM",
+) {}
 
 interface GateRecord {
   startedCount: number
@@ -43,11 +42,14 @@ interface TestLLMState {
   readonly gates: Set<GateRecord>
 }
 
+const isScriptedStream = (response: ScriptedResponse): response is Stream.Stream<StreamEvent, AIError> =>
+  Stream.isStream(response)
+
 const toStream = (response: ScriptedResponse): Stream.Stream<StreamEvent, AIError> => {
-  if (typeof response === "object" && response !== null && Stream.StreamTypeId in response) {
-    return response as Stream.Stream<StreamEvent, AIError>
+  if (isScriptedStream(response)) {
+    return response
   }
-  return Stream.fromIterable(response as ReadonlyArray<StreamEvent>)
+  return Stream.fromIterable(response)
 }
 
 const makeTestLLMImpl = (options?: {
@@ -112,7 +114,7 @@ const makeTestLLMImpl = (options?: {
         }
 
         if (scripted === undefined) {
-          return yield* Effect.dieMessage("TestLLM queue exhausted with no fallback configured")
+          return yield* Effect.die("TestLLM queue exhausted with no fallback configured")
         }
 
         return toStream(scripted)
@@ -253,7 +255,7 @@ export const TestLLM = {
           Context.add(AIServiceTag, aiService),
         )
       }),
-    ) as unknown as Layer.Layer<AIServiceTag | TestLLMTag>,
+    ),
 
   text: (value: string, id = "text-0"): ReadonlyArray<StreamEvent> => [
     StreamEvent.textStart({ id }),

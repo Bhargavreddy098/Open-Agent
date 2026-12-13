@@ -111,7 +111,7 @@ const makePromiseClient = (options?: {
 
   let disposed = false
   const activeControllers = new Set<AbortController>()
-  const activeFibers = new Set<Fiber.RuntimeFiber<unknown, unknown>>()
+  const activeFibers = new Set<Fiber.Fiber<unknown, unknown>>()
 
   const assertActive = (): void => {
     if (disposed) {
@@ -133,7 +133,7 @@ const makePromiseClient = (options?: {
     activeFibers.add(fiber)
 
     const onAbort = (): void => {
-      void runtime.runPromise(Fiber.interruptFork(fiber))
+      void runtime.runPromise(Fiber.interrupt(fiber))
     }
     if (controller.signal.aborted) {
       onAbort()
@@ -239,7 +239,7 @@ const makePromiseClient = (options?: {
               yield* Queue.offer(queue, { _tag: "end" })
             }),
           ).pipe(
-            Effect.catchAllCause((cause) =>
+            Effect.catchCause((cause) =>
               Queue.offer(queue, { _tag: "fail", error: toAIError(cause) }),
             ),
           )
@@ -258,7 +258,7 @@ const makePromiseClient = (options?: {
               }),
             )
             if (fiberHandle) {
-              void runtime.runPromise(Fiber.interruptFork(fiberHandle))
+              void runtime.runPromise(Fiber.interrupt(fiberHandle))
             }
           }
 

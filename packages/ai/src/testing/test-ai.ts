@@ -25,10 +25,10 @@ export interface PartialAIServiceImpl {
 }
 
 const unimplEffect = (op: string): Effect.Effect<never, AIError> =>
-  Effect.dieMessage(`AI.${op} is not implemented in this test`)
+  Effect.die(`AI.${op} is not implemented in this test`)
 
 const unimplStream = (op: string): Stream.Stream<never, AIError> =>
-  Stream.dieMessage(`AI.${op} is not implemented in this test`)
+  Stream.die(`AI.${op} is not implemented in this test`)
 
 const buildMediaGroup = (name: string, impl?: PartialMediaGroupImpl): AIService["image"] => ({
   request: impl?.request ?? ((_input: unknown): never => {

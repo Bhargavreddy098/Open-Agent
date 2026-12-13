@@ -39,15 +39,7 @@ export type ModelKind =
   | "decision"
   | "embedding"
 
-export const ModelKindSchema = Schema.Literal(
-  "language",
-  "image",
-  "video",
-  "speech",
-  "transcription",
-  "decision",
-  "embedding",
-)
+export const ModelKindSchema = Schema.Literals(["language", "image", "video", "speech", "transcription", "decision", "embedding", ])
 
 export interface ProviderAuthConfig {
   readonly type: "api-key"
@@ -103,7 +95,7 @@ export const ModelRecordSchema: Schema.Schema<ModelRecord> = Schema.declare(
   { identifier: "ModelRecord" },
 )
 
-const opt = <S extends Schema.Schema.Any>(schema: S) => Schema.optionalWith(schema, { exact: true })
+const opt = <S extends Schema.Constraint>(schema: S) => Schema.optionalKey(schema)
 
 export const LLMRequestSchema = Schema.Struct({
   model: ModelRecordSchema,
@@ -115,9 +107,9 @@ export const LLMRequestSchema = Schema.Struct({
   until: opt(Schema.Unknown),
   cache: CacheSettingSchema,
   affinity: opt(Schema.String),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
   http: opt(HttpOptionsSchema),
-  apiKey: opt(Schema.Union(SecretSchema, Schema.String, Schema.Literal(false))),
+  apiKey: opt(Schema.Union([SecretSchema, Schema.String, Schema.Literal(false)])),
   includeRaw: opt(Schema.Boolean),
   maxTokens: GenerationOptionsSchema.fields.maxTokens,
   temperature: GenerationOptionsSchema.fields.temperature,

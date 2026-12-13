@@ -1,6 +1,5 @@
-import { FileSystem } from "@effect/platform"
-import * as HttpClientRequest from "@effect/platform/HttpClientRequest"
-import { Effect, FiberRef, Runtime, Schema, Stream } from "effect"
+import { Effect, FileSystem, Schema, Stream } from "effect"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
 import { AIError, InvalidRequest, UnsupportedOperation, toAIError } from "./errors.ts"
 import {
   activeProviderOriginRef,
@@ -13,7 +12,7 @@ import {
 
 export const BytesSourceSchema = Schema.Struct({
   type: Schema.Literal("bytes"),
-  bytes: Schema.Uint8ArrayFromSelf,
+  bytes: Schema.Uint8Array,
   mediaType: Schema.String,
 })
 
@@ -26,29 +25,23 @@ export const Base64SourceSchema = Schema.Struct({
 export const UrlSourceSchema = Schema.Struct({
   type: Schema.Literal("url"),
   url: Schema.String,
-  mediaType: Schema.optionalWith(Schema.String, { exact: true }),
+  mediaType: Schema.optionalKey(Schema.String),
 })
 
 export const RefSourceSchema = Schema.Struct({
   type: Schema.Literal("ref"),
   provider: Schema.String,
   id: Schema.String,
-  mediaType: Schema.optionalWith(Schema.String, { exact: true }),
+  mediaType: Schema.optionalKey(Schema.String),
 })
 
 export const FileSourceSchema = Schema.Struct({
   type: Schema.Literal("file"),
   path: Schema.String,
-  mediaType: Schema.optionalWith(Schema.String, { exact: true }),
+  mediaType: Schema.optionalKey(Schema.String),
 })
 
-export const MediaSourceSchema = Schema.Union(
-  BytesSourceSchema,
-  Base64SourceSchema,
-  UrlSourceSchema,
-  RefSourceSchema,
-  FileSourceSchema,
-)
+export const MediaSourceSchema = Schema.Union([BytesSourceSchema, Base64SourceSchema, UrlSourceSchema, RefSourceSchema, FileSourceSchema, ])
 
 export type MediaSource = Schema.Schema.Type<typeof MediaSourceSchema>
 
@@ -210,7 +203,7 @@ export class MediaAsset {
         )
       }
       if (source.type === "file") {
-        return Effect.gen(this, function* () {
+        return Effect.gen({ self: this }, function* () {
           const maybeFs = yield* Effect.serviceOption(FileSystem.FileSystem)
           if (maybeFs._tag === "Some") {
             const data = yield* maybeFs.value.readFile(source.path).pipe(Effect.mapError((err) => toAIError(err)))
@@ -231,9 +224,8 @@ export class MediaAsset {
       }
 
       // source.type === "url"
-      return Effect.gen(this, function* () {
+      return Effect.gen({ self: this }, function* () {
         const executor = yield* RequestExecutorTag
-        const runtime = yield* Effect.runtime<never>()
         const req = HttpClientRequest.get(source.url)
         const explicitMw = resolveExplicitMiddleware(this.middleware)
 
@@ -244,8 +236,8 @@ export class MediaAsset {
           })
         }
 
-        const downloadPromise = Runtime.runPromise(runtime)(
-          Effect.gen(this, function* () {
+        const downloadPromise = Effect.runPromise(
+          Effect.gen({ self: this }, function* () {
             const response = yield* executor.execute(req, {
               // Security invariant: never attach active call-scoped middleware to third-party Media.url downloads
               bypassScopedMiddleware: true,
@@ -419,8 +411,8 @@ export const attachOriginMiddlewareEffect = (
   mediaType?: string,
 ): Effect.Effect<MediaAsset> =>
   Effect.gen(function* () {
-    const providerOrigin = yield* FiberRef.get(activeProviderOriginRef)
-    const scoped = yield* FiberRef.get(scopedMiddlewareRef)
+    const providerOrigin = yield* activeProviderOriginRef
+    const scoped = yield* scopedMiddlewareRef
     let urlOrigin: string | undefined
     try {
       urlOrigin = new URL(url).origin

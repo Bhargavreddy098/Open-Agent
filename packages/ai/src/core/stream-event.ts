@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { MediaAssetSchema } from "./media.ts"
 import { AssistantMessageSchema, type AssistantMessage } from "./message.ts"
 
-const opt = <S extends Schema.Schema.Any>(schema: S) => Schema.optionalWith(schema, { exact: true })
+const opt = <S extends Schema.Constraint>(schema: S) => Schema.optionalKey(schema)
 
 export const UsageSchema = Schema.Struct({
   inputTokens: opt(Schema.Number),
@@ -13,19 +13,12 @@ export const UsageSchema = Schema.Struct({
   cacheWriteInputTokens: opt(Schema.Number),
   contextTokens: opt(Schema.Number),
   cost: opt(Schema.Number),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type Usage = Schema.Schema.Type<typeof UsageSchema>
 
-export const FinishReasonSchema = Schema.Literal(
-  "stop",
-  "length",
-  "tool-calls",
-  "content-filter",
-  "error",
-  "unknown",
-)
+export const FinishReasonSchema = Schema.Literals(["stop", "length", "tool-calls", "content-filter", "error", "unknown", ])
 
 export type FinishReason = Schema.Schema.Type<typeof FinishReasonSchema>
 
@@ -33,7 +26,7 @@ export const FinishSchema = Schema.Struct({
   reason: FinishReasonSchema,
   detail: opt(Schema.String),
   raw: opt(Schema.String),
-  native: opt(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  native: opt(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 export type Finish = Schema.Schema.Type<typeof FinishSchema>
@@ -138,23 +131,7 @@ export const FinishEventSchema = Schema.Struct({
   object: opt(Schema.Unknown),
 })
 
-export const StreamEventSchema = Schema.Union(
-  RawEventSchema,
-  TextStartEventSchema,
-  TextDeltaEventSchema,
-  TextEndEventSchema,
-  ReasoningStartEventSchema,
-  ReasoningDeltaEventSchema,
-  ReasoningEndEventSchema,
-  MediaEventSchema,
-  ToolCallStartEventSchema,
-  ToolCallDeltaEventSchema,
-  ToolCallEventSchema,
-  ToolResultEventSchema,
-  StepStartEventSchema,
-  StepFinishEventSchema,
-  FinishEventSchema,
-)
+export const StreamEventSchema = Schema.Union([RawEventSchema, TextStartEventSchema, TextDeltaEventSchema, TextEndEventSchema, ReasoningStartEventSchema, ReasoningDeltaEventSchema, ReasoningEndEventSchema, MediaEventSchema, ToolCallStartEventSchema, ToolCallDeltaEventSchema, ToolCallEventSchema, ToolResultEventSchema, StepStartEventSchema, StepFinishEventSchema, FinishEventSchema, ])
 
 export type RawEvent = Schema.Schema.Type<typeof RawEventSchema>
 export type StreamEvent = Schema.Schema.Type<typeof StreamEventSchema>

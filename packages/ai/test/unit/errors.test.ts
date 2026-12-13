@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import * as HttpClientRequest from "@effect/platform/HttpClientRequest"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
 import { Effect } from "effect"
 import {
   AI,
