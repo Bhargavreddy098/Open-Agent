@@ -25,7 +25,9 @@ Run from Git Bash on Windows; call Linux binaries by absolute path (an unquoted
 
 ```sh
 wsl -d Ubuntu -- bash -lc '~/.local/bin/uv venv --python 3.12 ~/freehand-venv'
+# install the project (editable, dev extras) then pin every dependency to uv.lock exactly
 wsl -d Ubuntu -- bash -lc '~/.local/bin/uv pip install --python ~/freehand-venv/bin/python -e "/mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand[dev]"'
+wsl -d Ubuntu -- bash -lc '~/.local/bin/uv export --project "/mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand" --frozen --extra dev --format requirements-txt --no-emit-project > /root/freehand-locked-requirements.txt && ~/.local/bin/uv pip install --python ~/freehand-venv/bin/python -r /root/freehand-locked-requirements.txt'
 ```
 
 `[dev]` brings `pytest` and `pyflakes` (declared in `pyproject.toml`). The
@@ -35,8 +37,13 @@ rewrite it (`uv.lock` is unchanged).
 Verify:
 
 ```sh
-wsl -d Ubuntu -- bash -lc '~/freehand-venv/bin/freehand --version'   # freehand 0.1.5
+wsl -d Ubuntu -- bash -lc '~/freehand-venv/bin/freehand --version'
 ```
+
+Exact output: `freehand 0.1.5`
+
+`freehand --help` usage (first line): `usage: freehand [-h] [--version] [-p TASK] [--json] [-c] [--resume [SESSION]] ...`
+Subcommands: `login logout status models sessions trace skills mcp acp web stats doctor gc update check`.
 
 ## ACP handshake (protocol only, no credentials)
 
@@ -55,13 +62,18 @@ session was started.
 
 ## Tests
 
-Offline suite, run with the venv Python against the checkout:
+Offline suite, run with the venv Python against the checkout (Linux git must come
+first on PATH, see blockers):
 
 ```sh
-wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand && ~/freehand-venv/bin/python -m pytest -q -p no:cacheprovider'
+wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand && PATH=/usr/bin:/bin ~/freehand-venv/bin/python -m pytest -q -p no:cacheprovider'
 ```
 
-`--suite core` skips real-browser tests (they need Chrome/Chromium).
+Baseline result on this environment (with the PATH fix, lock-pinned venv):
+`59 failed, 2186 passed, 459 skipped` (2704 collected). The 59 remaining
+failures are environment artifacts, not Freehand bugs (see Blockers); all
+`tests/test_acp.py` (18) pass. `--suite core` skips real-browser tests (they
+need Chrome/Chromium).
 
 ## Upgrade / patch policy
 
@@ -73,6 +85,18 @@ wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-mai
 
 ## Blockers
 
-See the Phase 1 report. Known environment issue: the checkout lives on a
-OneDrive-backed `/mnt/c` mount, so test runs are I/O-slow and timing-sensitive
-tests can exceed their 15 s waits.
+Known environment issues, both outside Freehand's code:
+
+1. The checkout lives on a OneDrive-backed `/mnt/c` mount, so runs are I/O-slow;
+   timing-sensitive tests that wait 15 s can time out (`tests/test_acp.py:257`).
+   The same test passes with a longer wait, and all ACP tests pass on rerun.
+2. `/usr/local/bin/git` is a symlink to the Windows `git.exe`, which shadows the
+   Linux git. Tests that spawn `git` fail until Linux git comes first on PATH:
+   `PATH=/usr/bin:/bin ...`. This is a WSL PATH issue, not a Freehand bug.
+3. The checkout has CRLF line endings (`core.autocrlf=true` on the Windows side),
+   which breaks `run.sh` and prompt-text comparisons in `test_runtime.py`.
+   A LF checkout (`git -c core.autocrlf=false checkout -- .` or a WSL clone) fixes it.
+4. Nested-repo artifacts: the parent OpenAgent `package.json` (`"type": "module"`)
+   makes node treat Freehand's `.js` test scripts as ESM (`test_web_sessions.py`,
+   `test_web_storage.py`, `test_progress_updates.py`); desktop icon/terminal
+   tests are platform-rendering differences.
