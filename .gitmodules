@@ -1,0 +1,3 @@
+[submodule "third_party/freehand"]
+	path = third_party/freehand
+	url = https://github.com/microsoft/FreeHand.git

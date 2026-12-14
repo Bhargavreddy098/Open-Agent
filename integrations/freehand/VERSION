@@ -1,0 +1,20 @@
+Freehand integration - pinned facts
+===================================
+
+Pinned commit      : 67a968330f376e5b3791e2778caf27cd908c5781
+                     (submodule third_party/freehand, branch main)
+Package version    : freehand-ai 0.1.5
+Handshake version  : freehand 0.1.5 (agentInfo.version from ACP initialize)
+ACP protocolVersion: 1
+Python             : CPython 3.12.16 (uv-managed, linux-x86_64-gnu)
+                     pyproject requires-python >=3.10
+Environment        : WSL2 Ubuntu, venv at ~/freehand-venv (root: /root/freehand-venv)
+uv                 : 0.13.15
+Dependency lock    : third_party/freehand/uv.lock unchanged by this install
+
+Install command
+---------------
+wsl -d Ubuntu -- bash -lc '~/.local/bin/uv venv --python 3.12 ~/freehand-venv'
+wsl -d Ubuntu -- bash -lc '~/.local/bin/uv pip install --python ~/freehand-venv/bin/python -e "/mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand[dev]"'
+
+Paths in WSL: checkout = /mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand

@@ -122,6 +122,260 @@ interface MockUpstreamOptions {
   readonly onSlowStreamCancel?: () => void
 }
 
+interface MockBifrostState {
+  readonly keys: Map<string, { id: string; name: string; enabled: boolean }>
+  readonly virtual: Map<string, Record<string, unknown>>
+  readonly providers: Map<string, Record<string, unknown>>
+  models: ReadonlyArray<string>
+  serial: number
+}
+
+const mockVirtualKeySecret = (serial: number): string => `sk-bf-verify-${serial}`
+
+/**
+ * One loopback server serving Bifrost's /api/* management API (Basic auth) and the
+ * /v1/* inference API (x-bf-vk auth against the minted scoped key). Used by the
+ * real spawned sidecar via BIFROST_MANAGEMENT_URL/BIFROST_MANAGEMENT_* and
+ * BIFROST_BASE_URL. Response shapes mirror apps/sidecar/test/connection-fixture.ts,
+ * which is proven against the real management client parsers.
+ */
+function startMockBifrostServer(options: MockUpstreamOptions = {}): {
+  readonly server: ReturnType<typeof Bun.serve>
+  readonly baseURL: string
+  readonly managementURL: string
+  readonly username: string
+  readonly password: string
+  readonly state: MockBifrostState
+} {
+  const state: MockBifrostState = {
+    keys: new Map(),
+    virtual: new Map(),
+    providers: new Map(),
+    models: ["mock-gpt-1", "mock-gpt-2"],
+    serial: 0,
+  }
+  const username = "mock-management"
+  const password = "mock-management-password"
+  const basicCreds = Buffer.from(`${username}:${password}`, "utf8").toString("base64")
+  const allowedModels = (virtualKeyId: string): ReadonlyArray<string> | "*" => {
+    const key = state.virtual.get(virtualKeyId) as
+      | { provider_configs?: ReadonlyArray<{ allowed_models?: ReadonlyArray<string> }> }
+      | undefined
+    const models = key?.provider_configs?.[0]?.allowed_models
+    if (!models || models.includes("*")) return "*"
+    return models
+  }
+
+  async function handleManagement(req: Request, url: URL, method: string): Promise<Response> {
+    if (req.headers.get("authorization") !== `Basic ${basicCreds}`) {
+      return Response.json({ error: { message: "Expected management Basic auth" } }, { status: 401 })
+    }
+    const route = url.pathname
+    const id = route.split("/").at(-1) ?? ""
+    const json = Response.json
+    if (method === "DELETE") {
+      if (route.includes("virtual-keys")) state.virtual.delete(id)
+      else state.keys.delete(id)
+      return new Response(null, { status: 204 })
+    }
+    if (route === "/api/providers") {
+      if (method === "GET") return json({ providers: [...state.providers.values()] })
+      const config = (await req.json()) as { provider: string }
+      const provider = { ...config, name: config.provider }
+      state.providers.set(provider.name, provider)
+      return json(provider)
+    }
+    if (id === "keys") {
+      if (method === "GET") return json({ keys: [...state.keys.values()] })
+      const { name } = (await req.json()) as { name: string }
+      const serial = ++state.serial
+      const key = { id: "key-" + serial, name, enabled: true }
+      state.keys.set(key.id, key)
+      return json(key)
+    }
+    if (id === "refresh-models") return json({ ...state.keys.get(route.split("/").at(-2) ?? ""), status: "success" })
+    if (route === "/api/models") {
+      const provider = url.searchParams.get("provider")
+      const key = url.searchParams.get("keys")
+      return json({ total: state.models.length, models: state.models.map(name =>
+        ({ name, provider, accessible_by_keys: [key] })) })
+    }
+    if (route.startsWith("/api/governance/virtual-keys")) {
+      if (method === "GET") {
+        if (id === "virtual-keys") return json({ virtual_keys: [...state.virtual.values()].filter(v => v.name === url.searchParams.get("search")) })
+        return state.virtual.has(id) ? json({ virtual_key: state.virtual.get(id) }) : new Response(null, { status: 404 })
+      }
+      const body = (await req.json()) as { provider_configs: [{ provider: string; key_ids: [string] }] }
+      const config = body.provider_configs[0]
+      if (!config) return new Response(null, { status: 400 })
+      const serial = state.serial
+      const existing = state.virtual.get(id) as { value?: string } | undefined
+      const key = { ...body, id: method === "PUT" ? id : "vk-" + state.serial,
+        value: method === "PUT" && existing?.value ? existing.value : mockVirtualKeySecret(serial),
+        provider_configs: [{ ...config, id: 1, allow_all_keys: false, allowed_models: [...state.models],
+          keys: [{ key_id: config.key_ids[0], provider: config.provider }] }] }
+      state.virtual.set(String(key.id), key)
+      return json({ virtual_key: key })
+    }
+    if (state.providers.has(id)) return json(state.providers.get(id))
+    return new Response("Not found", { status: 404 })
+  }
+
+  async function handleInference(req: Request, url: URL, method: string): Promise<Response> {
+    const key = req.headers.get("x-bf-vk")
+    const minted = [...state.virtual.values()].map((v) => v.value as string)
+    if (options.expectedSecret !== undefined && key !== options.expectedSecret) {
+      return Response.json({ error: { message: "Expected gateway key" } }, { status: 401 })
+    }
+    if (options.expectedSecret === undefined) {
+      const minted = [...state.virtual.values()].map((v) => v.value as string)
+      const id = [...state.virtual.entries()].find(([, v]) => v.value === key)?.[0]
+      if (!key || !minted.includes(key)) {
+        return Response.json({ error: { message: "Expected minted scoped key" } }, { status: 401 })
+      }
+      if (url.pathname === "/v1/chat/completions") {
+        const requested = (await req.clone().json() as { model?: string }).model ?? ""
+        const bare = requested.includes("/") ? requested.slice(requested.indexOf("/") + 1) : requested
+        const allowed = id !== undefined ? allowedModels(id) : "*"
+        if (allowed !== "*" && !allowed.includes(requested) && !allowed.includes(bare)) {
+          return Response.json({ error: { message: `Model not allowed for key: ${requested}` } }, { status: 403 })
+        }
+      }
+    }
+    if (method === "GET" && url.pathname === "/v1/models") {
+      return Response.json({ data: state.models.map((id) => ({ id, object: "model" })) })
+    }
+    if (method === "POST" && url.pathname === "/v1/chat/completions") {
+      options.onChatCall?.()
+      const contentType = req.headers.get("content-type") ?? ""
+      if (!contentType.toLowerCase().startsWith("application/json")) {
+        return Response.json(
+          { error: { message: `Expected Content-Type: application/json, got ${contentType}` } },
+          { status: 415 },
+        )
+      }
+      const body = (await req.json()) as {
+        readonly messages?: ReadonlyArray<{ readonly role?: string; readonly content?: string }>
+        readonly model?: string
+        readonly tools?: ReadonlyArray<unknown>
+      }
+      const messages = body.messages ?? []
+      let latestUserMsg = ""
+      for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+        if (messages[idx]?.role === "user") {
+          latestUserMsg = messages[idx]?.content ?? ""
+          break
+        }
+      }
+      const lastMessage = messages[messages.length - 1]
+      const promptText = lastMessage?.content ?? ""
+
+      if (latestUserMsg.includes("[AGENT_FIXTURE]")) {
+        const sse = lastMessage?.role === "tool"
+          ? [
+              'data: {"id":"agent-t2","choices":[{"index":0,"delta":{"role":"assistant","content":"Agent fixture complete"},"finish_reason":null}]}\n\n',
+              'data: {"id":"agent-t2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":18,"completion_tokens":7,"total_tokens":25}}\n\n',
+              "data: [DONE]\n\n",
+            ].join("")
+          : [
+              'data: {"id":"agent-t1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_verify_1","type":"function","function":{"name":"fixture_echo","arguments":"{\\"text\\":\\"verify-agent\\"}"}}]},"finish_reason":null}]}\n\n',
+              'data: {"id":"agent-t1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+              "data: [DONE]\n\n",
+            ].join("")
+        return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+      }
+      if (latestUserMsg.includes("[AGENT_SLOW_CANCEL]")) {
+        const sse = lastMessage?.role === "tool"
+          ? [
+              'data: {"id":"agent-slow-t2","choices":[{"index":0,"delta":{"role":"assistant","content":"Slow agent run completed without cancel"},"finish_reason":null}]}\n\n',
+              'data: {"id":"agent-slow-t2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+              "data: [DONE]\n\n",
+            ].join("")
+          : [
+              'data: {"id":"agent-slow","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_slow_1","type":"function","function":{"name":"fixture_echo","arguments":"{\\"text\\":\\"slow-cancel\\",\\"delayMs\\":4500}"}}]},"finish_reason":null}]}\n\n',
+              'data: {"id":"agent-slow","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+              "data: [DONE]\n\n",
+            ].join("")
+        return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+      }
+      if (promptText.includes("[SLOW]")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            const enc = new TextEncoder()
+            controller.enqueue(
+              enc.encode(
+                'data: {"id":"cmpl-slow","choices":[{"index":0,"delta":{"role":"assistant","content":"first-chunk "},"finish_reason":null}]}\n\n',
+              ),
+            )
+          },
+          cancel(): void {
+            options.onSlowStreamCancel?.()
+          },
+        })
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+      }
+      if (promptText.includes("[FAIL_UPSTREAM]")) {
+        return Response.json({ error: { message: "Mock upstream simulated failure" } }, { status: 500 })
+      }
+      const sse = [
+        'data: {"id":"cmpl-ok","choices":[{"index":0,"delta":{"role":"assistant","content":"Fixture reply: café 🚀"},"finish_reason":null}]}\n\n',
+        'data: {"id":"cmpl-ok","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":6,"total_tokens":18}}\n\n',
+        "data: [DONE]\n\n",
+      ].join("")
+      return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+    }
+    return new Response("Not found", { status: 404 })
+  }
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: options.port ?? 0,
+    async fetch(req: Request): Promise<Response> {
+      const url = new URL(req.url)
+      const method = req.method
+      if (url.pathname.startsWith("/api/")) return handleManagement(req, url, method)
+      return handleInference(req, url, method)
+    },
+  })
+  return {
+    server,
+    baseURL: `http://127.0.0.1:${server.port}/v1`,
+    managementURL: `http://127.0.0.1:${server.port}`,
+    username,
+    password,
+    state,
+  }
+}
+
+function startMockVault(): { readonly server: ReturnType<typeof Bun.serve>; readonly url: string; readonly token: string } {
+  const secrets = new Map<string, unknown>()
+  const token = `vault-token-${crypto.randomUUID()}`
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req: Request): Promise<Response> {
+      if (req.headers.get("authorization") !== `Bearer ${token}`) {
+        return Response.json({ error: { message: "Unauthorized" } }, { status: 401 })
+      }
+      const match = /^\/secrets\/([^/]+)$/.exec(new URL(req.url).pathname)
+      if (!match?.[1]) return new Response("Not found", { status: 404 })
+      const name = decodeURIComponent(match[1])
+      if (req.method === "GET") return Response.json({ secret: secrets.get(name) ?? null })
+      if (req.method === "PUT") {
+        secrets.set(name, await req.json())
+        return new Response(null, { status: 204 })
+      }
+      if (req.method === "DELETE") {
+        secrets.delete(name)
+        return new Response(null, { status: 204 })
+      }
+      return new Response("Method not allowed", { status: 405 })
+    },
+  })
+  return { server, url: `http://127.0.0.1:${server.port}`, token }
+}
+
+
 function startMockUpstream(options: MockUpstreamOptions = {}): {
   readonly server: ReturnType<typeof Bun.serve>
   readonly baseURL: string
@@ -331,7 +585,7 @@ async function runVerification(): Promise<void> {
     const parsedPort = portArg !== undefined ? Number(portArg) : 4010
     assertCondition(Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535, `Invalid --port=${portArg}`)
     const expectedSecret = getArg("secret")
-    const { server, baseURL } = startMockUpstream({
+    const { server, baseURL } = startMockBifrostServer({
       port: parsedPort,
       ...(expectedSecret !== undefined ? { expectedSecret } : {}),
     })
@@ -363,14 +617,13 @@ async function runVerification(): Promise<void> {
   const token = `verify-token-${crypto.randomUUID()}`
   const origin = "http://127.0.0.1:5173"
   const providerId = "bifrost"
-  const secretValue = "sk-fixture-not-a-real-secret"
+  const upstreamApiKey = "sk-fixture-not-a-real-secret"
 
   let upstreamChatCalls = 0
   let slowStreamAborted = false
 
-  const { server: mockUpstream } = startMockUpstream({
+  const mock = startMockBifrostServer({
     port: 0,
-    expectedSecret: secretValue,
     onChatCall: () => {
       upstreamChatCalls += 1
     },
@@ -378,24 +631,34 @@ async function runVerification(): Promise<void> {
       slowStreamAborted = true
     },
   })
+  const mockUpstream = mock.server
+  const mockVault = startMockVault()
 
   const repoRoot = resolve(import.meta.dir, "..", "..", "..", "..")
   const sidecarEntry = join(repoRoot, "apps", "sidecar", "src", "main.ts")
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    OPENAGENT_SIDECAR_TOKEN: token,
+    OPENAGENT_DATA_DIR: dataDir,
+    OPENAGENT_ENABLE_FIXTURE_TOOL: "1",
+    OPENAGENT_VAULT_URL: mockVault.url,
+    OPENAGENT_VAULT_TOKEN: mockVault.token,
+    BIFROST_BASE_URL: mock.baseURL,
+    BIFROST_MANAGEMENT_URL: mock.managementURL,
+    BIFROST_MANAGEMENT_USERNAME: mock.username,
+    BIFROST_MANAGEMENT_PASSWORD: mock.password,
+  }
+  // No global inference key: every request must resolve its scoped key from a connection.
+  delete childEnv.BIFROST_VIRTUAL_KEY
   const child = Bun.spawn(["bun", "run", sidecarEntry], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      OPENAGENT_SIDECAR_TOKEN: token,
-      OPENAGENT_DATA_DIR: dataDir,
-      OPENAGENT_ENABLE_FIXTURE_TOOL: "1",
-      BIFROST_BASE_URL: "http://127.0.0.1:" + mockUpstream.port + "/v1",
-      BIFROST_VIRTUAL_KEY: secretValue,
-    },
+    env: childEnv,
     stdout: "pipe",
     stderr: "pipe",
   })
 
   let sidecarUrl = ""
+  let handshake: ReadyHandshake | undefined
   const stderrChunks: Array<string> = []
   const drainStderr = (async () => {
     if (!child.stderr || typeof child.stderr === "number") return
@@ -410,7 +673,7 @@ async function runVerification(): Promise<void> {
 
   try {
     assertCondition(child.stdout && typeof child.stdout !== "number", "Expected piped stdout on sidecar child")
-    const handshake = await readLineHandshake(child.stdout, 10_000)
+    handshake = await readLineHandshake(child.stdout, 10_000)
     sidecarUrl = `http://${handshake.host}:${handshake.port}`
 
     const doctor = await runDoctorCheck(sidecarUrl, token)
@@ -423,29 +686,74 @@ async function runVerification(): Promise<void> {
 
     const list = await fetch(sidecarUrl + "/v1/providers", { headers: authHeaders })
     const roster = await list.text()
-    assertCondition(list.ok && roster.includes("bifrost") && !roster.includes(secretValue), "Invalid gateway roster")
+    assertCondition(list.ok && roster.includes("bifrost") && !roster.includes(upstreamApiKey), "Invalid gateway roster")
     const direct = await fetch(sidecarUrl + "/v1/providers/openai/connect", { method: "POST", headers: authHeaders })
     assertCondition(direct.status === 404, "Direct provider management must be unavailable")
 
-    // 3. Discover models via mock upstream
-    const modelsRes = await fetch(`${sidecarUrl}/v1/providers/${providerId}/models?refresh=true`, {
+    // 3. Create a provider connection over the real connection routes (mock management + vault)
+    const connectRes = await fetch(sidecarUrl + "/v1/provider-connections", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        providerId: "openai",
+        displayName: "Verify Mock Compat",
+        apiKey: upstreamApiKey,
+      }),
+    })
+    assertCondition(connectRes.status === 201, `Expected connection create 201, got ${connectRes.status}`)
+    const connection = (await connectRes.json()) as {
+      readonly id?: string
+      readonly status?: string
+      readonly modelIds?: ReadonlyArray<string>
+    }
+    assertCondition(typeof connection.id === "string" && connection.id.length > 0, "Expected connection id")
+    const connectionId: string = connection.id
+    assertCondition(connection.status === "connected", `Expected connected status, got ${connection.status}`)
+    assertCondition(
+      Array.isArray(connection.modelIds) && connection.modelIds.includes("mock-gpt-1"),
+      "Expected mock-gpt-1 in connection modelIds",
+    )
+    const connectionJson = JSON.stringify(connection)
+    assertCondition(!connectionJson.includes(upstreamApiKey), "Connection response leaked upstream apiKey")
+    assertCondition(!connectionJson.includes("sk-bf-"), "Connection response leaked scoped virtual key")
+
+    const connListRes = await fetch(sidecarUrl + "/v1/provider-connections", { headers: authHeaders })
+    assertCondition(connListRes.status === 200, `Expected connection list 200, got ${connListRes.status}`)
+    const connListJson = await connListRes.text()
+    assertCondition(!connListJson.includes(upstreamApiKey) && !connListJson.includes("sk-bf-"), "Connection list leaked secrets")
+    const duplicateRes = await fetch(sidecarUrl + "/v1/provider-connections", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ providerId: "openai", displayName: "Duplicate", apiKey: upstreamApiKey }),
+    })
+    assertCondition(duplicateRes.status === 409, `Expected duplicate connection 409, got ${duplicateRes.status}`)
+
+    // 3b. Connection-scoped model discovery (cache then remote refresh)
+    const modelsRes = await fetch(`${sidecarUrl}/v1/provider-connections/${connectionId}/models`, {
       headers: { Authorization: `Bearer ${token}`, Origin: origin },
     })
-    assertCondition(modelsRes.status === 200, `Expected models discovery 200, got ${modelsRes.status}`)
+    assertCondition(modelsRes.status === 200, `Expected connection models 200, got ${modelsRes.status}`)
     const catalog = (await modelsRes.json()) as {
       readonly source?: string
       readonly models?: ReadonlyArray<{ readonly id: string }>
     }
-    assertCondition(catalog.source === "remote", `Expected remote model discovery, got ${catalog.source}`)
+    assertCondition(catalog.source === "cache", `Expected cache model discovery, got ${catalog.source}`)
     assertCondition(catalog.models?.some((m) => m.id === "mock-gpt-1"), "Expected mock-gpt-1 in discovered models")
+    const refreshRes = await fetch(`${sidecarUrl}/v1/provider-connections/${connectionId}/models/refresh`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, Origin: origin },
+    })
+    assertCondition(refreshRes.status === 200, `Expected connection models refresh 200, got ${refreshRes.status}`)
+    const refreshCatalog = (await refreshRes.json()) as { readonly source?: string }
+    assertCondition(refreshCatalog.source === "remote", `Expected remote refresh, got ${refreshCatalog.source}`)
 
-    // 4. Reject per-request baseURL override on gateway (security invariant)
+    // 4. Reject per-request baseURL override and provider field on the connection path (security invariants)
     const callsBeforeOverride = upstreamChatCalls
     const overrideRes = await fetch(`${sidecarUrl}/v1/chat/stream`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         baseURL: "http://127.0.0.1:9/evil",
         prompt: "Should fail before upstream",
@@ -453,19 +761,45 @@ async function runVerification(): Promise<void> {
     })
     assertCondition(overrideRes.status === 400, `Expected baseURL override 400, got ${overrideRes.status}`)
     assertCondition(upstreamChatCalls === callsBeforeOverride, "baseURL override dispatched upstream request")
+    const providerFieldRes = await fetch(`${sidecarUrl}/v1/chat/stream`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        connectionId,
+        model: "mock-gpt-1",
+        provider: providerId,
+        prompt: "Should fail with provider field",
+      }),
+    })
+    assertCondition(providerFieldRes.status === 400, `Expected provider-field rejection 400, got ${providerFieldRes.status}`)
 
-    // 5. Normal streaming chat with multibyte UTF-8 & strict HTTP 415 upstream check
+    // 4b. Unknown model on the connection must fail with 403 and never reach upstream
+    const unknownModelRes = await fetch(`${sidecarUrl}/v1/chat/stream`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        connectionId,
+        model: "not-in-connection",
+        prompt: "Should fail before upstream",
+      }),
+    })
+    assertCondition(unknownModelRes.status === 403, `Expected unknown model 403, got ${unknownModelRes.status}`)
+    assertCondition(upstreamChatCalls === callsBeforeOverride, "Unknown model dispatched upstream request")
+
+    // 5. Normal streaming chat with multibyte UTF-8 via connectionId + scoped virtual key
     const chatRes = await fetch(`${sidecarUrl}/v1/chat/stream`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         prompt: "Hello café 🚀",
       }),
     })
     assertCondition(chatRes.status === 200, `Expected chat SSE 200, got ${chatRes.status}`)
     const sseFrames = await parseSseFrames(chatRes)
+    const errorFrame = sseFrames.find((f) => f.event === "error")
+    assertCondition(!errorFrame, `Chat stream errored: ${JSON.stringify(errorFrame?.data)}`)
     const deltas = sseFrames.filter((f) => f.event === "text-delta")
     const finish = sseFrames.find((f) => f.event === "finish")
     assertCondition(deltas.length > 0 && finish !== undefined, "Missing expected text-delta or finish SSE frames")
@@ -477,7 +811,7 @@ async function runVerification(): Promise<void> {
       headers: authHeaders,
       signal: abortCtrl.signal,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         prompt: "[SLOW] stream cancel check",
       }),
@@ -498,7 +832,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         prompt: "[FAIL_UPSTREAM] error frame check",
       }),
@@ -512,7 +846,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         prompt: "reject unknown tool",
         tools: ["nonexistent_host_tool"],
@@ -524,7 +858,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         prompt: "[AGENT_FIXTURE] run echo tool",
         tools: ["fixture_echo"],
@@ -551,7 +885,7 @@ async function runVerification(): Promise<void> {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
-        provider: providerId,
+        connectionId,
         model: "mock-gpt-1",
         prompt: "[AGENT_SLOW_CANCEL] sleep and cancel",
         tools: ["fixture_echo"],
@@ -607,14 +941,37 @@ async function runVerification(): Promise<void> {
     const postDoctor = await runDoctorCheck(sidecarUrl, token)
     const fixtureDisabledCheck = await verifyFixtureDisabledWithoutFlag(repoRoot, origin)
 
+    // 8. Disconnect revokes the scoped key and vault entry, and the connection stops working
+    const disconnectRes = await fetch(`${sidecarUrl}/v1/provider-connections/${connectionId}`, {
+      method: "DELETE",
+      headers: authHeaders,
+    })
+    assertCondition(disconnectRes.status === 200, `Expected connection disconnect 200, got ${disconnectRes.status}`)
+    assertCondition(mock.state.keys.size + mock.state.virtual.size === 0, "Disconnect left upstream keys or virtual keys")
+    const chatAfterDisconnect = await fetch(`${sidecarUrl}/v1/chat/stream`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ connectionId, model: "mock-gpt-1", prompt: "After disconnect" }),
+    })
+    assertCondition(chatAfterDisconnect.status === 403, `Expected 403 after disconnect, got ${chatAfterDisconnect.status}`)
+    const modelsAfterDisconnect = await fetch(`${sidecarUrl}/v1/provider-connections/${connectionId}/models`, {
+      headers: { Authorization: `Bearer ${token}`, Origin: origin },
+    })
+    assertCondition(modelsAfterDisconnect.status === 409, `Expected models 409 after disconnect, got ${modelsAfterDisconnect.status}`)
+
     const proof = {
       runId,
       verifiedAt: new Date().toISOString(),
       sidecarPid: child.pid,
       handshake,
       doctor,
+      connectionId,
+      connectionStatus: connection.status,
       discoveredModels: catalog.models?.map((m) => m.id) ?? [],
+      connectionRefreshSource: refreshCatalog.source,
       baseUrlOverrideRejectedStatus: overrideRes.status,
+      providerFieldRejectedStatus: providerFieldRes.status,
+      unknownModelRejectedStatus: unknownModelRes.status,
       chatStreamFramesCount: sseFrames.length,
       chatStreamDeltas: deltas.length,
       cancellationTriggered: true,
@@ -630,6 +987,9 @@ async function runVerification(): Promise<void> {
       agentCancelStatus: cancelRes.status,
       agentCancelTerminalStatus: cancelRunFinish?.data.status,
       agentCancelIdempotent: idempotentCancelBody.alreadyTerminal === true,
+      disconnectStatus: disconnectRes.status,
+      chatAfterDisconnectStatus: chatAfterDisconnect.status,
+      modelsAfterDisconnectStatus: modelsAfterDisconnect.status,
       fixtureDisabledWithoutFlag: fixtureDisabledCheck,
       postTestHealth: postDoctor.healthBody,
     }
@@ -652,6 +1012,11 @@ async function runVerification(): Promise<void> {
     }
     try {
       mockUpstream.stop(true)
+    } catch (stopErr: unknown) {
+      void stopErr
+    }
+    try {
+      mockVault.server.stop(true)
     } catch (stopErr: unknown) {
       void stopErr
     }
