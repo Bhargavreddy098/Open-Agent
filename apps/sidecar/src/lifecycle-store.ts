@@ -121,7 +121,11 @@ function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${Array.from(value, canonicalJson).join(",")}]`
   if (typeof value === "object" && value !== null &&
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) {
-    const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    const entries = Object.entries(value).sort(([keyA], [keyB]) => {
+      if (keyA < keyB) return -1
+      if (keyA > keyB) return 1
+      return 0
+    })
     return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`
   }
   throw new Error("Tool arguments must be JSON values")

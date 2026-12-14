@@ -1,0 +1,397 @@
+# OpenAgent Phases 1–10 & Microsoft Freehand Integration Master Roadmap
+
+> [!IMPORTANT]
+> **REFERENCE ONLY — DO NOT IMPLEMENT CODE DIRECTLY FROM THIS DOCUMENT.**  
+> This master roadmap records the approved architecture, 5 confirmed design decisions, and full Phases 1–10 decomposition. All implementation MUST proceed sequentially through independent Spec Kit features (`013` onwards), each passing its own Specify → Plan → Tasks → Analyze → Implement → Verify gates.
+
+- **Target Branch:** `feature/freehand-integration`
+- **Pinned Upstream:** `third_party/freehand` (Microsoft FreeHand `0.1.5`, MIT, commit `67a968330f376e5b3791e2778caf27cd908c5781`)
+- **Governing Docs:** [Constitution v1.6.0](../../.specify/memory/constitution.md), [ADR 001](../adr/001-freehand-integration.md), [Feature Parity Matrix](feature-parity.md), [Frontend Architecture](../frontend-architecture.md), [Architecture Coverage Matrix](../architecture-coverage.md)
+
+---
+
+## Approved Design Decisions (Confirmed 2026-12-14)
+
+1. **WSL2 ↔ Windows Bridge Transport (Phases 5.2–5.4):** Keep Sidecar's Inference Bridge and Tool Bridge strictly bound to `127.0.0.1:0` on Windows, and provide a small stdio/pipe-backed local loopback relay in `integrations/freehand/` so NAT-mode WSL2 Freehand workers connect to local `127.0.0.1:<relay_port>` without binding `0.0.0.0` or requiring `networkingMode=mirrored`.
+2. **Production Windows Distribution Strategy (Phase 10):** Evaluate and support managed WSL2 runtime (`freehand-venv`) and/or a dedicated isolated worker container (kept separate from the Bash sandbox container over stdio `docker run -i`), never co-locating the Freehand worker and the model's Bash sandbox.
+3. **Default Agent Engine Rollout Gate (Phase 5.5 → 5.9):** Introduce `HarnessEngine` behind a runtime selector (`freehand` vs `legacy`). Keep `legacy` as default until Phase 5.9 fail-closed Sandbox + Approvals pass, then flip production Agent Mode default to `freehand` while retaining `legacy` for deterministic regression tests.
+4. **Digest-Pinned Sandbox Toolchain Image (Phase 5.8):** Build a minimal, digest-pinned Debian-slim/Ubuntu sandbox toolchain image (`openagent-sandbox-toolchain@sha256:...`) with `bash`, `git`, `python3`, `ripgrep`, `jq`, `sed`, `awk`, `coreutils`, `node`/`bun` and UID/GID `1000:1000`, keeping `PINNED_ALPINE_IMAGE` intact for existing security tests.
+5. **Slice-by-Slice Spec Kit Execution Cadence:** Deliver through independent Spec Kit features (`013` onwards), running full quality gates and updating [feature-parity.md](feature-parity.md) and [architecture-coverage.md](../architecture-coverage.md) at each slice boundary.
+
+---
+
+## Spec Kit Feature Decomposition (`013` Onwards)
+
+| Feature ID | Roadmap Scope | Primary Focus |
+|---|---|---|
+| `013-foundation-gates-and-freehand-baseline` | Phases 1–4 open gates + Phase 5.0 + Phase 5.1 | Green baseline across all packages, architecture CLI gate fix, scoped Bifrost inference & readiness verification, pinned Freehand env/lock/patch policy |
+| `014-freehand-worker-acp-and-inference-bridge` | Phases 5.2, 5.3, 5.4 | Freehand worker supervisor (`process.ts`), ACP JSON-RPC client (`acp-client.ts`), private Bifrost Inference Bridge + NAT WSL2 loopback relay |
+| `015-freehand-harness-engine-and-prompt` | Phases 5.5, 5.6 | `HarnessEngine` boundary in `AgentRunManager`, `FreehandHarnessEngine`, canonical SSE event mapping, minimal `prompt.md` adaptation |
+| `016-sandbox-toolchain-bash-and-approvals` | Phases 5.7, 5.8, 5.9 | Fail-closed `tool_bash` bridge, writable isolated working copy + Debian toolchain image, `LifecycleStore` HMAC Permission & Approval Engine |
+| `017-freehand-context-compaction-and-usage` | Phases 5.10, 5.11, 5.12 | Three-state `transcript.json` sync & validation, optional compaction & overflow recovery, unknown-vs-zero usage/context meters |
+| `018-freehand-sessions-rewind-and-reliability` | Phases 5.13, 5.14, 5.15 | SQLite v2 durable session mapping, fork/search/trash, conflict-safe snapshots/undo/rewind, aligned budgets & crash recovery |
+| `019-freehand-switching-steering-skills-mcp` | Phases 5.16, 5.17, 5.18, 5.19, 5.20 | Model/connection switching, steering & queued messages, `SKILL.md` trust-gated discovery, MCP integration, multimodal `@` attachments |
+| `020-workbench-backend-services` | Phase 6 (6.1–6.7) | Workspace manager, Files/Diff/Git services (`gitflow.py`), multi-tab PTY terminal, isolated Web Preview, redacted export & activity |
+| `021-desktop-agent-and-workbench-ui` | Phase 7 (7.1–7.22) | React + Astryx `@astryxdesign/core/*` Agent UX, approval dialog, Workspace/Files/Diff/Git/Preview panels, Terminal drawer, Settings, WCAG 2.2 AA & WebView2 verification |
+| `022-performance-hardening-and-packaging` | Phases 8, 9, 10 + Phase 4 parallel gateway packaging | Benchmarks, adversarial security verification, Windows production packaging (sidecar + Bifrost + Freehand runtime) & first-run doctor |
+
+---
+
+## Goal Description
+
+Integrate Microsoft Freehand (`0.1.5`, MIT) into OpenAgent as the authoritative **Agent-mode harness** by reusing Microsoft's Python runtime via **Agent Client Protocol v1 (`freehand acp`)** and small, auditable integration adapters—**without rewriting Freehand in TypeScript** and **without running nested agent loops**.
+
+- **Chat mode** continues using `@openagent/ai` (`POST /v1/chat/stream` -> Bifrost).
+- **Agent mode** delegates the agent loop, editable transcript context, compaction, overflow recovery, and retry logic to Microsoft Freehand, while OpenAgent retains exclusive authority over:
+  - Run lifecycle, limits, cancellation, and SQLite persistence (`AgentRunManager`, `LifecycleStore`)
+  - Credential storage and LLM gateway routing (`SidecarSecretVault`, `ProviderConnectionService`, Bifrost `x-bf-vk`)
+  - Isolated command execution and workspace diff approval (`SandboxManager`, `DockerSandboxBackend`)
+  - Desktop presentation (`apps/desktop` with React 19 + `@astryxdesign/core/*` + Tauri v2 WebView2)
+
+### Baseline & Phase Numbering Alignment
+
+Inspection of `feature/freehand-integration` confirms OpenAgent's **Phases 1–4** core foundations are implemented (with specific open gates/parallel work tracked below), and **Phase 5.1** dependency pinning has started at commit `6b918c1` *(note: [integrations/freehand/README.md](../../integrations/freehand/README.md) informally labeled that Freehand setup step "OpenAgent Phase 1: dependency and locked environment"; in the project-wide roadmap below it corresponds to **Phase 5.1**)*.
+
+| Asset | Verified State | Location |
+|---|---|---|
+| Phases 1–4 Foundations | AI SDK (`001`–`002`, `012`), Desktop/Sidecar/Astryx (`003`–`005`, `008`–`009`, `011`), SQLite/Sandbox/Arch (`006`–`007`, `010`), Bifrost scoped `x-bf-vk` (`785385c`–`9241a0b`) | `packages/ai/`, `apps/sidecar/`, `apps/desktop/`, `specs/` |
+| Git submodule | Pinned to `67a968330f376e5b3791e2778caf27cd908c5781` | `third_party/freehand` |
+| Pinned runtime docs | WSL2 Ubuntu `~/freehand-venv` (CPython 3.12.16, `uv` 0.13.15, `uv.lock` intact); `freehand acp` `initialize` verified; `test_acp.py` 18/18 passing | [README.md](../../integrations/freehand/README.md), [VERSION](../../integrations/freehand/VERSION) |
+| ADR & Parity Matrix | ADR 001 accepted; 33 capabilities tracked | [001-freehand-integration.md](../adr/001-freehand-integration.md), [feature-parity.md](feature-parity.md) |
+| Governance baseline | `readiness.sandboxIntegrated: false`, `permissionEnginePresent: false`, `realToolsEnabled: false` | [layers.json](../architecture/layers.json), [ownership.json](../architecture/ownership.json) |
+
+---
+
+## Global Constraints & Invariants
+
+1. **Single Agent Loop:** `AgentRunManager` owns run lifecycle/SSE/limits; Freehand owns the model/tool loop. Never nest an `@openagent/ai` tool loop inside Freehand or vice versa.
+2. **Fail-Closed Sandbox:** Freehand's native `subprocess.Popen` in `runtime/agent.py:1502-1583` (`tool_bash`) MUST NEVER execute directly in OpenAgent production mode. Every Bash call routes through OpenAgent validation -> `LifecycleStore` approval policy -> `SandboxManager.executeInRun()`. `pre_bash_hook` alone is not a sandbox.
+3. **Credential Isolation:** Freehand MUST NEVER receive upstream API keys, Bifrost virtual keys (`x-bf-vk`), or Bifrost management credentials. Freehand sends only an ephemeral per-worker token to the sidecar's private inference bridge; the bridge injects `x-bf-vk` in memory when forwarding to Bifrost.
+4. **Three Independent State Boundaries:**
+   - **Active model context** (`transcript.json`): Owned by Freehand; model-editable via validated sync only.
+   - **User-visible conversation history** (`LifecycleStore` SQLite): Owned by OpenAgent; NEVER deleted or rewritten by model transcript edits.
+   - **Host security/permission/sandbox policy**: Owned by OpenAgent host; NEVER readable or editable by the model or `FREEHAND_HOME` exposure.
+5. **Architectural Boundaries (Constitution I–VIII, `scripts/lint.ts`):**
+   - `packages/ai`: zero React/DOM/Tauri.
+   - `apps/sidecar`: strict ESM TypeScript (`strict: true`, zero `any`, zero `var`, zero `require()`, zero silent `catch {}`), bound strictly to `127.0.0.1:0`.
+   - `apps/desktop`: zero `@openagent/ai` imports, zero raw secret storage, exclusive `@astryxdesign/core/*` UI primitives (no raw `<button>`, `<input>`, `<textarea>`, `<select>`, `<dialog>`), Tailwind restricted to layout glue, verified in actual Tauri v2 WebView2 runtime.
+   - `apps/desktop/src-tauri`: least-privilege Rust IPC (`Result<T, TypedError>`, zero `.unwrap()`/`.expect()`/`panic!`).
+6. **Governance Gates:** Every vertical slice must update `docs/freehand/feature-parity.md`, `docs/architecture-coverage.md` (`FE01`–`FE17`, `AI01`–`AI16`; note `ARCH01`–`ARCH12` shorthand maps into the canonical 33-row `FE01`–`FE17` + `AI01`–`AI16` schema under `FE01` and `layers.json`/`ownership.json`/`contracts.json`), and `docs/architecture/{layers,ownership,contracts}.json` when boundaries/routes/events change.
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TD
+    UI["OpenAgent Desktop (React 19 + Astryx + Tauri v2)"] -->|"Authenticated HTTP / SSE (127.0.0.1:0)"| Sidecar["OpenAgent Sidecar (Bun / TypeScript)"]
+    Sidecar -->|"Chat Mode (/v1/chat/stream)"| AISDK["@openagent/ai (ChatCompletions)"]
+    Sidecar -->|"Agent Mode (/v1/agent/run)"| Engine["HarnessEngine (AgentRunManager)"]
+    Engine -->|"ACP JSON-RPC (stdin/stdout) + Extension Seams"| Worker["Freehand Worker (Python 3.12 / WSL2 or Linux Runtime)"]
+    Worker -->|"Bearer ephemeral token (openai-chat)"| InfBridge["Private Inference Bridge (Sidecar 127.0.0.1)"]
+    InfBridge -->|"Vault lookup -> x-bf-vk + pinned model"| Bifrost["Bifrost Gateway"]
+    AISDK -->|"x-bf-vk"| Bifrost
+    Worker -->|"Bridged tool_bash request (fail-closed)"| ToolBridge["Tool & Permission Bridge (Sidecar)"]
+    ToolBridge -->|"Approval + HMAC fingerprint"| SQLite["LifecycleStore (SQLite)"]
+    ToolBridge -->|"Execute in isolated copy"| SandboxMgr["SandboxManager / DockerSandboxBackend"]
+    SandboxMgr -->|"RW working copy + --network none + RO rootfs"| Container["Docker Sandbox Container"]
+    Container -->|"Validated diff -> user approval"| Workspace["Authorized Host Workspace"]
+```
+
+### Inference & Bash Bridge Flow
+
+```mermaid
+sequenceDiagram
+    participant UI as "Desktop UI"
+    participant RM as "AgentRunManager"
+    participant FH as "Freehand Worker (ACP)"
+    participant IB as "Inference Bridge"
+    participant BF as "Bifrost Gateway"
+    participant TB as "Tool Bridge + LifecycleStore"
+    participant SB as "Docker Sandbox"
+
+    UI->>RM: "POST /v1/agent/run (connectionId, model, sessionId)"
+    RM->>TB: "Provision isolated writable copy + sandbox container"
+    RM->>IB: "Mint ephemeral worker token scoped to connectionId + model"
+    RM->>FH: "session/new or session/load + session/prompt"
+    FH->>IB: "POST /chat/completions (Authorization: Bearer <ephemeral>)"
+    IB->>IB: "Verify token, reject model/endpoint overrides, resolve x-bf-vk from vault"
+    IB->>BF: "POST /chat/completions (x-bf-vk: <scoped-vk>, model: providerId/model)"
+    BF-->>IB: "SSE chunks (text, reasoning, tool_calls, usage)"
+    IB-->>FH: "OpenAI Chat Completions SSE"
+    FH-->>RM: "session/update (agent_message_chunk, agent_thought_chunk, tool_call)"
+    RM-->>UI: "Canonical SSE (text-delta, reasoning-delta, tool-call)"
+    FH->>TB: "Bridged tool_bash(command, description, timeout_s)"
+    TB->>TB: "Validate schema, clamp timeout, check host policy & approval"
+    alt "Approval required"
+        TB-->>UI: "SSE approval-requested"
+        UI->>TB: "POST /v1/approvals/:id/decisions"
+    end
+    TB->>SB: "Sync transcript -> SandboxManager.executeInRun() -> sync edited transcript"
+    SB-->>TB: "stdout/stderr, exitCode, durationMs"
+    TB-->>FH: "Bounded tool output (large output saved as controlled artifact)"
+    FH-->>RM: "session/update (tool_call_update) + prompt result"
+    RM-->>UI: "run-finish (single terminal event)"
+```
+
+---
+
+## Review Focus (Top Edge Cases & Failure Modes)
+
+1. **WSL2 CRLF / Git PATH / OneDrive I/O artifacts (`integrations/freehand/README.md` blockers):** Commands spawned inside WSL2 against `/mnt/c/...` inherit Windows `git.exe` ahead of `/usr/bin/git` unless `PATH=/usr/bin:/bin:...` is explicitly enforced in the worker/sandbox env, and CRLF line endings break shell scripts; tests must pin LF and Linux `git`.
+2. **NAT WSL2 Loopback Isolation:** Freehand inside WSL2 failing to reach Windows `127.0.0.1` inference/tool bridge ports; pin with a cross-boundary loopback relay integration test using a mock HTTP upstream.
+3. **Nested Loop / Duplicate Execution & Terminal Event Races:** Cancelling a run mid-tool-call or mid-model-stream must abort both the ACP worker (`session/cancel`), the Bifrost HTTP request, and the Docker `exec` process (`SandboxManager`), emitting **exactly one** terminal `run-finish` event and never leaving zombie `freehand` or container processes.
+4. **Transcript Edit Tampering & Tool-Pair Corruption:** Model editing `transcript.json` via Bash to inject fake system/policy state, delete current-turn tool results, or emit malformed JSON/orphaned tool calls; pin with negative fixtures verifying host policy immutability, `repair_tool_pairs()`, and rollback to last accepted transcript.
+5. **Approval Replay & Workspace Escape:** Approving a Bash command once and replaying with mutated arguments/run/session, or using symlinks/junctions inside the writable working copy to escape `/workspace` or apply unapproved diffs back to the host workspace; pin with HMAC binding tests and `DockerSandboxBackend` symlink/diff-apply adversarial tests.
+
+---
+
+## Proposed File & Module Structure (Core VIII Ownership)
+
+| Module / Path | Responsibility | Public Entry | Explicit Non-Responsibilities | Layer |
+|---|---|---|---|---|
+| `third_party/freehand/` | Pinned upstream Microsoft Freehand `0.1.5` source (`67a96833...`) | `freehand acp` CLI | No OpenAgent credentials, no Electron/UI, no direct host Bash | Upstream Dep |
+| `integrations/freehand/` | Python adapter package, env-gated patch series (`patch-series.json`), runtime config, locked requirements | `integrations/freehand/adapter/` | No TypeScript business logic, no direct secrets | Integration Adapter |
+| `apps/sidecar/src/harness/` | Engine-agnostic `HarnessEngine` contract, Zod/runtime schemas, lifecycle adapter | `harness/index.ts` | Does not own HTTP routes or SQLite schema | Sidecar |
+| `apps/sidecar/src/harness/freehand/` | `process.ts`, `acp-client.ts`, `adapter.ts`, `event-mapper.ts`, `inference-bridge.ts`, `tool-bridge.ts`, `session-mapping.ts` | `harness/freehand/index.ts` | Never talks to React/Tauri; never holds raw upstream keys | Sidecar |
+| `apps/sidecar/src/workspace/` | Isolated writable working copy manager, diff inspector, approved patch applicator, file/git/preview services | `workspace/index.ts` | Never mounts real workspace RW into Docker | Sidecar |
+| `apps/sidecar/src/permissions/` | Host permission policy, approval gate connected to `LifecycleStore`, persistent scoped rules | `permissions/index.ts` | Never parses UI state; never relies on prompt text for security | Sidecar |
+| `apps/sidecar/src/terminal/` | User-controlled PTY manager (distinct from agent Bash tool) | `terminal/index.ts` | Never mixes user PTY with agent execution | Sidecar |
+| `apps/desktop/src/features/agent/` | Agent mode controls, steering queue, context/usage meter projections | `features/agent/index.ts` | Zero `@openagent/ai`, zero direct fetch/IPC | Presentation |
+| `apps/desktop/src/features/workspace/` | Workspace switcher, Files tree/preview, Changes/diff review, Git panel, Terminal drawer, Web preview | `features/workspace/index.ts` | No direct `fs`/shell; transport via `sidecar-client.ts` only | Presentation |
+| `apps/desktop/src/features/approvals/` | Approval request dialog & audit history UI | `features/approvals/index.ts` | Cannot bypass sidecar HMAC fingerprint or expiry | Presentation |
+| `apps/desktop/src/features/usage/` | Usage & cost dashboard (unknown != zero) | `features/usage/index.ts` | Never fabricates missing token/cost data | Presentation |
+
+---
+
+## Complete Phased Implementation Roadmap (Phases 1–10)
+
+### Master Roadmap Overview (Phases 1–10)
+
+| Phase | Scope | Current Status | Remaining / Integration Deliverables |
+|---|---|---|---|
+| **Phase 1** | Core `@openagent/ai` SDK, protocols, tools, caching (`001`, `002`, `012`) | **Implemented** (59/59 offline tests) | Retain for Chat mode (`/v1/chat/stream`); prohibit adding a duplicate agent loop inside `@openagent/ai` |
+| **Phase 2** | Tauri v2 shell, Bun sidecar, provider auth & Astryx Workbench UI (`003`–`005`, `008`–`009`, `011`) | **Implemented with open runtime/test items** | Resolve pre-existing desktop test assertion failures & `008` WebView2 baseline/Visual Deviation sign-off |
+| **Phase 3** | SQLite persistence (`006`), Hardened Sandbox (`007`), Architecture boundaries (`010`) | **Implemented with deferred Phase 5 seams** | Fix `scripts/architecture/` CLI/typecheck gate; flip `layers.json` readiness & resolve `ownership.json` deferred entries (`harness-orchestration`, `permission-decisions`, `workspace-runtime`); keep Linux sandbox check open until Linux target |
+| **Phase 4** | Bifrost LLM gateway, scoped `x-bf-vk` keys, `ProviderConnectionService`, `connectionId` resolver | **Core implemented; gateway packaging parallel** | Automatic Bifrost gateway installation/supervision/distribution + live gateway & fresh Tauri vault acceptance (`docs/provider-connections.md`) |
+| **Phase 5.0–5.3** | Baseline lock, Freehand submodule/Python adapter, worker supervision, ACP client | **5.1 partial (`6b918c1`)** | Complete 5.0 baseline snapshot, `integrations/freehand` adapter/locks, `process.ts`, `acp-client.ts` |
+| **Phase 5.4** | Private Inference Bridge -> Bifrost `x-bf-vk` | **Planned** | Ephemeral token bridge, `openai-chat` pinning, SSE/usage/cancel, NAT WSL2 relay |
+| **Phase 5.5–5.6** | `HarnessEngine` boundary, `FreehandHarnessEngine`, minimal `prompt.md` | **Planned** | Refactor `AgentRunManager`, preserve `LegacySdkEngine` tests, adapt `prompt.md` |
+| **Phase 5.7–5.9** | Single Bash bridge, writable working-copy sandbox, Permission & Approval Engine | **Planned** | Fail-closed `tool_bash` bridge, digest-pinned toolchain image, `LifecycleStore` HMAC approvals |
+| **Phase 5.10–5.12** | Model-managed `transcript.json`, optional compaction, usage & context meters | **Planned** | Three-state boundary sync, overflow recovery, unknown-vs-zero telemetry |
+| **Phase 5.13–5.15** | SQLite v2 session mapping, checkpoints/undo/rewind, reliability & budgets | **Planned** | Durable run↔session mapping, conflict-safe rewind, crash/limit recovery |
+| **Phase 5.16–5.20** | Model switching, steering/queue, `SKILL.md`, MCP, multimodal `@` inputs | **Planned** | ACP extension methods, trust-gated skills/MCP, magic-byte image/attachment handling |
+| **Phase 6 (6.1–6.7)** | Complete workbench backend (Workspace, Files, Diff, Git, PTY, Preview, Export) | **Planned** | `apps/sidecar/src/{workspace,terminal}/` routes wrapping `gitflow.py`/`export.py`/`stats.py` |
+| **Phase 7 (7.1–7.22)** | Premium React + Astryx (`@astryxdesign/core/*`) frontend integration | **Planned** | Agent/Workspace/Approvals/Usage panels, Terminal drawer, Web Preview, WCAG 2.2 AA, WebView2 verification |
+| **Phase 8** | Performance optimization & benchmarking | **Planned** | Worker reuse, <5ms bridge TTFB, 1000-delta SSE burst, virtualized tree/diff/logs |
+| **Phase 9** | Security hardening & adversarial verification | **Planned** | Prompt injection, transcript tampering, approval replay, symlink escape, iframe origin tests |
+| **Phase 10** | Windows Desktop packaging & distribution | **Planned** | Bundled sidecar + Bifrost + managed WSL2/worker-container runtime + first-run doctor |
+
+---
+
+### Phases 1–4 — Foundation Verification, Open Gates & Parallel Completion
+
+#### Phase 1 — Core AI SDK & Text Protocols (`packages/ai`)
+- **Verified Implemented:** `001-core-ai-sdk`, `002-text-protocols-tools-caching`, and `012-packages-constitution-refactor` (`Effect` internals isolated from Promise root, `AI.make()`, `ChatCompletions`, `bifrost` provider using `x-bf-vk`, `Secret` redaction, `AIError`, `ai.loop`/`ai.stream`/`ai.collect`).
+- **Phase 1 Actions Required:**
+  - **1.1 Preserve Chat-mode authority:** Keep `POST /v1/chat/stream` on `@openagent/ai` `AI.make()` + `bifrost`.
+  - **1.2 Enforce zero-nested-loop boundary:** Do NOT build a Freehand-style agent harness inside `packages/ai`; keep `packages/ai` strictly UI-agnostic with green `bun run --cwd packages/ai build:types` and `bun test packages/ai/test`.
+
+#### Phase 2 — Desktop Shell, Bun Sidecar, Provider Auth & Astryx Workbench UI (`apps/sidecar`, `apps/desktop`, `src-tauri`)
+- **Verified Implemented:** `003-desktop-sidecar-shell`, `004-provider-lifecycle-auth`, `005-chat-auth-hardening`, `005-swiss-workbench-ui`, `008-desktop-brand-foundation`, `009-frontend-design-foundation`, `011-apps-skill-conformance`.
+- **Phase 2 Open Gates to Close:**
+  - **2.1 Pre-existing Desktop test failures:** Audit and resolve the pre-existing `apps/desktop/test` assertion failures recorded in [architecture-coverage.md](../architecture-coverage.md) (`010` / `011` notes) so `bun test apps/desktop/test` is 100% green as a reliable regression gate for Phase 7.
+  - **2.2 Native Desktop Runtime & Visual Baseline (`008`):** Unblock/record the Tauri v2 WebView2 native performance baseline (previously blocked by Windows error `0xc5585011`) and formally sign off the [008 Visual Deviation Register](../../specs/008-desktop-brand-foundation/visual-review.md) before modifying Workbench chrome in Phase 7.
+  - **2.3 Rust Shell Gates:** Confirm `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test` (`14/14`) remain green and least-privilege IPC commands (`get_sidecar_connection`, `get_sidecar_status`, `restart_sidecar`, `open_external_url`) remain authoritative.
+
+#### Phase 3 — Durable Persistence, Hardened Sandbox & Architecture Boundaries (`006`, `007`, `010`)
+- **Verified Implemented:** `LifecycleStore` (`lifecycle.sqlite`), `handleLifecycleRoutes`, `SandboxManager`, `DockerSandboxBackend` (verified Windows + Kiri at `2121e02`), `SnapshotSource`, and `docs/architecture/{layers,ownership,contracts}.json`.
+- **Phase 3 Open Gates to Close:**
+  - **3.1 Architecture CLI & `tsconfig.scripts.json`:** Fix the placeholder/exit-path issue in `scripts/architecture/check.ts` noted in [006 verification-report.md](../../specs/006-durable-state-persistence/verification-report.md) so automated layer/ownership/contract checks run cleanly alongside `bun run typecheck` and `bun run lint`.
+  - **3.2 Governance Gate Progression (`layers.json` & `ownership.json`):** Keep `layers.json` `readiness.realToolsEnabled: false` until Phase 5.7–5.9 satisfies all three `requiredBeforeRealTools` prerequisites (`sandbox-sole-authority-wired`, `permission-decision-seam`, `workspace-runtime`) and promotes `harness-orchestration`, `permission-decisions`, and `workspace-runtime` in `ownership.json` from `deferred` to `implemented`.
+  - **3.3 Linux Sandbox Qualification:** Keep native Linux `/proc/self/fd` descriptor-pinned staging & container verification explicitly tracked as an open requirement prior to any native Linux host release (WSL2 + Docker Desktop on Windows is the active target).
+
+#### Phase 4 — Bifrost LLM Gateway & Connection-Scoped Inference
+- **Verified Implemented:** `apps/sidecar/src/gateway/bifrost/*` (management client, provider catalog, custom providers, key management, model discovery, scoped virtual keys `x-bf-vk`), `SqliteConnectionStore`, `ProviderConnectionService` (`connect`, `rotate`, `refreshModels`, `resolveCredential`, `disconnect`, `recoverConnection`), `model-resolver.ts` (`connectionId` enforcement, rejecting `baseURL`/`provider` overrides), and `verify-sidecar.ts` (`9241a0b`).
+- **Phase 4 Remaining & Parallel Work (Prerequisite for Phase 5.4 Live Inference):**
+  - **4.1 Automatic Bifrost Gateway Installation, Supervision & Distribution (parallel track):** Implement managed Bifrost binary/container provisioning, startup/health supervision, and management credential bootstrap so users do not manually launch Bifrost outside OpenAgent (can proceed in parallel with Phase 5.0–5.3).
+  - **4.2 Live Gateway & Native Vault Acceptance:** Run `bifrost-management.live.test.ts` and `bifrost-management-workflow.live.test.ts` against a real Bifrost instance, and complete the native Tauri acceptance check in [provider-connections.md](../provider-connections.md) (fresh Tauri launch -> connect provider -> Chat inference after reopen -> rotate -> disconnect revocation).
+  - **4.3 Scoped Inference Pre-Flight:** Confirm `connectionId` + `resolveCredential(id, model)` never falls back to a global `BIFROST_VIRTUAL_KEY`, establishing the exact credential-resolution seam that Phase 5.4's `InferenceBridge` consumes.
+
+---
+
+### Phase 5.0 — Baseline Preservation & Foundation Verification (Steps 5.0.1–5.0.7)
+
+- **5.0.1 Dedicated integration branch:** Confirm `feature/freehand-integration` is clean and synchronized; stash/commit any unrelated dirty state cleanly.
+- **5.0.2 Save current test baseline:** Run and record exact counts/hashes in `docs/freehand/baseline-5.0.md` for `typecheck`, `build:types`, `lint`, per-package `bun test`, desktop build + Astryx doctor, and `cargo fmt/clippy/test`.
+- **5.0.3 Verify Bifrost scoped inference:** Run `bifrost-resolver.test.ts`, `bifrost-virtual-keys.test.ts`, `bifrost-model-discovery.test.ts`, and `provider-connections.test.ts`.
+- **5.0.4 Update obsolete Sidecar verification harness:** Audit `scripts/` and `.agents/skills/verify-openagent/SKILL.md` so all offline/live sidecar smoke checks use `connectionId` + Bifrost (`9241a0b`).
+- **5.0.5 Verify gateway readiness:** Confirm gateway health/readiness check path and error normalization (`GATEWAY_NOT_CONFIGURED` / `GATEWAY_UNAVAILABLE`).
+- **5.0.6 Record architecture decisions:** Cross-check ADR 001 against Constitution v1.6.0 (`Core VIII`) and `docs/architecture/{layers,ownership,contracts}.json`.
+- **5.0.7 Preserve Chat & Agent regression suites:** Tag `sidecar.test.ts`, `agent.test.ts`, `chat-session.test.tsx`, `chat-streaming.test.tsx`, and `agent-run.test.tsx` as non-negotiable regression gates.
+
+---
+
+### Phase 5.1 — Upstream Freehand Dependency & Patch Policy (Steps 5.1.1–5.1.10)
+
+- **5.1.1–5.1.4 Submodule & Licensing:** Verify `third_party/freehand` at `67a968330f376e5b3791e2778caf27cd908c5781`, `LICENSE` (MIT), and `THIRD_PARTY_NOTICES.md` remain intact and unmodified on disk.
+- **5.1.5–5.1.8 Python Runtime, Lock & WSL2 Offline Suite:**
+  - Create `integrations/freehand/requirements.lock.txt` (`uv export --frozen --no-emit-project` from `third_party/freehand/uv.lock`).
+  - Create `integrations/freehand/scripts/verify-freehand-env.sh` enforcing `PATH=/usr/bin:/bin:...`, LF line endings, CPython `>=3.10`, and `freehand --version == freehand 0.1.5`.
+  - Run deterministic offline subset (`pytest tests/test_acp.py ...`) cleanly in WSL2.
+- **5.1.9–5.1.10 Version & Patch Series Policy:**
+  - Prefer an **entrypoint adapter wrapper** (`integrations/freehand/worker.py`) that imports `freehand.acp` and installs documented hooks/subclasses at startup (`OPENAGENT_BRIDGE_MODE=1`) so `third_party/freehand` remains clean, falling back to `integrations/freehand/patches/` + `patch-series.json` only where internal functions cannot be wrapped cleanly.
+
+---
+
+### Phase 5.2 — Freehand Worker Process Supervision (`apps/sidecar/src/harness/freehand/process.ts`) (Steps 5.2.1–5.2.13)
+
+- **5.2.1–5.2.5:** Typed `FreehandWorkerConfig`, trusted executable resolution (no implicit PATH lookup), `shell: false`, isolated `FREEHAND_HOME` under sidecar data dir (ACL-restricted, never `~/.freehand` or model-visible workspace), strict filtered env allowlist (strip all upstream API keys / `BIFROST_*` / `DOCKER_*`).
+- **5.2.6–5.2.13:** Separate `stdout` ACP protocol from `stderr` redacted diagnostic ring-buffer; ACP `initialize` health/version handshake (`protocolVersion === 1`, `freehand 0.1.5`); startup timeout; graceful shutdown; forced process-tree termination (Windows `wsl.exe` + WSL PID cleanup); crash detection & pending-RPC rejection; single-owner worker lock; sidecar restart orphan cleanup.
+
+---
+
+### Phase 5.3 — ACP Communication Layer (`apps/sidecar/src/harness/freehand/acp-client.ts`) (Steps 5.3.1–5.3.15)
+
+- **5.3.1–5.3.15:** TypeScript contracts + runtime JSON-RPC 2.0 validation; newline-delimited parser (`MAX_FRAME_BYTES = 16 MiB`); monotonic request ID correlation & pending map; `initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`, `session/update`; bounded line buffer & backpressure awareness (`Stdio.STALL_S = 5`); malformed-frame recovery & disconnect cleanup.
+
+---
+
+### Phase 5.4 — Private Inference Bridge to Bifrost (`apps/sidecar/src/harness/freehand/inference-bridge.ts`) (Steps 5.4.1–5.4.20)
+
+- **5.4.1–5.4.8:** Reuse `connectionId` & `resolveCredential(connectionId, model)` lazily; host dedicated loopback `Bun.serve` on `127.0.0.1:0` (+ NAT WSL2 stdio/pipe local relay); mint per-worker ephemeral bearer token; validate via `timingSafeEqual`; strip `Authorization` and inject `x-bf-vk`; configure Freehand explicitly with `provider: "openai-chat"` (bypassing Freehand `gateway` heuristics) and overwrite `body.model = "${providerId}/${pinnedModel}"` server-side.
+- **5.4.9–5.4.20:** Proxy OpenAI Chat Completions SSE preserving `tool_calls`, `reasoning_content`/`reasoning_details`, and `usage` (`cached_tokens`, `cache_write_tokens`, `reasoning_tokens`); normalize errors + `Retry-After` without secret leaks; propagate `AbortSignal`; enforce request/cost budgets; revoke token on disconnect; handle connection rotation; reject `baseURL`/model overrides and global key fallback; test OpenAI, Anthropic, Gemini, and custom fixtures.
+
+---
+
+### Phase 5.5 — Agent Runtime Engine Boundary & Integration (Steps 5.5.1–5.5.12)
+
+- **5.5.1–5.5.3:** Extract `AgentExecutionEngine` interface from `AgentRunManager`; keep existing `@openagent/ai` loop as `LegacySdkEngine` for regression tests; retain run IDs, limits, timers, `LifecycleStore`, SSE, and `cancelRun`/`disposeAll` in `AgentRunManager`.
+- **5.5.4–5.5.12:** Implement `FreehandHarnessEngine` reusing `POST /v1/agent/run` and `/v1/agent/runs/:runId/cancel`; durable `sessionId` <-> Freehand `sessionId` mapping; `event-mapper.ts` canonical SSE translation; normalized terminal statuses with **exactly one** `run-finish` per run; prohibit nested loops; flip default engine to `freehand` after Phase 5.9 verification.
+
+---
+
+### Phase 5.6 — Minimal System Prompt & Instructions (Steps 5.6.1–5.6.9)
+
+- Preserve `third_party/freehand/src/freehand/prompt.md`; substitute `{transcript_path}` with sandbox-visible `/openagent-context/transcript.json`; document actual sandbox capabilities & clamped timeouts; preserve model-managed strategy; inject trusted workspace metadata; load `AGENTS.md`/`CLAUDE.md` only for trusted workspaces; lazy skill index; `progress_updates: false` by default.
+
+---
+
+### Phase 5.7 — Single Bash Tool Bridge (`tool_bash`) (Steps 5.7.1–5.7.18)
+
+- Reuse upstream `bash` schema (`command`, `description`, `timeout_s?`); validate JSON/types; fail-closed Python `tool_bridge.py` (`OPENAGENT_TOOL_BRIDGE_URL`, zero fallback to `subprocess.Popen`); clamp `timeout_s` to host policy; stream incremental `tool-output` SSE; middle-truncate output + save oversized logs as controlled session artifacts; propagate `AbortSignal` and reap detached container processes on disposal.
+
+---
+
+### Phase 5.8 — Isolated Writable Sandbox & Toolchain Image (Steps 5.8.1–5.8.20)
+
+- Reuse `SandboxManager` + `DockerSandboxBackend`; add digest-pinned Debian-slim/Ubuntu `PINNED_TOOLCHAIN_IMAGE` (`bash`, `git`, `python3`, `ripgrep`, `jq`, `sed`, `awk`, `coreutils`, `node`, `bun`, UID/GID `1000:1000`) while keeping `PINNED_ALPINE_IMAGE`; clone verified `SnapshotSource` into host-owned writable working copy (`rw` mount strictly for working copy, never host project); preserve `--read-only` rootfs, `--cap-drop ALL`, `--security-opt no-new-privileges`, `seccomp: builtin`, `--user 1000:1000`, bounded `noexec` tmpfs, `--network none` default; diff inspection & approved patch apply; cleanup & leaked container reaping.
+
+---
+
+### Phase 5.9 — Permission & Approval Engine (Steps 5.9.1–5.9.14)
+
+- Effect-based `PermissionPolicy` (not regex-only); wire `ApprovalGate` to `LifecycleStore` HMAC-SHA256 `approvalFingerprint`; exact action preview; `approve_once`, `deny`, `approve_scoped` (SQLite persistent rules with expiry); pending cancellation on abort; one-shot replay prevention; restart recovery & audit history.
+
+---
+
+### Phase 5.10 — Model-Managed Context Synchronization (Steps 5.10.1–5.10.14)
+
+- Reuse `Agent.save_transcript()`, `Agent.load_transcript_if_edited()`, `Agent.repair_tool_pairs()`; expose copy of `transcript.json` at `/openagent-context/transcript.json` (never exposing `FREEHAND_HOME`); validate JSON, current-turn tool results, and tool-call pairing; reject & restore last accepted transcript on corrupt edits; emit `context-edited`; never mutate `LifecycleStore.messages` or alter host policy; preserve `image_part`.
+
+---
+
+### Phase 5.11 — Optional Compaction & Overflow Recovery (Steps 5.11.1–5.11.13)
+
+- Reuse `runtime/compaction.py`; `compaction.enabled = false` by default; configurable model thresholds, context reservation, recent-message & tool-pair preservation; archive pre-compaction context; emit `compaction-start` / `compaction-finish` with token usage; overflow recovery & last-resort compaction; safe cancellation & `context_full` terminal state.
+
+---
+
+### Phase 5.12 — Usage & Context Meter Accounting
+
+- Bridge `Agent.account()`, `Agent.status_line()`, and `modelmetadata.py`: input/output/cached/cache-write/reasoning tokens, current context size & window, utilization, context edits, model/Bash call counts, estimated/provider cost (`costSource`), elapsed/model/tool latency, budget remaining, compaction usage — strictly distinguishing unknown (`undefined`) from `0`.
+
+---
+
+### Phase 5.13 — Session Management & SQLite Durability (Steps 5.13.1–5.13.15)
+
+- SQLite `user_version = 2` migration: durable `freehand_session_id` mapping, title/auto-title, pin, archive, FTS/indexed search, session fork (`session.py` + SQLite), soft trash/restore, confirmed permanent deletion, metadata validation, concurrent session isolation.
+
+---
+
+### Phase 5.14 — Checkpoints, Undo & Rewind (Steps 5.14.1–5.14.14)
+
+- Coordinate `snapshots.py` with working copy & host workspace: pre/post-turn snapshots, changed-file diff preview, undo previous turn, rewind conversation-only vs conversation+code, restore removed files, preserve unrelated user changes, detect overlapping conflicts & require confirmation, pre-rewind recovery snapshot, recover interrupted sessions.
+
+---
+
+### Phase 5.15 — Error Handling, Budgets & Reliability (Steps 5.15.1–5.15.21)
+
+- Align Freehand runtime retries/recoveries with host limits (cancel, request/command/run timeouts, max model calls, cost/token budgets, rate-limit `Retry-After`, bounded retries, stream stall/interruption, empty response, invalid tool args, `strip_images`, `strip_reasoning`, overflow, auth errors, safety refusal, worker/sidecar crash recovery with **zero automatic replay** of uncertain side effects).
+
+---
+
+### Phase 5.16–5.20 — Advanced Freehand Capabilities
+
+- **5.16 Model Switching & Settings:** ACP extension `openagent/session/configure` (`switch_api`, `reasoning_effort`, `max_output_tokens`, `service_tier`, validated `model_options`), re-pinning Inference Bridge `{ connectionId, model }`, clearing stale reasoning state across provider switches, favorite/recent models, verified-vs-unknown capability/pricing metadata.
+- **5.17 Steering & Queued Messages:** ACP extensions `openagent/session/steer`, `queue_edit`, `queue_withdraw`; SQLite `queued_messages` persistence; clear delivered vs queued state; cancellation cleanup.
+- **5.18 Skills System:** Reuse Freehand `SKILL.md` discovery (user + trusted project skills only); `/v1/skills` CRUD + trust toggle; canonical path validation; **no automatic install-script execution**; duplicate-name resolution & `/skill` invocation.
+- **5.19 MCP Integration:** Reuse `mcp.py` & `acp_mcp.py` (stdio & streamable HTTP, pagination, discovery, invocation, cancellation, crash recovery); secrets in `SidecarSecretVault`; session-scoped isolation; OpenAgent `PermissionPolicy` gating external MCP effects.
+- **5.20 Multimodal Inputs & `@` Attachments:** Reuse `inputs.py` & `acp.py` `content()` (PNG/JPEG/GIF/WebP magic-byte sniff, max 8 images, `resource`, `resource_link`); drag-drop, paste, `@file:line` references, size/type limits, persistence, image token accounting, unsupported-vision warnings.
+
+---
+
+### Phase 6 — Complete Developer Workbench Backend & Services (6.1–6.7)
+
+- **6.1 Workspace Management:** Native folder picker IPC -> Sidecar, recent folders, project groups, session working copies, artifact migration, storage stats/cleanup, workspace trust, concurrency conflict detection.
+- **6.2 Files Panel:** Tree, search, modified/recent filters, syntax/Markdown/image/PDF/CSV/TSV previews, copy path, download, reveal/open external (path-validated), attach file/line range.
+- **6.3 Changes & Diff Panel:** Added/modified/deleted files, unified & side-by-side hunks, per-file review, inline comments, single-file revert, conflict detection, OpenAgent **Approve Changes** to host workspace.
+- **6.4 Git Integration:** Wrap `gitflow.py` behind approved host operations (status, stage/unstage, commit, history, branches, worktrees, fetch/ff-pull/push with approval and **no automatic force push**, stash, conflicts, PR via approved tools).
+- **6.5 Integrated Terminal:** Multi-tab host PTY (`apps/sidecar/src/terminal/`), resize, input/paste, interrupt, exit status, bounded scrollback, restart, explicit output sharing with Agent, visually/auditably distinct from Agent Bash.
+- **6.6 Web Preview:** Localhost port selector, desktop/mobile viewport, reload, external browser, strict origin isolation blocking sidecar credentials and unsafe navigation.
+- **6.7 Export & Activity:** Secret-redacted `export.py` Markdown/HTML export, `stats.py` per-model usage, activity feed (running/failed/unread), desktop notifications, draft recovery, service health (`doctor`), redacted diagnostics export.
+
+---
+
+### Phase 7 — Frontend Integration (`apps/desktop` React 19 + `@astryxdesign/core/*` + Tauri v2) (7.1–7.22)
+
+- **RADIO & Astryx Governance:** Preserve existing Chat & Settings UX; compose strictly from `@astryxdesign/core/*`, `astryx-themes.ts` + `neutralTheme.ts`, `Icons.tsx` (`useId()`), Tailwind layout glue only; `App.tsx` -> `features/{chat,agent,workspace,approvals,usage,providers,plugins,settings}/index.ts` -> `transport/` -> `contracts/`.
+- **Event Mapping:** `agent_message_chunk` -> `text-delta`, `agent_thought_chunk` -> `reasoning-delta`, `tool_call` -> `tool-call`, `tool_call_update` -> `tool-output` / `tool-result`, plus `run-start`, `run-finish`, `turn-start`, `turn-finish`, `context-edited`, `compaction-start`, `compaction-finish`, `usage-update`, `model-retry`, `approval-requested`, `steering-queued`.
+- **UI Slices (7.1–7.22):** Runtime status, streaming messages, reasoning display, collapsible tool groups, live bounded output, context meter, token/cost meter, modal Approval Dialog, session history sidebar, Workspace right rail (Files, Changes/Diff, Git, Web Preview), Terminal drawer, Skills/MCP/Context/Limits settings, Usage dashboard, diagnostics/recovery, keyboard shortcuts, WCAG 2.2 AA (`4.5:1`/`3:1`, `200%` scale, `prefers-reduced-motion`).
+
+---
+
+### Phase 8 — Performance Optimization & Benchmarking
+
+- Warm worker reuse, `< 5 ms` inference bridge TTFB overhead, `1,000`-delta SSE burst frame batching & typing latency budget, virtualized file trees/diffs/logs, snapshot + working-copy creation benchmarks.
+
+---
+
+### Phase 9 — Security Hardening & Adversarial Verification
+
+- Adversarial test suites covering prompt injection (`FREEHAND_HOME`, `BIFROST_*`, `approval-key`, `lifecycle.sqlite`), `transcript.json` tampering, `InferenceBridge` model/endpoint spoofing, approval replay/expiry, symlink/junction escapes, untrusted `AGENTS.md`/`SKILL.md`/MCP auto-exec, and Web Preview origin escape.
+
+---
+
+### Phase 10 — Desktop Packaging & Distribution
+
+- Windows production packaging (sidecar + Bifrost + managed WSL2/isolated worker container + digest-pinned toolchain image), first-run doctor with truthful remediation, and full release build + Tauri v2 WebView2 verification.
+
+---
+
+## Master Verification Commands
+
+```powershell
+bun run typecheck
+bun run build:types
+bun run lint
+bun test packages/ai/test
+bun test apps/sidecar/test
+bun test apps/desktop/test
+bun run --cwd apps/desktop build
+bunx @astryxdesign/cli doctor --built apps/desktop/dist
+cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Users/bharg/OneDrive/Desktop/Open-Agent-main/Open-Agent-main/third_party/freehand && PATH=/usr/bin:/bin ~/freehand-venv/bin/python -m pytest tests/test_acp.py -q -p no:cacheprovider'
+```

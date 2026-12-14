@@ -1,41 +1,130 @@
-import { ConnectionConflict, ConnectionMissing, type ProviderConnectionService } from "./gateway/connection-service.ts"
+import {
+  ConnectionConflict,
+  ConnectionMissing,
+  type ProviderConnectionService,
+} from "./gateway/connection-service.ts"
 import { InvalidConnection, parseApiKey, parseConnection } from "./gateway/connection-schemas.ts"
+import { sendError, sendJson } from "./http.ts"
 
-export async function handleConnectionRoutes(request: Request, path: string, cors: Record<string, string>,
-  service: ProviderConnectionService | undefined) {
+const CONNECTION_ACTION_PATTERN =
+  /^\/v1\/provider-connections\/([a-z0-9_-]{1,64})(?:\/(models|models\/refresh|rotate|recover))?$/
+
+export const handleConnectionRoutes = async (
+  request: Request,
+  path: string,
+  cors: Record<string, string>,
+  service: ProviderConnectionService | undefined,
+): Promise<Response> => {
   const headers = { ...cors, "Cache-Control": "no-store" }
-  const send = (body: unknown, status = 200) => Response.json(body, { status, headers })
-  const fail = (status: number, code: string, message: string) => send({ error: { code, message } }, status)
-  if (!service) return fail(503, "GATEWAY_NOT_CONFIGURED", "Provider management or secure storage unavailable")
+
+  if (!service) {
+    return sendError(
+      503,
+      "GATEWAY_NOT_CONFIGURED",
+      "Provider management or secure storage unavailable",
+      headers,
+    )
+  }
+
   const { method } = request
+
   try {
     if (path === "/v1/provider-connections") {
-      if (method === "GET") return send({ connections: service.listConnections() })
-      if (method === "POST") return send(await service.connect(parseConnection(await request.json())), 201)
+      if (method === "GET") {
+        return sendJson(200, { connections: service.listConnections() }, headers)
+      }
+      if (method === "POST") {
+        const body: unknown = await request.json()
+        const input = parseConnection(body)
+        const created = await service.connect(input)
+        return sendJson(201, created, headers)
+      }
     }
-    const match = /^\/v1\/provider-connections\/([a-z0-9_-]{1,64})(?:\/(models|models\/refresh|rotate|recover))?$/.exec(path)
-    const id = match?.[1]
+
+    const match = CONNECTION_ACTION_PATTERN.exec(path)
+    const connectionId = match?.[1]
     const action = match?.[2]
-    if (id) {
-      if (!action && method === "DELETE") return send(await service.disconnect(id))
-      if (method === "POST" && action === "recover") return send(await service.recoverConnection(id))
+
+    if (connectionId) {
+      if (!action && method === "DELETE") {
+        const disconnected = await service.disconnect(connectionId)
+        return sendJson(200, disconnected, headers)
+      }
+
+      if (method === "POST" && action === "recover") {
+        const recovered = await service.recoverConnection(connectionId)
+        return sendJson(200, recovered, headers)
+      }
+
       if (method === "POST" && action === "rotate") {
         const body: unknown = await request.json()
-        if (!body || typeof body !== "object" || !("apiKey" in body) || Object.keys(body).length !== 1) throw new InvalidConnection()
-        return send(await service.rotate(id, parseApiKey(body.apiKey)))
+        const isValidBody =
+          body !== null &&
+          typeof body === "object" &&
+          "apiKey" in body &&
+          Object.keys(body).length === 1
+
+        if (!isValidBody) {
+          throw new InvalidConnection()
+        }
+
+        const rotated = await service.rotate(connectionId, parseApiKey(body.apiKey))
+        return sendJson(200, rotated, headers)
       }
-      if ((method === "GET" && action === "models") || (method === "POST" && action === "models/refresh")) {
-        const row = method === "GET" ? service.getConnection(id) : await service.refreshModels(id)
-        if (row.status !== "connected") throw new ConnectionConflict()
-        return send({ providerId: id, models: row.modelIds.map(model => ({ id: model, provider: id, kind: "language" })),
-          source: method === "GET" ? "cache" : "remote", stale: !!row.stale, fetchedAt: Date.now() })
+
+      const isModelFetch =
+        (method === "GET" && action === "models") ||
+        (method === "POST" && action === "models/refresh")
+
+      if (isModelFetch) {
+        const row =
+          method === "GET"
+            ? service.getConnection(connectionId)
+            : await service.refreshModels(connectionId)
+
+        if (row.status !== "connected") {
+          throw new ConnectionConflict()
+        }
+
+        return sendJson(
+          200,
+          {
+            providerId: connectionId,
+            models: row.modelIds.map((modelId) => ({
+              id: modelId,
+              provider: connectionId,
+              kind: "language",
+            })),
+            source: method === "GET" ? "cache" : "remote",
+            stale: Boolean(row.stale),
+            fetchedAt: Date.now(),
+          },
+          headers,
+        )
       }
     }
+
     throw new ConnectionMissing()
   } catch (error) {
-    if (error instanceof InvalidConnection || error instanceof SyntaxError) return fail(400, "INVALID_REQUEST", "Invalid provider configuration")
-    if (error instanceof ConnectionMissing) return fail(404, "NOT_FOUND", "Connection not found")
-    if (error instanceof ConnectionConflict) return fail(409, "CONNECTION_CONFLICT", "Connection already exists or is busy")
-    return fail(502, "GATEWAY_UNAVAILABLE", "Provider operation failed. Check connection status before retrying.")
+    if (error instanceof InvalidConnection || error instanceof SyntaxError) {
+      return sendError(400, "INVALID_REQUEST", "Invalid provider configuration", headers)
+    }
+    if (error instanceof ConnectionMissing) {
+      return sendError(404, "NOT_FOUND", "Connection not found", headers)
+    }
+    if (error instanceof ConnectionConflict) {
+      return sendError(
+        409,
+        "CONNECTION_CONFLICT",
+        "Connection already exists or is busy",
+        headers,
+      )
+    }
+    return sendError(
+      502,
+      "GATEWAY_UNAVAILABLE",
+      "Provider operation failed. Check connection status before retrying.",
+      headers,
+    )
   }
 }

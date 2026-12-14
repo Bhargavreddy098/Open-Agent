@@ -1,0 +1,2 @@
+# Enforce LF line endings for WSL2 shell scripts so Windows checkouts do not inject CRLF
+integrations/freehand/**/*.sh text eol=lf

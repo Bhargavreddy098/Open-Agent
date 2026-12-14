@@ -3,22 +3,60 @@ import { Stack } from "@astryxdesign/core/Stack"
 import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 
-export function CustomProviderForm(props: {
-  id: string
-  fixed: boolean
-  busy?: boolean
-  change: (id: string) => void
-  type: "openai" | "anthropic"
-  choose: (type: "openai" | "anthropic") => void
-}) {
-  return <Stack gap={2}>
-    <TextInput label="Provider identifier" isReadOnly={props.fixed} isDisabled={!!props.busy} value={props.id} onChange={props.change} />
-    <Text type="label">Compatible API</Text>
-    <Stack direction="horizontal" gap={2}>
-      {(["openai", "anthropic"] as const).map(type =>
-        <Button key={type} label={type === "openai" ? "OpenAI" : "Anthropic"}
-          aria-pressed={type === props.type} variant={type === props.type ? "primary" : "ghost"}
-          isDisabled={!!props.busy} onClick={() => props.choose(type)} />)}
+export type CustomBaseProvider = "openai" | "anthropic"
+
+interface CustomProviderFormProps {
+  providerId: string
+  isFixed: boolean
+  isBusy?: boolean
+  onProviderIdChange: (providerId: string) => void
+  baseProvider: CustomBaseProvider
+  onBaseProviderChange: (baseProvider: CustomBaseProvider) => void
+}
+
+const BASE_PROVIDER_OPTIONS: ReadonlyArray<{
+  value: CustomBaseProvider
+  label: string
+}> = [
+  { value: "openai", label: "OpenAI" },
+  { value: "anthropic", label: "Anthropic" },
+]
+
+export const CustomProviderForm = ({
+  providerId,
+  isFixed,
+  isBusy = false,
+  onProviderIdChange,
+  baseProvider,
+  onBaseProviderChange,
+}: CustomProviderFormProps) => {
+  return (
+    <Stack gap={2}>
+      <TextInput
+        label="Provider identifier"
+        isReadOnly={isFixed}
+        isDisabled={isBusy}
+        value={providerId}
+        onChange={onProviderIdChange}
+      />
+
+      <Text type="label">Compatible API</Text>
+
+      <Stack direction="horizontal" gap={2}>
+        {BASE_PROVIDER_OPTIONS.map((option) => {
+          const isSelected = option.value === baseProvider
+          return (
+            <Button
+              key={option.value}
+              label={option.label}
+              aria-pressed={isSelected}
+              variant={isSelected ? "primary" : "ghost"}
+              isDisabled={isBusy}
+              onClick={() => onBaseProviderChange(option.value)}
+            />
+          )
+        })}
+      </Stack>
     </Stack>
-  </Stack>
+  )
 }

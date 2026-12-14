@@ -1,0 +1,99 @@
+name: Windows CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify-windows:
+    name: Windows Governance, Skill, Arch & Suite Checks
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            apps/desktop/src-tauri/target/
+            apps/desktop/native/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('apps/desktop/**/Cargo.lock', 'apps/desktop/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install JS workspace dependencies
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: bun run typecheck
+
+      - name: Build AI SDK types
+        run: bun run build:types
+
+      - name: Run repository lint, skill integrity, and architecture gates
+        run: bun run lint
+
+      - name: Run skill integrity check explicitly
+        run: bun run check:skills
+
+      - name: Run architecture check explicitly
+        run: bun run check:arch
+
+      - name: Run governance fixture suites (skills + architecture)
+        run: bun test scripts/skills/skills.test.ts scripts/architecture/architecture.test.ts
+
+      - name: Run AI SDK unit tests
+        run: bun run --cwd packages/ai test
+
+      - name: Run sidecar tests
+        run: bun run --cwd apps/sidecar test
+
+      - name: Run legacy desktop unit tests
+        run: bun run --cwd apps/desktop test
+
+      - name: Build legacy desktop frontend and run Astryx doctor
+        run: |
+          bun run --cwd apps/desktop build
+          if (Test-Path ".\apps\desktop\node_modules\.bin\astryx.exe") {
+            .\apps\desktop\node_modules\.bin\astryx.exe doctor --built apps/desktop/dist
+          } else {
+            bunx --no-install astryx doctor --built apps/desktop/dist
+          }
+
+      - name: Verify legacy Rust shell (apps/desktop/src-tauri)
+        if: ${{ hashFiles('apps/desktop/src-tauri/Cargo.toml') != '' }}
+        run: |
+          cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all -- --check
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
+
+      - name: Verify native GPUI Kit desktop (apps/desktop/native)
+        run: |
+          if (Test-Path "apps/desktop/native/Cargo.toml") {
+            cargo fmt --manifest-path apps/desktop/native/Cargo.toml --all -- --check
+            cargo check --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets
+            cargo clippy --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets -- -D warnings
+            cargo test --manifest-path apps/desktop/native/Cargo.toml --locked
+          } else {
+            Write-Host "apps/desktop/native/Cargo.toml not created yet (Phase 1); skipping native Cargo build until Phase 2."
+          }

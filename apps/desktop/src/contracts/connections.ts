@@ -4,7 +4,10 @@ export interface CatalogProvider {
   readonly kind: "builtin" | "custom"
   readonly configured: boolean
 }
-export interface ProviderCatalogResponse { readonly providers: readonly CatalogProvider[] }
+
+export interface ProviderCatalogResponse {
+  readonly providers: ReadonlyArray<CatalogProvider>
+}
 
 export interface ConnectionInput {
   readonly providerId: string
@@ -20,57 +23,115 @@ export interface ProviderConnection {
   readonly displayName: string
   readonly kind: "builtin" | "custom"
   readonly status: "connected" | "connecting" | "disconnecting" | "disconnected" | "recovery-required"
-  readonly modelIds: readonly string[]
+  readonly modelIds: ReadonlyArray<string>
   readonly stale?: boolean
   readonly cleanupPending?: boolean
 }
 
-function check(ok: unknown): asserts ok {
-  if (!ok) throw new Error("Invalid provider response")
-}
-function object(value: unknown): asserts value is Record<string, unknown> {
-  check(value && typeof value === "object" && !Array.isArray(value))
-}
-function identity(value: unknown) {
-  object(value)
-  const { id, displayName, kind } = value
-  check(typeof id === "string" && /^[a-z0-9_-]{1,64}$/.test(id) && typeof displayName === "string" && displayName.trim())
-  check(kind === "builtin" || kind === "custom")
-  return { id, displayName, kind } as const
+function assertValid(condition: unknown, message = "Invalid provider response"): asserts condition {
+  if (!condition) {
+    throw new Error(message)
+  }
 }
 
-export function parseProviderCatalog(value: unknown): ProviderCatalogResponse {
-  object(value)
-  check(Array.isArray(value.providers))
-  return { providers: value.providers.map((item: unknown) => {
-    object(item)
-    check(typeof item.configured === "boolean")
-    return { ...identity(item), configured: item.configured }
-  }) }
+function asRecord(value: unknown): Record<string, unknown> {
+  assertValid(typeof value === "object" && value !== null && !Array.isArray(value))
+  return value as Record<string, unknown>
 }
 
-export function parseConnections(value: unknown): ProviderConnection[] {
-  object(value)
-  check(Array.isArray(value.connections))
-  return value.connections.map((item: unknown): ProviderConnection => {
-    object(item)
+function parseProviderIdentity(item: Record<string, unknown>): {
+  readonly id: string
+  readonly displayName: string
+  readonly kind: "builtin" | "custom"
+} {
+  const { id, displayName, kind } = item
+  assertValid(typeof id === "string" && /^[a-z0-9_-]{1,64}$/.test(id))
+  assertValid(typeof displayName === "string" && displayName.trim().length > 0)
+  assertValid(kind === "builtin" || kind === "custom")
+
+  return { id, displayName, kind }
+}
+
+export function parseProviderCatalog(raw: unknown): ProviderCatalogResponse {
+  const data = asRecord(raw)
+  assertValid(Array.isArray(data.providers))
+
+  const providers: Array<CatalogProvider> = data.providers.map((entry) => {
+    const item = asRecord(entry)
+    assertValid(typeof item.configured === "boolean")
+    const identity = parseProviderIdentity(item)
+    return {
+      ...identity,
+      configured: item.configured,
+    }
+  })
+
+  return { providers }
+}
+
+export function parseConnections(raw: unknown): Array<ProviderConnection> {
+  const data = asRecord(raw)
+  assertValid(Array.isArray(data.connections))
+
+  return data.connections.map((entry): ProviderConnection => {
+    const item = asRecord(entry)
     const { providerId, status, modelIds, stale, cleanupPending } = item
-    check(typeof providerId === "string" && Array.isArray(modelIds) && modelIds.every(id => typeof id === "string" && id.trim()))
-    check(status === "connecting" || status === "connected" || status === "recovery-required" ||
-      status === "disconnecting" || status === "disconnected")
-    check((stale === undefined || typeof stale === "boolean") && (cleanupPending === undefined || typeof cleanupPending === "boolean"))
-    return { ...identity(item), providerId, status, modelIds, stale: !!stale, cleanupPending: !!cleanupPending }
+
+    assertValid(typeof providerId === "string")
+    assertValid(
+      Array.isArray(modelIds) &&
+        modelIds.every((modelId) => typeof modelId === "string" && modelId.trim().length > 0),
+    )
+    assertValid(
+      status === "connecting" ||
+        status === "connected" ||
+        status === "recovery-required" ||
+        status === "disconnecting" ||
+        status === "disconnected",
+    )
+    assertValid(stale === undefined || typeof stale === "boolean")
+    assertValid(cleanupPending === undefined || typeof cleanupPending === "boolean")
+
+    const identity = parseProviderIdentity(item)
+    return {
+      ...identity,
+      providerId,
+      status,
+      modelIds,
+      stale: Boolean(stale),
+      cleanupPending: Boolean(cleanupPending),
+    }
   })
 }
 
-export function parseModels(value: unknown, id: string) {
-  object(value)
-  const { source, fetchedAt, models, stale } = value
-  check(value.providerId === id && (source === "cache" || source === "remote") && typeof fetchedAt === "number" &&
-    Array.isArray(models) && typeof stale === "boolean")
-  return { providerId: id, source, fetchedAt, stale, models: models.map((item: unknown) => {
-    object(item)
-    check(item.provider === id && item.kind === "language" && typeof item.id === "string" && item.id.trim())
-    return { id: item.id, kind: "language" as const, provider: id }
-  }) } as const
+export function parseModels(raw: unknown, expectedProviderId: string) {
+  const data = asRecord(raw)
+  const { providerId, source, fetchedAt, models, stale } = data
+
+  assertValid(providerId === expectedProviderId)
+  assertValid(source === "cache" || source === "remote")
+  assertValid(typeof fetchedAt === "number")
+  assertValid(Array.isArray(models))
+  assertValid(typeof stale === "boolean")
+
+  const parsedModels = models.map((entry) => {
+    const item = asRecord(entry)
+    assertValid(item.provider === expectedProviderId)
+    assertValid(item.kind === "language")
+    assertValid(typeof item.id === "string" && item.id.trim().length > 0)
+
+    return {
+      id: item.id,
+      kind: "language" as const,
+      provider: expectedProviderId,
+    }
+  })
+
+  return {
+    providerId: expectedProviderId,
+    source,
+    fetchedAt,
+    stale,
+    models: parsedModels,
+  } as const
 }

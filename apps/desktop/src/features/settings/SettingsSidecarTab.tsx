@@ -5,6 +5,7 @@ import { Heading } from "@astryxdesign/core/Heading"
 import { Stack } from "@astryxdesign/core/Stack"
 import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
+import type { ReactNode } from "react"
 import type { SidecarLifecycleState, SidecarStatus } from "../../contracts/index.ts"
 
 export type SidecarDisplayState =
@@ -16,22 +17,20 @@ export type SidecarDisplayState =
   | "Browser preview"
 
 export interface SidecarRuntimeSnapshot {
-  readonly isPreview: boolean
-  readonly state: SidecarLifecycleState | "preview"
-  readonly label: SidecarDisplayState
-  readonly port?: number
-  readonly endpoint?: string
-  readonly transport: string
-  readonly restartCount: number
-  readonly lastError?: string
-  readonly canRestart: boolean
+  isPreview: boolean
+  state: SidecarLifecycleState | "preview"
+  label: SidecarDisplayState
+  port?: number
+  endpoint?: string
+  transport: string
+  restartCount: number
+  lastError?: string
+  canRestart: boolean
 }
 
-const DISPLAY_MAP: Readonly<
-  Record<
-    SidecarLifecycleState | "preview",
-    { readonly label: SidecarDisplayState; readonly variant: "success" | "warning" | "error" | "neutral" }
-  >
+const DISPLAY_MAP: Record<
+  SidecarLifecycleState | "preview",
+  { label: SidecarDisplayState; variant: "success" | "warning" | "error" | "neutral" }
 > = {
   starting: { label: "Starting", variant: "warning" },
   running: { label: "Ready", variant: "success" },
@@ -41,17 +40,18 @@ const DISPLAY_MAP: Readonly<
   preview: { label: "Browser preview", variant: "neutral" },
 }
 
-export function deriveSidecarSnapshot(
+export const deriveSidecarSnapshot = (
   sidecarStatus: SidecarStatus,
   isPreview: boolean,
   isRestarting: boolean,
   restartError?: string,
-): SidecarRuntimeSnapshot {
-  const effectiveState: SidecarLifecycleState | "preview" = isPreview
-    ? "preview"
-    : isRestarting
-      ? "restarting"
-      : sidecarStatus.state
+): SidecarRuntimeSnapshot => {
+  let effectiveState: SidecarLifecycleState | "preview" = sidecarStatus.state
+  if (isPreview) {
+    effectiveState = "preview"
+  } else if (isRestarting) {
+    effectiveState = "restarting"
+  }
 
   const port = !isPreview && sidecarStatus.port != null ? sidecarStatus.port : undefined
   const lastError = restartError || sidecarStatus.lastError || undefined
@@ -68,36 +68,41 @@ export function deriveSidecarSnapshot(
   }
 }
 
-type DiagnosticsRow = {
-  readonly id: string
-  readonly label: string
-  readonly value: React.ReactNode
+interface DiagnosticsRow {
+  id: string
+  label: string
+  value: ReactNode
 }
 
 interface SettingsSidecarTabProps {
-  readonly sidecarStatus: SidecarStatus
-  readonly isPreview: boolean
-  readonly isRestarting: boolean
-  readonly restartError: string | undefined
-  readonly onRestartSidecar: () => Promise<void>
+  sidecarStatus: SidecarStatus
+  isPreview: boolean
+  isRestarting: boolean
+  restartError: string | undefined
+  onRestartSidecar: () => Promise<void>
 }
 
-export function SettingsSidecarTab({
+export const SettingsSidecarTab = ({
   sidecarStatus,
   isPreview,
   isRestarting,
   restartError,
   onRestartSidecar,
-}: SettingsSidecarTabProps): React.JSX.Element {
+}: SettingsSidecarTabProps) => {
   const snapshot = deriveSidecarSnapshot(sidecarStatus, isPreview, isRestarting, restartError)
   const dotMeta = DISPLAY_MAP[snapshot.state]
 
-  const rows: Array<DiagnosticsRow> = [
+  const rows: DiagnosticsRow[] = [
     {
       id: "endpoint",
       label: "Endpoint",
       value: (
-        <Text type="code" size="sm" color={snapshot.endpoint ? "primary" : "secondary"} hasTabularNumbers>
+        <Text
+          type="code"
+          size="sm"
+          color={snapshot.endpoint ? "primary" : "secondary"}
+          hasTabularNumbers
+        >
           {snapshot.endpoint ?? "Unavailable"}
         </Text>
       ),
@@ -155,7 +160,14 @@ export function SettingsSidecarTab({
           />
         )}
 
-        <Stack direction="horizontal" align="center" justify="between" gap={4} wrap="wrap" className="oa-runtime-card">
+        <Stack
+          direction="horizontal"
+          align="center"
+          justify="between"
+          gap={4}
+          wrap="wrap"
+          className="oa-runtime-card"
+        >
           <Stack direction="horizontal" align="center" gap={3} className="min-w-0">
             <StatusDot
               variant={dotMeta.variant}
@@ -169,6 +181,7 @@ export function SettingsSidecarTab({
               </Text>
             </Stack>
           </Stack>
+
           {!isPreview && (
             <Button
               size="sm"
@@ -187,7 +200,12 @@ export function SettingsSidecarTab({
           {rows.map((row, index) => (
             <Stack key={row.id}>
               {index > 0 && <Divider />}
-              <Stack direction="horizontal" align="start" gap={4} className="min-w-0 oa-diagnostics-row">
+              <Stack
+                direction="horizontal"
+                align="start"
+                gap={4}
+                className="min-w-0 oa-diagnostics-row"
+              >
                 <Text
                   type="supporting"
                   size="sm"

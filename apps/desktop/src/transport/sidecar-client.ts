@@ -1,5 +1,11 @@
-import { parseConnections, parseProviderCatalog, parseModels, type ProviderCatalogResponse,
-  type ProviderConnection, type ConnectionInput } from "../contracts/index.ts"
+import {
+  parseConnections,
+  parseModels,
+  parseProviderCatalog,
+  type ConnectionInput,
+  type ProviderCatalogResponse,
+  type ProviderConnection,
+} from "../contracts/index.ts"
 import type {
   DiscoveredModelCatalog,
   ProviderSummary,
@@ -17,7 +23,10 @@ export type ChatStreamRequest = {
   readonly model?: string
 } & (
   | { readonly prompt: string; readonly messages?: never }
-  | { readonly prompt?: never; readonly messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }> }
+  | {
+      readonly prompt?: never
+      readonly messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }>
+    }
 )
 
 export type AgentRunRequest = ChatStreamRequest & {
@@ -40,9 +49,13 @@ export interface StreamChatOptions {
 
 export interface SidecarClient {
   listProviderCatalog(): Promise<ProviderCatalogResponse>
-  listConnections(): Promise<ProviderConnection[]>
+  listConnections(): Promise<Array<ProviderConnection>>
   connectProvider(input: ConnectionInput): Promise<void>
-  changeConnection(id: string, action: "rotate" | "recover" | "disconnect", apiKey?: string): Promise<void>
+  changeConnection(
+    id: string,
+    action: "rotate" | "recover" | "disconnect",
+    apiKey?: string,
+  ): Promise<void>
   streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void>
   runAgent(request: AgentRunRequest, options: StreamChatOptions): Promise<void>
   cancelAgentRun(runId: string): Promise<AgentRunCancelResult>
@@ -55,7 +68,12 @@ export class SidecarHttpError extends Error {
   readonly status: number
   readonly code: string
 
-  constructor(status: number, code: string, message: string, options?: { readonly cause?: unknown }) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    options?: { readonly cause?: unknown },
+  ) {
     super(message, options)
     this.name = "SidecarHttpError"
     this.status = status
@@ -70,14 +88,14 @@ export class SidecarStreamReadError extends Error {
   }
 }
 
-const isAbortError = (error: unknown, signal?: AbortSignal): boolean => {
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) {
     return true
   }
   return error instanceof Error && error.name === "AbortError"
 }
 
-const parseHttpError = async (response: Response): Promise<SidecarHttpError> => {
+async function parseHttpError(response: Response): Promise<SidecarHttpError> {
   try {
     const body = (await response.json()) as Partial<SidecarErrorResponse>
     const code = typeof body.error?.code === "string" ? body.error.code : `HTTP_${response.status}`
@@ -96,7 +114,7 @@ const parseHttpError = async (response: Response): Promise<SidecarHttpError> => 
   }
 }
 
-const parseSseBlock = (block: string): StreamEvent | null => {
+function parseSseBlock(block: string): StreamEvent | null {
   let eventName = "message"
   const dataLines: Array<string> = []
 
@@ -113,36 +131,39 @@ const parseSseBlock = (block: string): StreamEvent | null => {
   }
 
   const parsed = JSON.parse(dataLines.join("\n")) as unknown
-  if (eventName === "error" && typeof parsed === "object" && parsed !== null) {
+  if (typeof parsed !== "object" || parsed === null) {
+    return null
+  }
+
+  if (eventName === "error") {
     return {
       type: "error",
       error: parsed as SidecarSseError,
     }
   }
-  if (typeof parsed === "object" && parsed !== null) {
-    const obj = parsed as Record<string, unknown>
-    return {
-      ...obj,
-      type: typeof obj.type === "string" ? obj.type : eventName,
-    }
+
+  const payload = parsed as Record<string, unknown>
+  return {
+    ...payload,
+    type: typeof payload.type === "string" ? payload.type : eventName,
   }
-  return null
 }
 
-const normalizeSidecarHeaders = (
+function buildHeaders(
   token: string,
   hasBody: boolean,
   extraHeaders?: Readonly<Record<string, string>>,
-): Record<string, string> => {
+): Record<string, string> {
   const headers: Record<string, string> = {}
   if (extraHeaders) {
     for (const [key, value] of Object.entries(extraHeaders)) {
-      if (key.toLowerCase() === "content-type" || key.toLowerCase() === "authorization") {
-        continue
+      const lower = key.toLowerCase()
+      if (lower !== "content-type" && lower !== "authorization") {
+        headers[key] = value
       }
-      headers[key] = value
     }
   }
+
   headers.Authorization = `Bearer ${token}`
   if (hasBody) {
     headers["Content-Type"] = "application/json"
@@ -151,16 +172,16 @@ const normalizeSidecarHeaders = (
 }
 
 /**
- * Creates an authenticated localhost HTTP/SSE client with single-retry 401/disconnect recovery.
+ * Authenticated localhost HTTP/SSE client with single-retry recovery on stale 401 or restart.
  */
-export const createSidecarClient = (deps: {
+export function createSidecarClient(deps: {
   readonly ipc: SidecarIpcBridge
   readonly fetchImpl?: typeof globalThis.fetch
-}): SidecarClient => {
+}): SidecarClient {
   const fetchFn = deps.fetchImpl ?? globalThis.fetch
   let cachedConnection: SidecarConnection | null = null
 
-  const getConnection = async (forceRefresh: boolean): Promise<SidecarConnection> => {
+  async function getConnection(forceRefresh: boolean): Promise<SidecarConnection> {
     if (!forceRefresh && cachedConnection !== null) {
       return cachedConnection
     }
@@ -169,7 +190,7 @@ export const createSidecarClient = (deps: {
     return fresh
   }
 
-  const executeWithRefresh = async (
+  async function sendRequest(
     path: string,
     init: {
       readonly method: "GET" | "POST" | "DELETE"
@@ -177,66 +198,77 @@ export const createSidecarClient = (deps: {
       readonly headers?: Readonly<Record<string, string>>
       readonly signal?: AbortSignal
     },
-  ): Promise<Response | null> => {
-    const sendOnce = async (conn: SidecarConnection): Promise<Response> => {
-      const headers = normalizeSidecarHeaders(conn.token, init.body !== undefined, init.headers)
-      return fetchFn(`${conn.baseUrl}${path}`, {
+  ): Promise<Response | null> {
+    async function sendOnce(conn: SidecarConnection): Promise<Response> {
+      const requestInit: RequestInit = {
         method: init.method,
         redirect: "error",
-        headers,
-        ...(init.body !== undefined ? { body: init.body } : {}),
-        ...(init.signal !== undefined ? { signal: init.signal } : {}),
-      })
+        headers: buildHeaders(conn.token, init.body !== undefined, init.headers),
+      }
+      if (init.body !== undefined) {
+        requestInit.body = init.body
+      }
+      if (init.signal !== undefined) {
+        requestInit.signal = init.signal
+      }
+      return fetchFn(`${conn.baseUrl}${path}`, requestInit)
     }
 
-    const mutation = path.startsWith("/v1/provider-connections") && init.method !== "GET"
+    const isConnectionMutation =
+      path.startsWith("/v1/provider-connections") && init.method !== "GET"
+
+    let connection = await getConnection(false)
     let response: Response
-    let conn = await getConnection(false)
 
     try {
-      response = await sendOnce(conn)
-      if (response.status === 401 && !mutation && !init.signal?.aborted) {
+      response = await sendOnce(connection)
+      if (response.status === 401 && !isConnectionMutation && !init.signal?.aborted) {
         cachedConnection = null
-        conn = await getConnection(true)
-        response = await sendOnce(conn)
+        connection = await getConnection(true)
+        response = await sendOnce(connection)
       }
     } catch (error: unknown) {
       if (isAbortError(error, init.signal)) {
         return null
       }
       cachedConnection = null
-      if (mutation) throw new Error("Connection status unknown. Reload providers before retrying.")
-      conn = await getConnection(true)
-      response = await sendOnce(conn)
+      if (isConnectionMutation) {
+        throw new Error("Connection status unknown. Reload providers before retrying.")
+      }
+      connection = await getConnection(true)
+      response = await sendOnce(connection)
     }
 
     if (!response.ok) {
       throw await parseHttpError(response)
     }
+
     return response
   }
 
-  const requestJson = async <T>(
+  async function requestJson(
     path: string,
     method: "GET" | "POST" | "DELETE",
     body?: unknown,
-  ): Promise<T> => {
-    const response = await executeWithRefresh(path, {
-      method,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    })
+  ): Promise<unknown> {
+    const requestInit =
+      body !== undefined
+        ? { method, body: JSON.stringify(body) }
+        : { method }
+
+    const response = await sendRequest(path, requestInit)
     if (response === null) {
       throw new Error("Request aborted")
     }
-    return (await response.json()) as T
+    return response.json()
   }
 
-  const consumeSseStream = async (
+  async function consumeSseStream(
     path: string,
     body: unknown,
     options: StreamChatOptions,
-  ): Promise<void> => {
-    const response = await executeWithRefresh(path, {
+  ): Promise<void> {
+    const response = await sendRequest(path, {
       method: "POST",
       body: JSON.stringify(body),
       signal: options.signal,
@@ -253,15 +285,16 @@ export const createSidecarClient = (deps: {
     const decoder = new TextDecoder()
     let buffer = ""
 
-    const onAbortRead = (): void => {
-      void reader.cancel().catch((err: unknown) => {
-        void err
+    function handleAbort(): void {
+      void reader.cancel().catch((error: unknown) => {
+        console.debug("Reader cancel after abort:", error)
       })
     }
+
     if (options.signal.aborted) {
-      onAbortRead()
+      handleAbort()
     } else {
-      options.signal.addEventListener("abort", onAbortRead, { once: true })
+      options.signal.addEventListener("abort", handleAbort, { once: true })
     }
 
     try {
@@ -270,27 +303,30 @@ export const createSidecarClient = (deps: {
         if (done) {
           break
         }
+
         buffer += decoder.decode(value, { stream: true })
 
-        let splitMatch = /\r?\n\r?\n/.exec(buffer)
-        while (splitMatch !== null && splitMatch.index !== undefined) {
-          const rawBlock = buffer.slice(0, splitMatch.index).trim()
-          buffer = buffer.slice(splitMatch.index + splitMatch[0].length)
+        let separatorMatch = /\r?\n\r?\n/.exec(buffer)
+        while (separatorMatch !== null && separatorMatch.index !== undefined) {
+          const rawBlock = buffer.slice(0, separatorMatch.index).trim()
+          buffer = buffer.slice(separatorMatch.index + separatorMatch[0].length)
+
           if (rawBlock.length > 0) {
-            const parsed = parseSseBlock(rawBlock)
-            if (parsed !== null) {
-              options.onEvent(parsed)
+            const event = parseSseBlock(rawBlock)
+            if (event !== null) {
+              options.onEvent(event)
             }
           }
-          splitMatch = /\r?\n\r?\n/.exec(buffer)
+
+          separatorMatch = /\r?\n\r?\n/.exec(buffer)
         }
       }
 
       const trailing = `${buffer}${decoder.decode()}`.trim()
       if (trailing.length > 0 && !options.signal.aborted) {
-        const parsed = parseSseBlock(trailing)
-        if (parsed !== null) {
-          options.onEvent(parsed)
+        const event = parseSseBlock(trailing)
+        if (event !== null) {
+          options.onEvent(event)
         }
       }
     } catch (error: unknown) {
@@ -301,11 +337,11 @@ export const createSidecarClient = (deps: {
         )
       }
     } finally {
-      options.signal.removeEventListener("abort", onAbortRead)
+      options.signal.removeEventListener("abort", handleAbort)
       try {
         await reader.cancel()
-      } catch (cancelErr: unknown) {
-        void cancelErr
+      } catch (error: unknown) {
+        console.debug("Reader cleanup after stream close:", error)
       }
       reader.releaseLock()
     }
@@ -317,33 +353,49 @@ export const createSidecarClient = (deps: {
     },
 
     async listProviders(): Promise<ReadonlyArray<ProviderSummary>> {
-      const data = await requestJson<{ readonly providers: ReadonlyArray<ProviderSummary> }>(
-        "/v1/providers",
-        "GET",
-      )
+      const data = (await requestJson("/v1/providers", "GET")) as {
+        readonly providers: ReadonlyArray<ProviderSummary>
+      }
       return data.providers
     },
 
-    async listProviderCatalog() {
-      return parseProviderCatalog(await requestJson("/v1/providers/catalog", "GET"))
+    async listProviderCatalog(): Promise<ProviderCatalogResponse> {
+      const raw = await requestJson("/v1/providers/catalog", "GET")
+      return parseProviderCatalog(raw)
     },
-    async listConnections() {
-      return parseConnections(await requestJson("/v1/provider-connections", "GET"))
+
+    async listConnections(): Promise<Array<ProviderConnection>> {
+      const raw = await requestJson("/v1/provider-connections", "GET")
+      return parseConnections(raw)
     },
-    async connectProvider(input) {
+
+    async connectProvider(input: ConnectionInput): Promise<void> {
       await requestJson("/v1/provider-connections", "POST", input)
     },
-    async changeConnection(id, action, apiKey) {
-      const path = "/v1/provider-connections/" + encodeURIComponent(id)
-      if (action === "disconnect") await requestJson(path, "DELETE")
-      else await requestJson(path + "/" + action, "POST", action === "rotate" ? { apiKey } : undefined)
+
+    async changeConnection(
+      id: string,
+      action: "rotate" | "recover" | "disconnect",
+      apiKey?: string,
+    ): Promise<void> {
+      const basePath = `/v1/provider-connections/${encodeURIComponent(id)}`
+      if (action === "disconnect") {
+        await requestJson(basePath, "DELETE")
+        return
+      }
+      const payload = action === "rotate" ? { apiKey } : undefined
+      await requestJson(`${basePath}/${action}`, "POST", payload)
     },
+
     async listProviderModels(
       providerId: string,
       refresh = false,
     ): Promise<DiscoveredModelCatalog> {
-      const path = "/v1/provider-connections/" + encodeURIComponent(providerId) + "/models"
-      return parseModels(await requestJson(refresh ? path + "/refresh" : path, refresh ? "POST" : "GET"), providerId)
+      const basePath = `/v1/provider-connections/${encodeURIComponent(providerId)}/models`
+      const raw = refresh
+        ? await requestJson(`${basePath}/refresh`, "POST")
+        : await requestJson(basePath, "GET")
+      return parseModels(raw, providerId)
     },
 
     async streamChat(request: ChatStreamRequest, options: StreamChatOptions): Promise<void> {
@@ -355,10 +407,10 @@ export const createSidecarClient = (deps: {
     },
 
     async cancelAgentRun(runId: string): Promise<AgentRunCancelResult> {
-      return requestJson<AgentRunCancelResult>(
+      return (await requestJson(
         `/v1/agent/runs/${encodeURIComponent(runId)}/cancel`,
         "POST",
-      )
+      )) as AgentRunCancelResult
     },
   }
 }

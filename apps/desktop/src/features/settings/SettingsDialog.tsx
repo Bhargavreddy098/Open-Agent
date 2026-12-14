@@ -1,18 +1,3 @@
-/**
- * @file SettingsDialog.tsx
- * @input Astryx Dialog/Layout/SideNav, the settings registry, the runtime settings body
- * @output The Settings surface: a modal dialog with navigation, search, and responsive shells
- * @position Feature component; owns panel selection and search state
- *
- * The side navigation and the panel content read from one registry, so a
- * destination cannot drift out of one shell. Below 640px the rail becomes a
- * horizontal strip rather than a squeezed column.
- *
- * The app's own destinations (Models, Sidecar) render the real
- * `SettingsView` body in its embedded variant, so this dialog is the single
- * Settings surface and no provider or sidecar control is left behind.
- */
-
 import { Button } from "@astryxdesign/core/Button"
 import { Dialog } from "@astryxdesign/core/Dialog"
 import { Divider } from "@astryxdesign/core/Divider"
@@ -26,13 +11,8 @@ import { HStack, StackItem, VStack } from "@astryxdesign/core/Stack"
 import { Heading, Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 import { rtlStyles } from "@astryxdesign/core/utils"
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react"
+import { useId, useState, type ReactNode } from "react"
+import { ChevronRightIcon, SearchIcon } from "../../components/Icons.tsx"
 import { SettingsPanelBody } from "./SettingsPanels.tsx"
 import { SettingsView, type SettingsViewProps } from "./SettingsView.tsx"
 import {
@@ -46,15 +26,8 @@ import {
   type PreferencePanelId,
   type SearchableSetting,
 } from "./settingsData.ts"
-import { ChevronRightIcon, SearchIcon } from "./settingsIcons.tsx"
 
-/** Where the two-column shell becomes the one-column phone layout. */
 const NARROW_VIEWPORT = "(max-width: 640px)"
-
-/**
- * The container query every settings row answers. See `SettingsPanels`; it is
- * declared here as well because the content pane is the row's container.
- */
 const PANEL_COLUMN_CLASS = "@container/settings-panel flex flex-col gap-4 oa-preferences-pane"
 
 export type SettingsRuntimeProps = Omit<
@@ -63,77 +36,60 @@ export type SettingsRuntimeProps = Omit<
 >
 
 export interface SettingsDialogProps {
-  readonly isOpen: boolean
-  readonly onClose: () => void
-  /** Controlled destination, so the app can open the dialog on Models. */
-  readonly activePanel: PanelId
-  readonly onActivePanelChange: (panel: PanelId) => void
-  /** Everything the embedded gateway and sidecar body needs. */
-  readonly runtime: SettingsRuntimeProps
+  isOpen: boolean
+  onClose: () => void
+  activePanel: PanelId
+  onActivePanelChange: (panel: PanelId) => void
+  runtime: SettingsRuntimeProps
 }
 
-/**
- * The query, the filtered results, and the keyboard traversal that drives
- * `aria-activedescendant`.
- */
-function useSettingsSearch(onSelectPanel: (panel: PanelId) => void): {
-  readonly query: string
-  readonly setQuery: (query: string) => void
-  readonly isActive: boolean
-  readonly results: ReadonlyArray<SearchableSetting>
-  readonly activeIndex: number
-  readonly setActiveIndex: (index: number) => void
-  readonly onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void
-  readonly activeResultId: string | undefined
-} {
+const useSettingsSearch = (onSelectPanel: (panel: PanelId) => void) => {
   const [query, setQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
 
   const normalized = query.trim().toLowerCase()
   const isActive = normalized.length > 0
+  const results = isActive
+    ? SEARCHABLE_SETTINGS.filter((item) => settingMatchesSearch(item, normalized))
+    : []
 
-  const results = useMemo(
-    () => (isActive ? SEARCHABLE_SETTINGS.filter((s) => settingMatchesSearch(s, normalized)) : []),
-    [isActive, normalized],
-  )
-
-  useEffect(() => {
+  const handleQueryChange = (nextQuery: string) => {
+    setQuery(nextQuery)
     setActiveIndex(0)
-  }, [normalized])
+  }
 
-  const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>): void => {
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape" && query) {
-      // Clear before Escape reaches the Dialog, so the first press empties the
-      // box and only the second closes the dialog.
       event.preventDefault()
-      setQuery("")
+      handleQueryChange("")
       return
     }
     if (!isActive || results.length === 0) return
+
     if (event.key === "ArrowDown") {
       event.preventDefault()
-      setActiveIndex((index) => (index + 1) % results.length)
+      setActiveIndex((prev) => (prev + 1) % results.length)
     } else if (event.key === "ArrowUp") {
       event.preventDefault()
-      setActiveIndex((index) => (index - 1 + results.length) % results.length)
+      setActiveIndex((prev) => (prev - 1 + results.length) % results.length)
     } else if (event.key === "Enter") {
       event.preventDefault()
-      const result = results[activeIndex]
-      if (result) {
-        onSelectPanel(result.panel)
-        setQuery("")
+      const selected = results[activeIndex]
+      if (selected) {
+        onSelectPanel(selected.panel)
+        handleQueryChange("")
       }
     }
   }
 
   return {
     query,
-    setQuery,
+    setQuery: handleQueryChange,
     isActive,
     results,
     activeIndex,
     setActiveIndex,
-    onKeyDown,
+    onKeyDown: handleKeyDown,
     activeResultId:
       isActive && results.length > 0 ? `settings-search-result-${activeIndex}` : undefined,
   }
@@ -141,17 +97,17 @@ function useSettingsSearch(onSelectPanel: (panel: PanelId) => void): {
 
 type SettingsSearch = ReturnType<typeof useSettingsSearch>
 
-function SettingsSearchResults({
+const SettingsSearchResults = ({
   results,
   activeIndex,
   onActiveIndexChange,
   onSelect,
 }: {
-  readonly results: ReadonlyArray<SearchableSetting>
-  readonly activeIndex: number
-  readonly onActiveIndexChange: (index: number) => void
-  readonly onSelect: (setting: SearchableSetting) => void
-}): React.JSX.Element {
+  results: ReadonlyArray<SearchableSetting>
+  activeIndex: number
+  onActiveIndexChange: (index: number) => void
+  onSelect: (setting: SearchableSetting) => void
+}) => {
   if (results.length === 0) {
     return (
       <VStack id="settings-search-results" gap={0.5} padding={2}>
@@ -163,8 +119,6 @@ function SettingsSearchResults({
     )
   }
 
-  // `ListItem` rather than `SideNavItem`: these are listbox options, not
-  // navigation, and a result has to say which panel it lives on.
   return (
     <VStack
       as="ul"
@@ -200,32 +154,27 @@ function SettingsSearchResults({
   )
 }
 
-function SettingsSearchInput({ search }: { readonly search: SettingsSearch }): React.JSX.Element {
-  return (
-    <TextInput
-      label="Search settings"
-      isLabelHidden
-      placeholder="Search settings"
-      size="sm"
-      width="100%"
-      hasClear
-      // The bare component rather than an `Icon` element: `TextInput` tints an
-      // icon it renders itself, and passes an element through verbatim.
-      startIcon={SearchIcon}
-      role="combobox"
-      aria-autocomplete="list"
-      aria-controls="settings-search-results"
-      aria-expanded={search.isActive ? search.results.length > 0 : false}
-      aria-activedescendant={search.activeResultId}
-      value={search.query}
-      onChange={search.setQuery}
-      onKeyDown={search.onKeyDown}
-    />
-  )
-}
+const SettingsSearchInput = ({ search }: { search: SettingsSearch }) => (
+  <TextInput
+    label="Search settings"
+    isLabelHidden
+    placeholder="Search settings"
+    size="sm"
+    width="100%"
+    hasClear
+    startIcon={SearchIcon}
+    role="combobox"
+    aria-autocomplete="list"
+    aria-controls="settings-search-results"
+    aria-expanded={search.isActive ? search.results.length > 0 : false}
+    aria-activedescendant={search.activeResultId}
+    value={search.query}
+    onChange={search.setQuery}
+    onKeyDown={search.onKeyDown}
+  />
+)
 
-/** The panel's own heading, shared by both shells. */
-function SettingsPanelHeading({ panel }: { readonly panel: PanelId }): React.JSX.Element {
+const SettingsPanelHeading = ({ panel }: { panel: PanelId }) => {
   const config = panelConfig(panel)
   return (
     <VStack gap={0.5}>
@@ -237,88 +186,68 @@ function SettingsPanelHeading({ panel }: { readonly panel: PanelId }): React.JSX
   )
 }
 
-/**
- * The whole left column: title, search box, and either results or the nav.
- * Desktop only: phone width renders `SettingsNarrowShell` instead.
- */
-function SettingsSideNav({
+const SettingsSideNav = ({
   titleId,
   search,
   activePanel,
   onSelectPanel,
 }: {
-  readonly titleId: string
-  readonly search: SettingsSearch
-  readonly activePanel: PanelId
-  readonly onSelectPanel: (panel: PanelId) => void
-}): React.JSX.Element {
-  return (
-    <SideNav
-      aria-label="Settings sections"
-      className="shrink-0 oa-settings-nav"
-      header={
-        <HStack gap={2} align="center" paddingInline={2} minHeight={32}>
-          {/* Also the dialog's accessible name, so the painted title and the
-              announced one cannot drift apart. */}
-          <Heading level={4} accessibilityLevel={1} id={titleId}>
-            Settings
-          </Heading>
-        </HStack>
-      }
-      topContent={<SettingsSearchInput search={search} />}
-    >
-      {search.isActive ? (
-        <SettingsSearchResults
-          results={search.results}
-          activeIndex={search.activeIndex}
-          onActiveIndexChange={search.setActiveIndex}
-          onSelect={(setting) => onSelectPanel(setting.panel)}
-        />
-      ) : (
-        PANEL_GROUPS.map((group) => (
-          <SideNavSection key={group.label} title={group.label} className="py-2">
-            {group.panels.map((panel) => (
-              <SideNavItem
-                key={panel.id}
-                label={panel.label}
-                // Pre-rendered, not `icon={panel.icon}`: `SideNavItem` tints an
-                // icon it renders itself `secondary` unless the item is
-                // selected, leaving every unselected glyph a step dimmer than
-                // its own label.
-                icon={<Icon icon={panel.icon} size="sm" color="primary" />}
-                isSelected={panel.id === activePanel}
-                onClick={() => onSelectPanel(panel.id)}
-              />
-            ))}
-          </SideNavSection>
-        ))
-      )}
-    </SideNav>
-  )
-}
+  titleId: string
+  search: SettingsSearch
+  activePanel: PanelId
+  onSelectPanel: (panel: PanelId) => void
+}) => (
+  <SideNav
+    aria-label="Settings sections"
+    className="shrink-0 oa-settings-nav"
+    header={
+      <HStack gap={2} align="center" paddingInline={2} minHeight={32}>
+        <Heading level={4} accessibilityLevel={1} id={titleId}>
+          Settings
+        </Heading>
+      </HStack>
+    }
+    topContent={<SettingsSearchInput search={search} />}
+  >
+    {search.isActive ? (
+      <SettingsSearchResults
+        results={search.results}
+        activeIndex={search.activeIndex}
+        onActiveIndexChange={search.setActiveIndex}
+        onSelect={(setting) => onSelectPanel(setting.panel)}
+      />
+    ) : (
+      PANEL_GROUPS.map((group) => (
+        <SideNavSection key={group.label} title={group.label} className="py-2">
+          {group.panels.map((panel) => (
+            <SideNavItem
+              key={panel.id}
+              label={panel.label}
+              icon={<Icon icon={panel.icon} size="sm" color="primary" />}
+              isSelected={panel.id === activePanel}
+              onClick={() => onSelectPanel(panel.id)}
+            />
+          ))}
+        </SideNavSection>
+      ))
+    )}
+  </SideNav>
+)
 
-/**
- * The right column: the close control pinned to the pane's corner, with the
- * panel's heading and body scrolling under it.
- */
-function SettingsContentPane({
+const SettingsContentPane = ({
   panel,
   runtime,
   onClose,
 }: {
-  readonly panel: PanelId
-  readonly runtime: SettingsRuntimeProps
-} & {
-  readonly onClose: () => void
-}): React.JSX.Element {
+  panel: PanelId
+  runtime: SettingsRuntimeProps
+  onClose: () => void
+}) => {
   const isRuntime = isRuntimePanel(panel)
   const runtimeTab = panel === "sidecar" ? "sidecar" : "models"
 
   return (
     <LayoutContent isScrollable={!isRuntime} padding={isRuntime ? 0 : 4}>
-      {/* Full width, or the sticky box collapses to the button and the control
-          lands over the panel title instead of the pane's top-right corner. The
-          inset keeps it off the runtime bodies, which carry their own padding. */}
       <HStack width="100%" justify="end" className="sticky top-0 z-10 h-0">
         <HStack className="flex rounded-surface bg-pane mt-3 mr-3">
           <IconButton
@@ -332,14 +261,12 @@ function SettingsContentPane({
       </HStack>
 
       {isRuntime ? (
-        // The runtime bodies are whole pages: each renders its own title and
-        // padding, so the dialog adds neither.
         <VStack height="100%" className="min-h-0 flex-1">
           <SettingsView
             variant="embedded"
             activeTab={runtimeTab}
             onTabChange={() => {
-              /* The dialog's navigation selects the runtime tab. */
+              // Panel selection comes from the dialog navigation rail.
             }}
             onClose={onClose}
             {...runtime}
@@ -353,52 +280,43 @@ function SettingsContentPane({
             </StackItem>
             <VStack aria-hidden="true" width={32} />
           </HStack>
-          <SettingsPanelBody
-            panel={panel as PreferencePanelId}
-          />
+          <SettingsPanelBody panel={panel as PreferencePanelId} />
         </VStack>
       )}
     </LayoutContent>
   )
 }
 
-/** The narrow-viewport panel picker: the navigation laid on its side. */
-function SettingsPanelTabs({
+const SettingsPanelTabs = ({
   activePanel,
   onSelectPanel,
 }: {
-  readonly activePanel: PanelId
-  readonly onSelectPanel: (panel: PanelId) => void
-}): React.JSX.Element {
-  return (
-    <HStack
-      as="nav"
-      aria-label="Settings sections"
-      gap={1}
-      wrap="nowrap"
-      isScrollable
-      paddingInline={3}
-      paddingBlock={2}
-    >
-      {PANELS.map((panel) => (
-        <Button
-          key={panel.id}
-          label={panel.label}
-          icon={<Icon icon={panel.icon} size="sm" />}
-          variant={panel.id === activePanel ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => onSelectPanel(panel.id)}
-        />
-      ))}
-    </HStack>
-  )
-}
+  activePanel: PanelId
+  onSelectPanel: (panel: PanelId) => void
+}) => (
+  <HStack
+    as="nav"
+    aria-label="Settings sections"
+    gap={1}
+    wrap="nowrap"
+    isScrollable
+    paddingInline={3}
+    paddingBlock={2}
+  >
+    {PANELS.map((panel) => (
+      <Button
+        key={panel.id}
+        label={panel.label}
+        icon={<Icon icon={panel.icon} size="sm" />}
+        variant={panel.id === activePanel ? "secondary" : "ghost"}
+        size="sm"
+        onClick={() => onSelectPanel(panel.id)}
+      />
+    ))}
+  </HStack>
+)
 
-/**
- * The whole dialog at phone width: title row, full-width search, the tab strip,
- * then the panel. One column, because a 351px dialog has no room for two.
- */
-function SettingsNarrowShell({
+const SettingsNarrowShell = ({
   titleId,
   search,
   activePanel,
@@ -406,14 +324,13 @@ function SettingsNarrowShell({
   onSelectPanel,
   onClose,
 }: {
-  readonly titleId: string
-  readonly search: SettingsSearch
-  readonly activePanel: PanelId
-  readonly onSelectPanel: (panel: PanelId) => void
-  readonly onClose: () => void
-} & {
-  readonly runtime: SettingsRuntimeProps
-}): React.JSX.Element {
+  titleId: string
+  search: SettingsSearch
+  activePanel: PanelId
+  runtime: SettingsRuntimeProps
+  onSelectPanel: (panel: PanelId) => void
+  onClose: () => void
+}) => {
   const isRuntime = isRuntimePanel(activePanel)
   const runtimeTab = activePanel === "sidecar" ? "sidecar" : "models"
 
@@ -452,13 +369,12 @@ function SettingsNarrowShell({
           <Divider />
           <StackItem size="fill">
             {isRuntime ? (
-              // The runtime bodies are whole pages and carry their own padding.
               <VStack height="100%" className="min-h-0">
                 <SettingsView
                   variant="embedded"
                   activeTab={runtimeTab}
                   onTabChange={() => {
-                    /* The tab strip selects the runtime tab. */
+                    // Panel selection comes from the tab strip.
                   }}
                   onClose={onClose}
                   {...runtime}
@@ -473,9 +389,7 @@ function SettingsNarrowShell({
                 className={PANEL_COLUMN_CLASS}
               >
                 <SettingsPanelHeading panel={activePanel} />
-                <SettingsPanelBody
-                  panel={activePanel as PreferencePanelId}
-                />
+                <SettingsPanelBody panel={activePanel as PreferencePanelId} />
               </VStack>
             )}
           </StackItem>
@@ -485,22 +399,23 @@ function SettingsNarrowShell({
   )
 }
 
-export function SettingsDialog({
+export const SettingsDialog = ({
   isOpen,
   onClose,
   activePanel,
   onActivePanelChange,
   runtime,
-}: SettingsDialogProps): React.JSX.Element | null {
+}: SettingsDialogProps) => {
   const titleId = useId()
   const isNarrow = useMediaQuery(NARROW_VIEWPORT)
-
   const search = useSettingsSearch(onActivePanelChange)
 
-  const selectPanel = (panel: PanelId): void => {
+  const handleSelectPanel = (panel: PanelId) => {
     onActivePanelChange(panel)
     search.setQuery("")
   }
+
+  if (!isOpen) return null
 
   const shell: ReactNode = isNarrow ? (
     <SettingsNarrowShell
@@ -508,7 +423,7 @@ export function SettingsDialog({
       search={search}
       activePanel={activePanel}
       runtime={runtime}
-      onSelectPanel={selectPanel}
+      onSelectPanel={handleSelectPanel}
       onClose={onClose}
     />
   ) : (
@@ -518,7 +433,7 @@ export function SettingsDialog({
           titleId={titleId}
           search={search}
           activePanel={activePanel}
-          onSelectPanel={selectPanel}
+          onSelectPanel={handleSelectPanel}
         />
       }
       content={
@@ -530,11 +445,6 @@ export function SettingsDialog({
       }
     />
   )
-
-  // The dialog's children stay mounted while closed, so a second copy of every
-  // runtime panel would sit in the document and answer role and text queries.
-  // Appearance is owned by the application root, not the modal.
-  if (!isOpen) return null
 
   return (
     <Dialog
@@ -549,8 +459,6 @@ export function SettingsDialog({
       aria-labelledby={titleId}
       data-settings-surface="true"
     >
-      {/* One height for every panel, so the frame does not grow and shrink as
-          you click through the navigation; the panel scrolls inside it. */}
       <VStack height="100%" className="h-settings-shell min-h-0 oa-settings-shell">
         {shell}
       </VStack>

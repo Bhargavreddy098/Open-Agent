@@ -50,3 +50,8 @@ Then launch the existing desktop development workflow (with the existing authent
 ## Verification status and limitations
 
 The uploaded archive contains frontend source only. In the preparation environment, 55 TypeScript/TSX files were parsed and transpiled with the installed TypeScript compiler; relative imports, selected architecture/lint rules, and 23 SVG XML files were checked; 7 direct appearance-parser assertions passed. This is not a substitute for full typechecking or runtime tests. Bun, Astryx dependencies, the complete local repository, and Tauri/WebView2 were not available. The new Bun test, full build, full repository lint/architecture gates, existing regression suite, and real visual/runtime checks remain to be executed locally. The repository-specific component CLI was unavailable. No screenshot or visual conformance claim is made. Existing API key support limits and gateway bootstrap configuration remain unchanged. No claim is made that every provider has an official mark or that every advertised provider can connect using a simple API key.
+
+## GPUI Kit Migration Path Separation
+
+- **Legacy Default (`apps/desktop/src/`, `apps/desktop/src-tauri/`)**: Remains the active default desktop application through Phase 8 of [docs/OpenAgent-GPUI-Kit-Migration-Plan.md](../../docs/OpenAgent-GPUI-Kit-Migration-Plan.md). All Astryx, Tauri v2, and TypeScript protections remain enforced until Phase 9 cutover.
+- **Native Target (`apps/desktop/native/`, Phase 2+)**: Separate native Rust binary built exclusively on `gpui-kit` (no React, Vite, Tailwind, Astryx, Tauri, WebView2, or standalone `gpui-component`). See [apps/desktop/AGENTS.md](AGENTS.md) for mandatory normative guide reading and verification requirements.

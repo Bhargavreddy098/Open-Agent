@@ -8,7 +8,7 @@ import { App } from "./App.tsx"
 import { defaultThemeSlug, themes } from "./astryx-themes.ts"
 import { AppearanceContext, useAppearancePreference } from "./platform/index.ts"
 
-function DesktopRoot(): React.JSX.Element {
+const DesktopRoot = () => {
   const appearance = useAppearancePreference()
   return (
     <AppearanceContext.Provider value={appearance}>
@@ -21,5 +21,9 @@ function DesktopRoot(): React.JSX.Element {
 
 const rootElement = document.getElementById("root")
 if (rootElement !== null) {
-  createRoot(rootElement).render(<React.StrictMode><DesktopRoot /></React.StrictMode>)
+  createRoot(rootElement).render(
+    <React.StrictMode>
+      <DesktopRoot />
+    </React.StrictMode>,
+  )
 }

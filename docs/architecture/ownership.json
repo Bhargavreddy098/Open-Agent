@@ -151,36 +151,50 @@
     },
     {
       "id": "provider-records",
-      "displayName": "Provider records and credentials metadata",
-      "ownerModule": "apps/sidecar/src/provider-manager.ts",
-      "ownerSymbol": "ProviderManager",
+      "displayName": "Provider connection records and scoped virtual-key lifecycle",
+      "ownerModule": "apps/sidecar/src/gateway/connection-service.ts",
+      "ownerSymbol": "ProviderConnectionService",
       "ownerLayer": "sidecar",
-      "persistence": "sidecar-json:providers.json",
-      "consumerContract": "GET /v1/providers; provider connect/disconnect routes",
+      "persistence": "sidecar-sqlite:connections.sqlite",
+      "consumerContract": "GET/POST/DELETE /v1/provider-connections and legacy /v1/providers compatibility routes",
       "status": "implemented",
-      "evidence": ["apps/sidecar/src/provider-manager.ts", "apps/sidecar/src/storage.ts"]
+      "evidence": [
+        "apps/sidecar/src/gateway/connection-service.ts",
+        "apps/sidecar/src/gateway/connection-store.ts",
+        "apps/sidecar/test/provider-connections.test.ts"
+      ]
     },
     {
       "id": "model-discovery-cache",
-      "displayName": "Model discovery and cached model catalog",
-      "ownerModule": "apps/sidecar/src/model-discovery.ts",
-      "ownerSymbol": "ModelDiscoveryService",
+      "displayName": "Bifrost provider catalog and connection-scoped model discovery",
+      "ownerModule": "apps/sidecar/src/gateway/catalog-service.ts",
+      "ownerSymbol": "loadProviderCatalog",
       "ownerLayer": "sidecar",
-      "persistence": "sidecar-json:models-cache.json",
-      "consumerContract": "GET /v1/providers/:providerId/models; POST /v1/providers/:providerId/models/refresh",
+      "persistence": "sidecar-sqlite:connections.sqlite",
+      "consumerContract": "GET /v1/providers/catalog; GET/POST /v1/provider-connections/:id/models(/refresh)",
       "status": "implemented",
-      "evidence": ["apps/sidecar/src/model-discovery.ts", "apps/sidecar/src/storage.ts"]
+      "evidence": [
+        "apps/sidecar/src/gateway/catalog-service.ts",
+        "apps/sidecar/src/provider-routes.ts",
+        "apps/sidecar/test/bifrost-model-discovery.test.ts"
+      ]
     },
     {
       "id": "plugin-registry",
       "displayName": "Declarative provider plugin registry",
-      "ownerModule": "apps/sidecar/src/plugin-registry.ts",
+      "ownerModule": "declared:apps/sidecar/src/plugin-registry.ts",
       "ownerSymbol": "ProviderPluginDescriptor",
       "ownerLayer": "sidecar",
-      "persistence": "sidecar-json:plugins.json",
-      "consumerContract": "GET/POST /v1/plugins; DELETE /v1/plugins/:pluginId",
-      "status": "implemented",
-      "evidence": ["apps/sidecar/src/plugin-registry.ts", "apps/sidecar/src/storage.ts"]
+      "persistence": "future:plugins",
+      "consumerContract": "Replaced by Bifrost gateway catalog; future plugin/MCP registry deferred to 019",
+      "status": "deferred",
+      "evidence": [],
+      "deferred": {
+        "reason": "Legacy declarative provider plugin registry was superseded by Bifrost gateway catalog in Phase 4.",
+        "accountableOwner": "Sidecar maintainers",
+        "reviewTrigger": "First MCP or custom plugin extension in 019",
+        "targetFoundation": "019-freehand-switching-steering-skills-mcp"
+      }
     },
     {
       "id": "secrets",
@@ -236,6 +250,71 @@
       "consumerContract": "4 IPC commands: get_sidecar_connection, get_sidecar_status, restart_sidecar, open_external_url",
       "status": "implemented",
       "evidence": ["apps/desktop/src-tauri/src/commands.rs"]
+    },
+    {
+      "id": "freehand-harness-entry",
+      "displayName": "Freehand harness composition index (opt-in sidecar boundary)",
+      "ownerModule": "apps/sidecar/src/harness/freehand/index.ts",
+      "ownerSymbol": "startWorker",
+      "ownerLayer": "sidecar",
+      "persistence": "none",
+      "consumerContract": "Opt-in sidecar harness entry point; composes worker supervision, ACP transport, and private inference bridge without production routes",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/harness/freehand/index.ts",
+        "apps/sidecar/src/harness/freehand/process.ts",
+        "apps/sidecar/test/freehand-process.test.ts"
+      ]
+    },
+    {
+      "id": "freehand-worker-ownership",
+      "displayName": "Freehand worker lease, manifest verification, launch, and process tree cleanup",
+      "ownerModule": "apps/sidecar/src/harness/freehand/process.ts",
+      "ownerSymbol": "startWorker",
+      "ownerLayer": "sidecar",
+      "persistence": "sidecar-private-lease",
+      "consumerContract": "Exclusive OS lease, InstallationManifest v1 verification, isolated WSL/Windows process supervision, and verified cleanup",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/harness/freehand/process.ts",
+        "apps/sidecar/src/harness/freehand/process-contracts.ts",
+        "integrations/freehand/worker_lease.ps1",
+        "integrations/freehand/worker.py",
+        "apps/sidecar/test/freehand-process.test.ts"
+      ]
+    },
+    {
+      "id": "freehand-acp-delivery",
+      "displayName": "Freehand ACP v1 framing, session state, replay ordering, and cancellation",
+      "ownerModule": "apps/sidecar/src/harness/freehand/acp-client.ts",
+      "ownerSymbol": "FreehandAcpClient",
+      "ownerLayer": "sidecar",
+      "persistence": "memory",
+      "consumerContract": "Bounded NDJSON-RPC 2.0 ACP v1 client with monotonic request IDs, replay epochs, and out-of-band abort",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/harness/freehand/acp-client.ts",
+        "apps/sidecar/src/harness/freehand/acp-contracts.ts",
+        "apps/sidecar/src/harness/freehand/acp-schemas.ts",
+        "apps/sidecar/test/freehand-acp.test.ts"
+      ]
+    },
+    {
+      "id": "freehand-inference-ledger",
+      "displayName": "Freehand private inference bridge, scoped grants, NAT relay, and run ledger",
+      "ownerModule": "apps/sidecar/src/harness/freehand/inference-bridge.ts",
+      "ownerSymbol": "createInferenceBridge",
+      "ownerLayer": "sidecar",
+      "persistence": "memory",
+      "consumerContract": "Dual-authenticated loopback inference bridge, HMAC grant lifecycle, and atomic per-run pricing/budget ledger",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/harness/freehand/inference-bridge.ts",
+        "apps/sidecar/src/model-resolver.ts",
+        "integrations/freehand/loopback_relay.py",
+        "integrations/freehand/test_loopback_relay.py",
+        "apps/sidecar/test/freehand-inference-bridge.test.ts"
+      ]
     }
   ],
   "requiredCategoryIds": [
@@ -256,6 +335,10 @@
     "http-sse-transport",
     "sidecar-supervision",
     "desktop-presentation-state",
-    "desktop-native-authority"
+    "desktop-native-authority",
+    "freehand-harness-entry",
+    "freehand-worker-ownership",
+    "freehand-acp-delivery",
+    "freehand-inference-ledger"
   ]
 }

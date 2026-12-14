@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "upstreamCommit": "67a968330f376e5b3791e2778caf27cd908c5781",
+  "integrationMode": "wrapper-first",
+  "envGateVariable": "OPENAGENT_BRIDGE_MODE",
+  "patches": []
+}

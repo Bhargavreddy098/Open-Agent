@@ -7,91 +7,83 @@ import { Text } from "@astryxdesign/core/Text"
 import { useEffect, useRef } from "react"
 import {
   SettingsModelsTab,
-  type ConnectionControls,
   type AliasValidationResult,
   type Catalogs,
+  type ConnectionControls,
   type LoadCatalog,
   type ProviderRosterEntry,
 } from "../providers/index.ts"
 import { settingsShortcutLabel } from "../../platform/index.ts"
-import type {
-  ProviderLoadStatus,
-  SidecarStatus,
-} from "../../contracts/index.ts"
+import type { ProviderLoadStatus, SidecarStatus } from "../../contracts/index.ts"
 import { SettingsSidecarTab } from "./SettingsSidecarTab.tsx"
 
 export type SettingsTab = "models" | "sidecar"
 
 export interface SettingsViewProps {
-  readonly controls?: ConnectionControls
-  readonly activeTab: SettingsTab
-  readonly onTabChange: (tab: SettingsTab) => void
-  readonly roster: ReadonlyArray<ProviderRosterEntry>
-  readonly hasLoadedProviders: boolean
-  readonly providerLoadStatus?: ProviderLoadStatus | undefined
-  readonly providerLoadError?: string | undefined
-  readonly onRetryProviders?: (() => void) | undefined
-  readonly onCommitAlias: (providerId: string, raw: string) => AliasValidationResult
-  readonly aliasPersistenceWarning?: string | undefined
-  readonly onDismissAliasPersistenceWarning?: (() => void) | undefined
-  readonly catalogs: Catalogs
-  readonly loadCatalog: LoadCatalog
-  readonly onUseModelInChat: (providerId: string, modelId: string) => void
-  readonly sidecarStatus: SidecarStatus
-  readonly isPreview: boolean
-  readonly isRestarting: boolean
-  readonly restartError: string | undefined
-  readonly onRestartSidecar: () => Promise<void>
-  readonly onClose: () => void
-  /**
-   * `page` is the full Settings surface with its own header and tabs.
-   * `embedded` renders only the active tab's body, for the settings dialog,
-   * which owns the navigation and the close control.
-   */
-  readonly variant?: "page" | "embedded" | undefined
+  controls?: ConnectionControls
+  activeTab: SettingsTab
+  onTabChange: (tab: SettingsTab) => void
+  roster: ReadonlyArray<ProviderRosterEntry>
+  hasLoadedProviders: boolean
+  providerLoadStatus?: ProviderLoadStatus | undefined
+  providerLoadError?: string | undefined
+  onRetryProviders?: (() => void) | undefined
+  onCommitAlias: (providerId: string, raw: string) => AliasValidationResult
+  aliasPersistenceWarning?: string | undefined
+  onDismissAliasPersistenceWarning?: (() => void) | undefined
+  catalogs: Catalogs
+  loadCatalog: LoadCatalog
+  onUseModelInChat: (providerId: string, modelId: string) => void
+  sidecarStatus: SidecarStatus
+  isPreview: boolean
+  isRestarting: boolean
+  restartError: string | undefined
+  onRestartSidecar: () => Promise<void>
+  onClose: () => void
+  variant?: "page" | "embedded" | undefined
 }
 
-const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsTab; readonly label: string }> = [
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "models", label: "Models & Providers" },
   { id: "sidecar", label: "Sidecar" },
 ]
 
-/**
- * Settings inside the main panel.
- *
- * Embedded in the settings dialog (`variant="embedded"`), the dialog's own navigation selects
- * the tab, so the header and tab list are omitted and only the body is rendered. Embedded
- * bodies fill the dialog's content pane; each panel caps its own readable column.
- */
-export function SettingsView(props: SettingsViewProps): React.JSX.Element {
-  const {
-    activeTab,
-    onTabChange,
-    providerLoadStatus = "idle",
-    providerLoadError,
-    onRetryProviders,
-    catalogs,
-    loadCatalog,
-    onUseModelInChat,
-    sidecarStatus,
-    isPreview,
-    isRestarting,
-    restartError,
-    onRestartSidecar,
-    onClose,
-    variant = "page",
-  } = props
-  const isRuntimeReady = !isPreview && sidecarStatus.state === "running" && !isRestarting
-  const shortcut = settingsShortcutLabel()
+export const SettingsView = ({
+  controls,
+  activeTab,
+  onTabChange,
+  providerLoadStatus = "idle",
+  providerLoadError,
+  onRetryProviders,
+  catalogs,
+  loadCatalog,
+  onUseModelInChat,
+  sidecarStatus,
+  isPreview,
+  isRestarting,
+  restartError,
+  onRestartSidecar,
+  onClose,
+  variant = "page",
+}: SettingsViewProps) => {
   const headerRef = useRef<HTMLElement>(null)
   const isEmbedded = variant === "embedded"
+  const isRuntimeReady = !isPreview && sidecarStatus.state === "running" && !isRestarting
+  const shortcut = settingsShortcutLabel()
 
   useEffect(() => {
     if (isEmbedded) return
     headerRef.current?.querySelector<HTMLButtonElement>('[data-settings-back="true"]')?.focus()
   }, [isEmbedded])
 
-  const body = (
+  const handleTabChange = (value: string) => {
+    const nextTab = SETTINGS_TABS.find((tab) => tab.id === value)
+    if (nextTab) {
+      onTabChange(nextTab.id)
+    }
+  }
+
+  const content = (
     <>
       {activeTab === "models" && (
         <Stack
@@ -102,7 +94,7 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
           }
         >
           <SettingsModelsTab
-            controls={props.controls}
+            controls={controls}
             providerLoadStatus={providerLoadStatus}
             providerLoadError={providerLoadError}
             onRetryProviders={onRetryProviders}
@@ -138,7 +130,7 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
   if (isEmbedded) {
     return (
       <Stack className="h-full min-h-0 w-full" data-settings-runtime-body>
-        {body}
+        {content}
       </Stack>
     )
   }
@@ -157,6 +149,7 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
         <Text type="label" weight="medium">
           Settings
         </Text>
+
         <Stack direction="horizontal" align="center" gap={2} className="shrink-0">
           <Text type="supporting" size="xsm" color="secondary">
             Toggle
@@ -175,22 +168,14 @@ export function SettingsView(props: SettingsViewProps): React.JSX.Element {
       </Stack>
 
       <Stack className="shrink-0 px-6 pt-4">
-        <TabList
-          value={activeTab}
-          role="tablist"
-          onChange={(value) => {
-            const next = SETTINGS_TABS.find((tab) => tab.id === value)
-            if (next) onTabChange(next.id)
-          }}
-          size="sm"
-        >
+        <TabList value={activeTab} role="tablist" onChange={handleTabChange} size="sm">
           {SETTINGS_TABS.map((tab) => (
             <Tab key={tab.id} value={tab.id} label={tab.label} panelId={`${tab.id}-tab`} />
           ))}
         </TabList>
       </Stack>
 
-      <Stack className="min-h-0 flex-1">{body}</Stack>
+      <Stack className="min-h-0 flex-1">{content}</Stack>
     </Stack>
   )
 }

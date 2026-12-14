@@ -5,11 +5,13 @@ import {
   type SidecarClient,
 } from "../../transport/index.ts"
 import type {
+  AgentRunTerminalStatus,
   AgentToolCallEntry,
   AssistantMessageMetadata,
   ChatMessage,
   ExecutionMode,
   SidecarSseError,
+  StreamEvent,
 } from "../../contracts/sidecar.ts"
 import {
   INITIAL_SESSION_STATE,
@@ -18,26 +20,189 @@ import {
   type ChatStopReason,
   type ChatStreamStatus,
   type ChatTarget,
-} from "./contracts.ts"
+} from "./chatTypes.ts"
 import {
+  agentTerminalToolErrorLabel,
+  finalizeInFlightToolCalls,
   isTerminalAgentStatus,
+  markAgentRunErrored,
   parseAgentTerminalStatus,
   parseFinishReason,
   parseSidecarSseError,
   parseTokenUsage,
-} from "./parsers.ts"
-import {
-  agentTerminalToolErrorLabel,
-  finalizeInFlightToolCalls,
-  markAgentRunErrored,
   turnTextSeparator,
-} from "./transcript.ts"
+} from "./chatHelpers.ts"
 
-export function useChatSession(deps: {
-  readonly client: () => SidecarClient | undefined
-  readonly onStreamError?: (error: SidecarSseError) => void
-}): ChatSession {
-  const [state, setState] = useState<ChatSessionState>(INITIAL_SESSION_STATE)
+interface ToolCallPayload {
+  id: string
+  name: string
+  turn: number | undefined
+  input: unknown
+  providerExecuted: boolean | undefined
+}
+
+interface ToolResultPayload {
+  id: string
+  name: string
+  turn: number | undefined
+  output: unknown
+  hasIsError: boolean
+  isError: boolean
+}
+
+const updateMessage = (
+  messages: ReadonlyArray<ChatMessage>,
+  messageId: string,
+  updater: (message: ChatMessage) => ChatMessage,
+): ReadonlyArray<ChatMessage> => {
+  return messages.map((message) => (message.id === messageId ? updater(message) : message))
+}
+
+const applyToolCall = (message: ChatMessage, payload: ToolCallPayload): ChatMessage => {
+  const currentTurn = message.agentRun && message.agentRun.turn > 0 ? message.agentRun.turn : 1
+  const resolvedTurn = payload.turn ?? currentTurn
+
+  const entry: AgentToolCallEntry = {
+    id: payload.id,
+    turn: resolvedTurn,
+    name: payload.name,
+    input: payload.input,
+    ...(payload.providerExecuted !== undefined ? { providerExecuted: payload.providerExecuted } : {}),
+    status: "running",
+    startedAt: Date.now(),
+  }
+
+  const existing = message.toolCalls ?? []
+  const alreadyExists = existing.some(
+    (item) => item.id === payload.id && item.turn === resolvedTurn,
+  )
+
+  const nextToolCalls = alreadyExists
+    ? existing.map((item) =>
+        item.id === payload.id && item.turn === resolvedTurn ? entry : item,
+      )
+    : [...existing, entry]
+
+  return {
+    ...message,
+    toolCalls: nextToolCalls,
+    agentRun: {
+      ...(message.agentRun ?? { turn: resolvedTurn }),
+      status: "running_tools",
+      turn: payload.turn ?? message.agentRun?.turn ?? resolvedTurn,
+    },
+  }
+}
+
+const applyToolResult = (message: ChatMessage, payload: ToolResultPayload): ChatMessage => {
+  const finishedAt = Date.now()
+  const existing = message.toolCalls ?? []
+  const currentTurn = message.agentRun && message.agentRun.turn > 0 ? message.agentRun.turn : 1
+  const resolvedTurn = payload.turn ?? currentTurn
+
+  let matchIndex = existing.findIndex(
+    (item) =>
+      item.id === payload.id &&
+      (payload.turn !== undefined ? item.turn === payload.turn : item.status === "running"),
+  )
+
+  if (matchIndex < 0 && payload.turn === undefined) {
+    for (let i = existing.length - 1; i >= 0; i -= 1) {
+      if (existing[i]?.id === payload.id) {
+        matchIndex = i
+        break
+      }
+    }
+  }
+
+  const nextToolCalls: ReadonlyArray<AgentToolCallEntry> =
+    matchIndex >= 0
+      ? existing.map((item, index) =>
+          index === matchIndex
+            ? {
+                ...item,
+                output: payload.output,
+                ...(payload.hasIsError ? { isError: payload.isError } : {}),
+                status: payload.isError ? "error" : "complete",
+                finishedAt,
+              }
+            : item,
+        )
+      : [
+          ...existing,
+          {
+            id: payload.id,
+            turn: resolvedTurn,
+            name: payload.name,
+            input: undefined,
+            output: payload.output,
+            ...(payload.hasIsError ? { isError: payload.isError } : {}),
+            status: payload.isError ? "error" : "complete",
+            startedAt: finishedAt,
+            finishedAt,
+          },
+        ]
+
+  const hasRunningTool = nextToolCalls.some((item) => item.status === "running")
+
+  return {
+    ...message,
+    toolCalls: nextToolCalls,
+    ...(message.agentRun
+      ? {
+          agentRun: {
+            ...message.agentRun,
+            status: hasRunningTool ? "running_tools" : "running_model",
+          },
+        }
+      : {}),
+  }
+}
+
+const applyErrorToMessage = (message: ChatMessage, error: SidecarSseError): ChatMessage => {
+  const nextToolCalls = finalizeInFlightToolCalls(message.toolCalls, error.message)
+  return {
+    ...message,
+    error,
+    isStreaming: false,
+    ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
+    ...(message.agentRun ? { agentRun: markAgentRunErrored(message.agentRun) } : {}),
+  }
+}
+
+const buildTransportError = (error: unknown): SidecarSseError => {
+  if (error instanceof SidecarHttpError) {
+    return {
+      kind: "sidecar",
+      message: error.message,
+      code: error.code,
+      status: error.status,
+      isRetryable: error.status === 429 || error.status >= 500,
+    }
+  }
+
+  if (error instanceof SidecarStreamReadError) {
+    return {
+      kind: "transport",
+      code: "STREAM_INTERRUPTED",
+      message: "Response stream ended unexpectedly before completion",
+      isRetryable: true,
+    }
+  }
+
+  return {
+    kind: "transport",
+    message: error instanceof Error ? error.message : "Could not reach the local runtime",
+    isRetryable: true,
+  }
+}
+
+export const useChatSession = (deps: {
+  client: () => SidecarClient | undefined
+  onStreamError?: (error: SidecarSseError) => void
+}): ChatSession => {
+  const [state, setState] = useState(INITIAL_SESSION_STATE)
+
   const clientRef = useRef(deps.client)
   const onStreamErrorRef = useRef(deps.onStreamError)
   clientRef.current = deps.client
@@ -53,36 +218,41 @@ export function useChatSession(deps: {
   modeRef.current = state.mode
   messagesRef.current = state.messages
 
-  const cancelActiveAgentRun = useCallback((runId: string | undefined): void => {
+  const cancelActiveAgentRun = useCallback((runId: string | undefined) => {
     if (!runId) return
     const activeClient = clientRef.current()
     if (!activeClient || typeof activeClient.cancelAgentRun !== "function") return
+
     void activeClient.cancelAgentRun(runId).catch((err: unknown) => {
-      void err
+      console.debug("Cancel agent run failed:", err)
     })
   }, [])
 
-  const setMode = useCallback((nextMode: ExecutionMode): void => {
+  const clearRefs = () => {
+    controllerRef.current = undefined
+    activeRequestIdRef.current = undefined
+    activeRunIdRef.current = undefined
+    statusRef.current = "idle"
+  }
+
+  const setMode = useCallback((nextMode: ExecutionMode) => {
     if (statusRef.current !== "idle") return
     modeRef.current = nextMode
     setState((prev) => (prev.mode === nextMode ? prev : { ...prev, mode: nextMode }))
   }, [])
 
-  const setDraft = useCallback((value: string): void => {
+  const setDraft = useCallback((value: string) => {
     setState((prev) => ({ ...prev, draft: value }))
   }, [])
 
   const stop = useCallback(
-    (reason: ChatStopReason = "user"): void => {
+    (reason: ChatStopReason = "user") => {
       const controller = controllerRef.current
       const assistantId = activeRequestIdRef.current
       const runId = activeRunIdRef.current
       if (!controller && statusRef.current === "idle") return
 
-      controllerRef.current = undefined
-      activeRequestIdRef.current = undefined
-      activeRunIdRef.current = undefined
-      statusRef.current = "idle"
+      clearRefs()
 
       setState((prev) => ({
         ...prev,
@@ -90,36 +260,35 @@ export function useChatSession(deps: {
         activeRequestId: undefined,
         activeAssistantMessageId: undefined,
         controller: undefined,
-        messages: prev.messages.map((message) => {
-          if (message.id !== assistantId) return message
-          const nextAgentRun =
-            message.agentRun && !isTerminalAgentStatus(message.agentRun.status)
-              ? { ...message.agentRun, status: "cancelled" as const }
-              : message.agentRun
-          const nextToolCalls = finalizeInFlightToolCalls(
-            message.toolCalls,
-            reason === "restart" ? "Interrupted by runtime restart" : "Cancelled",
-          )
-          if (reason === "restart") {
-            return {
-              ...message,
-              isStreaming: false,
-              ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
-              ...(nextAgentRun ? { agentRun: nextAgentRun } : {}),
-              error: {
-                kind: "restart",
-                message: "Response stopped while the local runtime restarted",
-                isRetryable: true,
-              },
-            }
-          }
-          return {
-            ...message,
-            isStreaming: false,
-            ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
-            ...(nextAgentRun ? { agentRun: nextAgentRun } : {}),
-          }
-        }),
+        messages: assistantId
+          ? updateMessage(prev.messages, assistantId, (message) => {
+              const nextAgentRun =
+                message.agentRun && !isTerminalAgentStatus(message.agentRun.status)
+                  ? { ...message.agentRun, status: "cancelled" as const }
+                  : message.agentRun
+
+              const nextToolCalls = finalizeInFlightToolCalls(
+                message.toolCalls,
+                reason === "restart" ? "Interrupted by runtime restart" : "Cancelled",
+              )
+
+              return {
+                ...message,
+                isStreaming: false,
+                ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
+                ...(nextAgentRun ? { agentRun: nextAgentRun } : {}),
+                ...(reason === "restart"
+                  ? {
+                      error: {
+                        kind: "restart",
+                        message: "Response stopped while the local runtime restarted",
+                        isRetryable: true,
+                      },
+                    }
+                  : {}),
+              }
+            })
+          : prev.messages,
       }))
 
       controller?.abort()
@@ -128,16 +297,15 @@ export function useChatSession(deps: {
     [cancelActiveAgentRun],
   )
 
-  const reset = useCallback((): void => {
+  const reset = useCallback(() => {
     const controller = controllerRef.current
     const runId = activeRunIdRef.current
-    controllerRef.current = undefined
-    activeRequestIdRef.current = undefined
-    activeRunIdRef.current = undefined
-    statusRef.current = "idle"
+    clearRefs()
     messagesRef.current = []
+
     controller?.abort()
     cancelActiveAgentRun(runId)
+
     setState((prev) => ({
       ...INITIAL_SESSION_STATE,
       mode: prev.mode,
@@ -148,16 +316,13 @@ export function useChatSession(deps: {
     return () => {
       const controller = controllerRef.current
       const runId = activeRunIdRef.current
-      controllerRef.current = undefined
-      activeRequestIdRef.current = undefined
-      activeRunIdRef.current = undefined
-      statusRef.current = "idle"
+      clearRefs()
       controller?.abort()
       cancelActiveAgentRun(runId)
     }
   }, [cancelActiveAgentRun])
 
-  const send = useCallback(async (target: ChatTarget | undefined, prompt: string): Promise<void> => {
+  const send = useCallback(async (target: ChatTarget | undefined, prompt: string) => {
     const trimmed = prompt.trim()
     const activeClient = clientRef.current()
     if (
@@ -183,11 +348,13 @@ export function useChatSession(deps: {
       requestId,
       startedAt: Date.now(),
     }
+
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
       content: trimmed,
     }
+
     const assistantMessage: ChatMessage = {
       id: requestId,
       role: "assistant",
@@ -196,8 +363,8 @@ export function useChatSession(deps: {
       metadata,
       ...(requestMode === "agent" ? { agentRun: { status: "starting", turn: 0 } } : {}),
     }
-    const controller = new AbortController()
 
+    const controller = new AbortController()
     controllerRef.current = controller
     activeRequestIdRef.current = requestId
     activeRunIdRef.current = undefined
@@ -222,7 +389,7 @@ export function useChatSession(deps: {
     let turnTextStarted = false
     let hasAnyText = false
 
-    const isCurrentRequest = (): boolean =>
+    const isCurrentRequest = () =>
       controllerRef.current === controller &&
       activeRequestIdRef.current === requestId &&
       !controller.signal.aborted
@@ -235,199 +402,162 @@ export function useChatSession(deps: {
         : { prompt: trimmed }),
     }
 
-    const handleEvent = (event: Parameters<Parameters<SidecarClient["streamChat"]>[1]["onEvent"]>[0]): void => {
+    const failRequest = (failure: SidecarSseError) => {
+      clearRefs()
+      setState((prev) => ({
+        ...prev,
+        status: "idle",
+        activeRequestId: undefined,
+        activeAssistantMessageId: undefined,
+        controller: undefined,
+        messages: updateMessage(prev.messages, requestId, (message) =>
+          applyErrorToMessage(message, failure),
+        ),
+      }))
+      onStreamErrorRef.current?.(failure)
+    }
+
+    const handleStreamEvent = (event: StreamEvent) => {
       if (!isCurrentRequest()) return
 
       if (event.type === "text-delta" && typeof event.text === "string") {
         const delta = event.text
-        const shouldInsertSeparator = requestMode === "agent" && !turnTextStarted && hasAnyText && delta.length > 0
+        const insertBreak = requestMode === "agent" && !turnTextStarted && hasAnyText && delta.length > 0
+
         if (delta.length > 0) {
           turnTextStarted = true
           hasAnyText = true
         }
+
         setState((prev) => ({
           ...prev,
-          messages: prev.messages.map((message) => {
-            if (message.id !== requestId) return message
-            const prefix = shouldInsertSeparator ? turnTextSeparator(message.content) : ""
+          messages: updateMessage(prev.messages, requestId, (message) => {
+            const prefix = insertBreak ? turnTextSeparator(message.content) : ""
             return { ...message, content: message.content + prefix + delta }
           }),
         }))
         return
       }
 
-      if (requestMode === "agent") {
-        if (event.type === "run-start" && typeof event.runId === "string") {
+      if (event.type === "error" && event.error && typeof event.error === "object") {
+        receivedStreamError = true
+        failRequest(event.error as SidecarSseError)
+        return
+      }
+
+      if (requestMode !== "agent") {
+        if (event.type === "finish") {
+          receivedFinish = true
+          const parsedUsage = parseTokenUsage(event.usage)
+          clearRefs()
+          setState((prev) => ({
+            ...prev,
+            usage: parsedUsage,
+            status: "idle",
+            activeRequestId: undefined,
+            activeAssistantMessageId: undefined,
+            controller: undefined,
+            messages: updateMessage(prev.messages, requestId, (message) => ({
+              ...message,
+              isStreaming: false,
+            })),
+          }))
+        }
+        return
+      }
+
+      switch (event.type) {
+        case "run-start": {
+          if (typeof event.runId !== "string") return
           const runId = event.runId
           activeRunIdRef.current = runId
           const maxTurns = typeof event.maxTurns === "number" ? event.maxTurns : undefined
           const maxDurationMs = typeof event.maxDurationMs === "number" ? event.maxDurationMs : undefined
           const startedAt = typeof event.startedAt === "number" ? event.startedAt : undefined
+
           setState((prev) => ({
             ...prev,
-            messages: prev.messages.map((message) =>
-              message.id === requestId
-                ? {
-                    ...message,
-                    agentRun: {
-                      ...(message.agentRun ?? { turn: 0 }),
-                      runId,
-                      status: "running_model",
-                      ...(maxTurns !== undefined ? { maxTurns } : {}),
-                      ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
-                      ...(startedAt !== undefined ? { startedAt } : {}),
-                    },
-                  }
-                : message,
-            ),
+            messages: updateMessage(prev.messages, requestId, (message) => ({
+              ...message,
+              agentRun: {
+                ...(message.agentRun ?? { turn: 0 }),
+                runId,
+                status: "running_model",
+                ...(maxTurns !== undefined ? { maxTurns } : {}),
+                ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
+                ...(startedAt !== undefined ? { startedAt } : {}),
+              },
+            })),
           }))
           return
         }
 
-        if (event.type === "turn-start" && typeof event.turn === "number") {
+        case "turn-start": {
+          if (typeof event.turn !== "number") return
           const turn = event.turn
           const runId = typeof event.runId === "string" ? event.runId : undefined
           turnTextStarted = false
+
           setState((prev) => ({
             ...prev,
-            messages: prev.messages.map((message) =>
-              message.id === requestId
-                ? {
-                    ...message,
-                    agentRun: {
-                      ...(message.agentRun ?? { status: "running_model", turn }),
-                      ...(runId !== undefined ? { runId } : {}),
-                      status: "running_model",
-                      turn,
-                    },
-                  }
-                : message,
+            messages: updateMessage(prev.messages, requestId, (message) => ({
+              ...message,
+              agentRun: {
+                ...(message.agentRun ?? { status: "running_model", turn }),
+                ...(runId !== undefined ? { runId } : {}),
+                status: "running_model",
+                turn,
+              },
+            })),
+          }))
+          return
+        }
+
+        case "tool-call": {
+          if (typeof event.id !== "string" || typeof event.name !== "string") return
+          const payload: ToolCallPayload = {
+            id: event.id,
+            name: event.name,
+            turn: typeof event.turn === "number" ? event.turn : undefined,
+            input: "input" in event ? event.input : undefined,
+            providerExecuted:
+              typeof event.providerExecuted === "boolean" ? event.providerExecuted : undefined,
+          }
+          setState((prev) => ({
+            ...prev,
+            messages: updateMessage(prev.messages, requestId, (message) =>
+              applyToolCall(message, payload),
             ),
           }))
           return
         }
 
-        if (event.type === "tool-call" && typeof event.id === "string" && typeof event.name === "string") {
-          const toolId = event.id
-          const toolName = event.name
-          const explicitTurn = typeof event.turn === "number" ? event.turn : undefined
-          const providerExecuted =
-            typeof event.providerExecuted === "boolean" ? event.providerExecuted : undefined
+        case "tool-result": {
+          if (typeof event.id !== "string") return
+          const rawIsError = "isError" in event ? event.isError : undefined
+          const payload: ToolResultPayload = {
+            id: event.id,
+            name: typeof event.name === "string" ? event.name : "tool",
+            turn: typeof event.turn === "number" ? event.turn : undefined,
+            output: "output" in event ? event.output : undefined,
+            hasIsError: rawIsError !== undefined,
+            isError: rawIsError === true,
+          }
           setState((prev) => ({
             ...prev,
-            messages: prev.messages.map((message) => {
-              if (message.id !== requestId) return message
-              const resolvedTurn = explicitTurn ?? (message.agentRun && message.agentRun.turn > 0 ? message.agentRun.turn : 1)
-              const toolEntry: AgentToolCallEntry = {
-                id: toolId,
-                turn: resolvedTurn,
-                name: toolName,
-                input: event.input,
-                ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-                status: "running",
-                startedAt: Date.now(),
-              }
-              const existing = message.toolCalls ?? []
-              const alreadyPresent = existing.some(
-                (tc) => tc.id === toolId && tc.turn === resolvedTurn,
-              )
-              const nextToolCalls = alreadyPresent
-                ? existing.map((tc) =>
-                    tc.id === toolId && tc.turn === resolvedTurn ? toolEntry : tc,
-                  )
-                : [...existing, toolEntry]
-              return {
-                ...message,
-                toolCalls: nextToolCalls,
-                agentRun: {
-                  ...(message.agentRun ?? { turn: resolvedTurn }),
-                  status: "running_tools",
-                  turn: explicitTurn ?? message.agentRun?.turn ?? resolvedTurn,
-                },
-              }
-            }),
+            messages: updateMessage(prev.messages, requestId, (message) =>
+              applyToolResult(message, payload),
+            ),
           }))
           return
         }
 
-        if (event.type === "tool-result" && typeof event.id === "string") {
-          const toolId = event.id
-          const toolName = typeof event.name === "string" ? event.name : "tool"
-          const explicitTurn = typeof event.turn === "number" ? event.turn : undefined
-          const isError = event.isError === true
-          const output = event.output
-          const finishedAt = Date.now()
-          setState((prev) => ({
-            ...prev,
-            messages: prev.messages.map((message) => {
-              if (message.id !== requestId) return message
-              const existing = message.toolCalls ?? []
-              const resolvedTurn =
-                explicitTurn ?? (message.agentRun && message.agentRun.turn > 0 ? message.agentRun.turn : 1)
-              let matchIndex = existing.findIndex(
-                (tc) =>
-                  tc.id === toolId &&
-                  (explicitTurn !== undefined ? tc.turn === explicitTurn : tc.status === "running"),
-              )
-              if (matchIndex < 0 && explicitTurn === undefined) {
-                for (let idx = existing.length - 1; idx >= 0; idx -= 1) {
-                  if (existing[idx]?.id === toolId) {
-                    matchIndex = idx
-                    break
-                  }
-                }
-              }
-              const nextToolCalls: ReadonlyArray<AgentToolCallEntry> =
-                matchIndex >= 0
-                  ? existing.map((tc, idx) =>
-                      idx === matchIndex
-                        ? {
-                            ...tc,
-                            output,
-                            ...(event.isError !== undefined ? { isError } : {}),
-                            status: isError ? "error" : "complete",
-                            finishedAt,
-                          }
-                        : tc,
-                    )
-                  : [
-                      ...existing,
-                      {
-                        id: toolId,
-                        turn: resolvedTurn,
-                        name: toolName,
-                        input: undefined,
-                        output,
-                        ...(event.isError !== undefined ? { isError } : {}),
-                        status: isError ? "error" : "complete",
-                        startedAt: finishedAt,
-                        finishedAt,
-                      },
-                    ]
-              const hasRunningTool = nextToolCalls.some((tc) => tc.status === "running")
-              return {
-                ...message,
-                toolCalls: nextToolCalls,
-                ...(message.agentRun
-                  ? {
-                      agentRun: {
-                        ...message.agentRun,
-                        status: hasRunningTool ? ("running_tools" as const) : ("running_model" as const),
-                      },
-                    }
-                  : {}),
-              }
-            }),
-          }))
-          return
-        }
-
-        if (event.type === "turn-finish") {
+        case "turn-finish": {
           const turn = typeof event.turn === "number" ? event.turn : undefined
           setState((prev) => ({
             ...prev,
-            messages: prev.messages.map((message) =>
-              message.id === requestId && message.agentRun
+            messages: updateMessage(prev.messages, requestId, (message) =>
+              message.agentRun
                 ? {
                     ...message,
                     agentRun: {
@@ -441,14 +571,15 @@ export function useChatSession(deps: {
           return
         }
 
-        if (event.type === "run-finish") {
+        case "run-finish": {
           receivedFinish = true
-          const terminalStatus = parseAgentTerminalStatus(event.status)
+          const terminalStatus: AgentRunTerminalStatus = parseAgentTerminalStatus(event.status)
           const parsedUsage = parseTokenUsage(event.usage)
           const finish = parseFinishReason(event.finish)
           const turns = typeof event.turns === "number" ? event.turns : undefined
           const durationMs = typeof event.durationMs === "number" ? event.durationMs : undefined
           const runId = typeof event.runId === "string" ? event.runId : undefined
+
           const runError =
             terminalStatus === "error"
               ? (parseSidecarSseError(event.error) ?? {
@@ -458,10 +589,7 @@ export function useChatSession(deps: {
                 })
               : undefined
 
-          controllerRef.current = undefined
-          activeRequestIdRef.current = undefined
-          activeRunIdRef.current = undefined
-          statusRef.current = "idle"
+          clearRefs()
 
           setState((prev) => ({
             ...prev,
@@ -470,8 +598,7 @@ export function useChatSession(deps: {
             activeRequestId: undefined,
             activeAssistantMessageId: undefined,
             controller: undefined,
-            messages: prev.messages.map((message) => {
-              if (message.id !== requestId) return message
+            messages: updateMessage(prev.messages, requestId, (message) => {
               const nextToolCalls = finalizeInFlightToolCalls(
                 message.toolCalls,
                 runError?.message ?? agentTerminalToolErrorLabel(terminalStatus),
@@ -492,57 +619,12 @@ export function useChatSession(deps: {
               }
             }),
           }))
+
           if (runError) {
             onStreamErrorRef.current?.(runError)
           }
           return
         }
-      } else if (event.type === "finish") {
-        receivedFinish = true
-        const parsedUsage = parseTokenUsage(event.usage)
-        controllerRef.current = undefined
-        activeRequestIdRef.current = undefined
-        statusRef.current = "idle"
-        setState((prev) => ({
-          ...prev,
-          usage: parsedUsage,
-          status: "idle",
-          activeRequestId: undefined,
-          activeAssistantMessageId: undefined,
-          controller: undefined,
-          messages: prev.messages.map((message) =>
-            message.id === requestId ? { ...message, isStreaming: false } : message,
-          ),
-        }))
-        return
-      }
-
-      if (event.type === "error" && event.error && typeof event.error === "object") {
-        receivedStreamError = true
-        const sseError = event.error as SidecarSseError
-        controllerRef.current = undefined
-        activeRequestIdRef.current = undefined
-        activeRunIdRef.current = undefined
-        statusRef.current = "idle"
-        setState((prev) => ({
-          ...prev,
-          status: "idle",
-          activeRequestId: undefined,
-          activeAssistantMessageId: undefined,
-          controller: undefined,
-          messages: prev.messages.map((message) => {
-            if (message.id !== requestId) return message
-            const nextToolCalls = finalizeInFlightToolCalls(message.toolCalls, sseError.message)
-            return {
-              ...message,
-              error: sseError,
-              isStreaming: false,
-              ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
-              ...(message.agentRun ? { agentRun: markAgentRunErrored(message.agentRun) } : {}),
-            }
-          }),
-        }))
-        onStreamErrorRef.current?.(sseError)
       }
     }
 
@@ -550,103 +632,42 @@ export function useChatSession(deps: {
       if (requestMode === "agent") {
         await activeClient.runAgent(requestPayload, {
           signal: controller.signal,
-          onEvent: handleEvent,
+          onEvent: handleStreamEvent,
         })
       } else {
         await activeClient.streamChat(requestPayload, {
           signal: controller.signal,
-          onEvent: handleEvent,
+          onEvent: handleStreamEvent,
         })
       }
 
       if (isCurrentRequest() && !receivedFinish && !receivedStreamError) {
-        const interrupted: SidecarSseError = {
+        failRequest({
           kind: "transport",
           code: "STREAM_INTERRUPTED",
           message: "Response stream ended unexpectedly before completion",
           isRetryable: true,
-        }
-        controllerRef.current = undefined
-        activeRequestIdRef.current = undefined
-        activeRunIdRef.current = undefined
-        statusRef.current = "idle"
-        setState((prev) => ({
-          ...prev,
-          status: "idle",
-          activeRequestId: undefined,
-          activeAssistantMessageId: undefined,
-          controller: undefined,
-          messages: prev.messages.map((message) => {
-            if (message.id !== requestId) return message
-            const nextToolCalls = finalizeInFlightToolCalls(message.toolCalls, interrupted.message)
-            return {
-              ...message,
-              error: interrupted,
-              isStreaming: false,
-              ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
-              ...(message.agentRun ? { agentRun: markAgentRunErrored(message.agentRun) } : {}),
-            }
-          }),
-        }))
-        onStreamErrorRef.current?.(interrupted)
+        })
       }
-    } catch (error: unknown) {
-      if (controllerRef.current === controller && activeRequestIdRef.current === requestId) {
-        if (!controller.signal.aborted && !receivedFinish && !receivedStreamError) {
-          const failure: SidecarSseError =
-            error instanceof SidecarHttpError
-              ? {
-                  kind: "sidecar",
-                  message: error.message,
-                  code: error.code,
-                  status: error.status,
-                  isRetryable: error.status === 429 || error.status >= 500,
-                }
-              : error instanceof SidecarStreamReadError
-                ? {
-                    kind: "transport",
-                    code: "STREAM_INTERRUPTED",
-                    message: "Response stream ended unexpectedly before completion",
-                    isRetryable: true,
-                  }
-                : {
-                    kind: "transport",
-                    message:
-                      error instanceof Error ? error.message : "Could not reach the local runtime",
-                    isRetryable: true,
-                  }
-          setState((prev) => ({
-            ...prev,
-            messages: prev.messages.map((message) => {
-              if (message.id !== requestId) return message
-              const nextToolCalls = finalizeInFlightToolCalls(message.toolCalls, failure.message)
-              return {
-                ...message,
-                error: failure,
-                isStreaming: false,
-                ...(nextToolCalls ? { toolCalls: nextToolCalls } : {}),
-                ...(message.agentRun ? { agentRun: markAgentRunErrored(message.agentRun) } : {}),
-              }
-            }),
-          }))
-          onStreamErrorRef.current?.(failure)
-        }
+    } catch (error) {
+      const stillCurrent =
+        controllerRef.current === controller && activeRequestIdRef.current === requestId
+      if (stillCurrent && !controller.signal.aborted && !receivedFinish && !receivedStreamError) {
+        failRequest(buildTransportError(error))
       }
     } finally {
       if (controllerRef.current === controller && activeRequestIdRef.current === requestId) {
-        controllerRef.current = undefined
-        activeRequestIdRef.current = undefined
-        activeRunIdRef.current = undefined
-        statusRef.current = "idle"
+        clearRefs()
         setState((prev) => ({
           ...prev,
           status: "idle",
           activeRequestId: undefined,
           activeAssistantMessageId: undefined,
           controller: undefined,
-          messages: prev.messages.map((message) =>
-            message.id === requestId ? { ...message, isStreaming: false } : message,
-          ),
+          messages: updateMessage(prev.messages, requestId, (message) => ({
+            ...message,
+            isStreaming: false,
+          })),
         }))
       }
     }

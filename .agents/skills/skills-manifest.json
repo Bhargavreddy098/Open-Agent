@@ -1,0 +1,440 @@
+{
+  "schemaVersion": 1,
+  "hashAlgorithm": "sha256-lf",
+  "requiredSkills": [
+    {
+      "name": "gpui-kit",
+      "source": "longbridge/gpui-kit",
+      "commit": "14c0b0b06bdd8683bde2e230c56970321a7ba518",
+      "skillPath": "skills/gpui-kit/SKILL.md",
+      "license": "Apache-2.0 AND CC-BY-4.0",
+      "folderHash": "9547e045693d375f0aca6e35796f35d48cac2355ad96a420d5ec2e203ff22a95"
+    },
+    {
+      "name": "gpui-kit-design-guides",
+      "source": "longbridge/gpui-kit",
+      "commit": "14c0b0b06bdd8683bde2e230c56970321a7ba518",
+      "skillPath": "skills/gpui-kit-design-guides/SKILL.md",
+      "license": "Apache-2.0 AND CC-BY-4.0",
+      "folderHash": "2c1e75bcbaee18aea9908aed7799c5c6eb00b37127b7cec2d9f99bbffe3df3ea"
+    },
+    {
+      "name": "rust-api-design",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-api-design/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "6ece5604cb925c93bc1d69d8d5ac05e2b16fa8aa68b25e34d85c1a8f4a3d1a2a"
+    },
+    {
+      "name": "rust-by-example",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-by-example/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "06de0bfca1ed3d2802253edfff539332d71a978736d712ed02850a52d27f595f"
+    },
+    {
+      "name": "rust-cargo-build",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-cargo-build/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "c30252c258d220efe3e2dedfde788b446e7e3f589e816bbd88278384d5f00de3"
+    },
+    {
+      "name": "rust-cli",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-cli/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "786c97a258b85cdf8c2d7fd7c8bd12a81114ba3089abbb54c644956456b5ec80"
+    },
+    {
+      "name": "rust-code-review",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-code-review/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "ed59eaaf2fa73c9b0e0ce25d6cd2275feda9f1a25321d0896ecf01cbbeb73322"
+    },
+    {
+      "name": "rust-concurrency",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-concurrency/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "237ec1b8b137849a97354aea25ffb365f87f1724aa40110ece008da388e5f942"
+    },
+    {
+      "name": "rust-crate-discovery",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-crate-discovery/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "b67092ac757f91e94c15ac72e96a9eadba20120d5227fa1d64d95f9370bf2220"
+    },
+    {
+      "name": "rust-database",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-database/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "03d5887bd0dad92fc24770e806cf863df52ec0ab4f73b17ab4e9b9f482e84118"
+    },
+    {
+      "name": "rust-dependencies",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-dependencies/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "5eaee7e00eb91865163e7de4cce84bd0415888ddf11d18b5547af3a6f54eccf2"
+    },
+    {
+      "name": "rust-documentation",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-documentation/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "54dce26fcb34494d6d5d20c99492540ce45ae1131cb746142538fbcba61534c6"
+    },
+    {
+      "name": "rust-embedded",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-embedded/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "336f334d3f61d195a7dfbde9f329b316e53c89a221382bfa2a7883f0d0b69d80"
+    },
+    {
+      "name": "rust-http-client",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-http-client/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "77c6e2a02663e8d66b9664ab6c69f4a4399a0d0d0ef7709cbc183fe98c418351"
+    },
+    {
+      "name": "rust-java-migration",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-java-migration/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "b446ce8a0939e79a6bba87ecf713843a58b0fb0f52cbf18ffc9289000d1fb768"
+    },
+    {
+      "name": "rust-java-migration-testing",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-java-migration-testing/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "44ae5a1964205f1ea5337621b5a89b9f0d4dd0ff78582046e135ab92b30c8080"
+    },
+    {
+      "name": "rust-lombok-macros",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-lombok-macros/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "2becfdb45bae3b5373a33bb0db38291e74532d0e1b77c26cfa121ac44bb329a7"
+    },
+    {
+      "name": "rust-macros",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-macros/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "cea7f2db1cc0886f70448ed8882b305d4a337fcddc32727950806bd9f4f4cdea"
+    },
+    {
+      "name": "rust-module-layout",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-module-layout/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "fd35efc715446d925090fa2868e7f4ff91056f8969a6d21ac30072067a3b16ac"
+    },
+    {
+      "name": "rust-observability",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-observability/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "41f9806123177591a593d676cb9d730bf5cf2e8b3dd043fe1a1d2c126335f584"
+    },
+    {
+      "name": "rust-performance",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-performance/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "b9e18608000ce21628670936bd1859525de78a2697ff21adbda1d6a9ebc9608c"
+    },
+    {
+      "name": "rust-semver",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-semver/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "9a2f388d2d7153ea6eee49027e1cdfebff27f0a65de72a285231f755b71de9d7"
+    },
+    {
+      "name": "rust-stable",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-stable/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "adc47500ef5a486d81fa1c7c430523d15c15971b339e5e000a23a0f93657711c"
+    },
+    {
+      "name": "rust-stdlib",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-stdlib/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "6e200503634085be4aad1cc36820dcd6993c8fa5a1efead8b5844742587d188c"
+    },
+    {
+      "name": "rust-style-clippy",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-style-clippy/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "d95cd1f221c5a9dd3506447a30434830d9a3505b8e97e0dd9a0144bc1bdd8667"
+    },
+    {
+      "name": "rust-testing",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-testing/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "798f624ddfbccdc495eb6d2ec24d406ba66bfe7f34290af0d6206b123f6829bd"
+    },
+    {
+      "name": "rust-uniffi-building",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-uniffi-building/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "1b2c9ba9730cb40a9280e4812bd024c65c4518c74dd2d58be5db1e085b2e824e"
+    },
+    {
+      "name": "rust-unsafe-ffi",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-unsafe-ffi/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "024dcde9a70e6c5724adf74c8808cf4c34713b591bdb3360283bf4196e159424"
+    },
+    {
+      "name": "rust-web",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-web/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "e62d2352e3715269e2be2dddcb6706128c7188811d5c4e3cbc6d2ddbca30d20c"
+    },
+    {
+      "name": "rust-web-security",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-web-security/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "a1728fa0f4dc8828b4c89e5545f3ab7feaa1d0ac3a40b55c4a13f3799d946f1e"
+    },
+    {
+      "name": "rust-workspace",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-workspace/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "d030020a555b14b06fc81576f9892d92fff7dd55fdfb9c285f25df3375986ff1"
+    }
+  ],
+  "requiredGuides": [
+    {
+      "path": ".agents/skills/gpui-kit-design-guides/SKILL.md",
+      "sha256Lf": "de874a5a8db458fc82c3300d5484afe1e0f5352bdae54db923e1f6dde64ea06a"
+    },
+    {
+      "path": ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+      "sha256Lf": "084544786659098fc21223f2ec2726ee3d1ab0c66699bb01e18502ac3c244df9"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/SKILL.md",
+      "sha256Lf": "4c6fbee55ec6a0b9e0189440b48ca907c8253ca985cc8d9495338495109c2143"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/coding-guides.md",
+      "sha256Lf": "c45fcde5e82da1cf568ffdb8ea4dee65e426e4d2e7546c06c2c7d57fc2cb1abe"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/conventions.md",
+      "sha256Lf": "790f5590d644c986a3634104f2b10373236d6d3580177d243741dcc2b24a9aec"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/recipes.md",
+      "sha256Lf": "7d5762fe5a57f2e6ee80c37c1067ad70c713b7db9ee53f022f5217fb4cd4c36e"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/usage.md",
+      "sha256Lf": "04dce463eb55f332d86cc9744112abcbed9b1826a38cfcd3e2d844b551bc5a13"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/action.md",
+      "sha256Lf": "9b128fd82d40a93ed645d24b39d46c984bd203b3a0f4c20cc028fe80bf98c47f"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/async.md",
+      "sha256Lf": "d82d133b2b1e230565b18a2eeb4ff4b668aaef9c58ecd0b856636ffa900bd6bc"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/context.md",
+      "sha256Lf": "3ddb20ff51ac4a69046484b6ede6309cade4a3b4b8dd7eb6b2698fd77a98dffc"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/element.md",
+      "sha256Lf": "95b8bbea3ee0348ec1aef07e032e6ff16e40acad7f1e86b87ec8e1e7691e56b9"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/entity.md",
+      "sha256Lf": "ed95e14711447b1d34c579ee9752ad1de7d50fa305092478e109b7e22bd4ab5f"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/event.md",
+      "sha256Lf": "e057203adad925e1fcd853c9590092e8bebf3e16b0efd148f7f49f8655fe7f47"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/focus-handle.md",
+      "sha256Lf": "773615bb376f1b1998b8b689def019a08957835304882a9fe196063b148cd4d4"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/global.md",
+      "sha256Lf": "9790f579b06b9e924dec987016736b2a4cb6f34de533e83f64358a40d9306062"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/layout-style.md",
+      "sha256Lf": "815c7e295497a56bd8c7785ce61e11d4dff01ca9168afb2e996aba732047c6bb"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/element-id.md",
+      "sha256Lf": "3a976f0055fdaf39d05894a867b7df6cab291709c30a840d0fc87d2243598e2d"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/test.md",
+      "sha256Lf": "7db823ed225bb30d7a78820ebfd1cccab34091d3440b4edd29a1231260b4bf07"
+    },
+    {
+      "path": ".agents/skills/rust-module-layout/SKILL.md",
+      "sha256Lf": "b4fa69bb68243f97f9733c3ea748fc615e983ec63665272a067aeaa04dde5985"
+    },
+    {
+      "path": ".agents/skills/rust-style-clippy/SKILL.md",
+      "sha256Lf": "7191f7f99528fc41fccecf287c81168c85e2ef20e9c62ff6eca124dd4dfda3b6"
+    },
+    {
+      "path": ".agents/skills/rust-testing/SKILL.md",
+      "sha256Lf": "eb3417fc2c71204b65f925796c6ec471c8e17745ecd3d364c165a8c30411e0eb"
+    },
+    {
+      "path": ".agents/skills/rust-code-review/SKILL.md",
+      "sha256Lf": "0479b5cb3ea561145a348d778e0559f33cb3261d8705adb9eb950723d07b8449"
+    },
+    {
+      "path": ".agents/skills/rust-cargo-build/SKILL.md",
+      "sha256Lf": "9d85380f9cba010bccf3000e154ac82a8bd49e51b9819524d3d541f0fed71c2f"
+    },
+    {
+      "path": ".agents/skills/rust-dependencies/SKILL.md",
+      "sha256Lf": "67e4e119daf531dc546684178b040fac4bc7470279b5d0fc48e5729de630f886"
+    },
+    {
+      "path": ".agents/skills/rust-stable/SKILL.md",
+      "sha256Lf": "142fe19ccb8cf0cff54c05ab238cca0aad2c9f5d9d63c0c2b89754f17d836392"
+    },
+    {
+      "path": ".agents/skills/rust-concurrency/SKILL.md",
+      "sha256Lf": "5d6101faf3e9b84d6a9bc9ed36bdd96fd2a82e4c6a82189fdd28c10c2c088525"
+    },
+    {
+      "path": ".agents/skills/rust-http-client/SKILL.md",
+      "sha256Lf": "526b25e669dd03fc11eb87ea6734a5f2146fe4ee7723dc161d3c2095c75f0f27"
+    },
+    {
+      "path": ".agents/skills/rust-api-design/SKILL.md",
+      "sha256Lf": "bdde7f458861e31a752b9432ef3b9381b59a2cf232a77644f50584073fc7af36"
+    },
+    {
+      "path": ".agents/skills/rust-performance/SKILL.md",
+      "sha256Lf": "40643c2eafb48b9d882f1f943ea3b54702404e4f5da8b39d6bf48a60461f3126"
+    },
+    {
+      "path": ".agents/skills/rust-documentation/SKILL.md",
+      "sha256Lf": "1c698d3de887ff600758c052578cb6da47bf8cec98c7d44d6c5ace822bb2e978"
+    },
+    {
+      "path": ".agents/skills/rust-workspace/SKILL.md",
+      "sha256Lf": "cabb680538c2cd01d9f2e9e508cce00404ec687805a83773c8c11c9255c912aa"
+    }
+  ],
+  "licenseFiles": [
+    {
+      "path": ".agents/skills/THIRD_PARTY_NOTICES.md",
+      "sha256Lf": "9990788551e03c59981240dd28876f1d5621464123a65a2e48b784697210f715"
+    },
+    {
+      "path": ".agents/skills/LICENSES/longbridge-gpui-kit-LICENSE-APACHE.txt",
+      "sha256Lf": "d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811"
+    },
+    {
+      "path": ".agents/skills/LICENSES/longbridge-gpui-kit-LICENSE-DOCS.md",
+      "sha256Lf": "8a9ccf144b2d5bf5aae56abdc6e723e17e1ba4de1f5d515b3b644288fd4fc16f"
+    },
+    {
+      "path": ".agents/skills/LICENSES/full-stack-skills-rust-skills-LICENSE.txt",
+      "sha256Lf": "9788c988b60209ecf085939b225ef19f4b0313b35df22c230469d4ced2061938"
+    },
+    {
+      "path": ".agents/skills/rust-skills/LICENSE",
+      "sha256Lf": "663ce6f8f087dc366602ac34eefd4cf71a5d8db411359422298a1399a014a9d5"
+    }
+  ],
+  "instructionFiles": [
+    {
+      "path": "AGENTS.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        ".agents/skills/gpui-kit/references/conventions.md",
+        ".agents/skills/gpui-kit/references/recipes.md",
+        "apps/desktop/native"
+      ]
+    },
+    {
+      "path": "CLAUDE.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        "apps/desktop/native"
+      ]
+    },
+    {
+      "path": "apps/desktop/AGENTS.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        ".agents/skills/gpui-kit/references/conventions.md",
+        ".agents/skills/gpui-kit/references/recipes.md",
+        "apps/desktop/native"
+      ]
+    },
+    {
+      "path": "apps/desktop/GEMINI.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        "apps/desktop/native"
+      ]
+    }
+  ]
+}

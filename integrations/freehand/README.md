@@ -15,6 +15,9 @@ pinned, reproducible install and what the protocol handshake actually returns.
 | Python | CPython 3.12.16 (uv-managed); `requires-python >= 3.10` |
 | uv | 0.13.15 |
 | Runtime | WSL2 Ubuntu, venv `~/freehand-venv` |
+| License | MIT (`third_party/freehand/LICENSE`, `THIRD_PARTY_NOTICES.md`) |
+| Exported lock | `integrations/freehand/requirements.lock.txt` (read-only from `uv.lock`) |
+| Policy & verifier | `integrations/freehand/POLICY.md`, `patch-series.json`, `scripts/verify-freehand-env.sh` |
 
 ## Reproducible install
 
@@ -100,3 +103,11 @@ Known environment issues, both outside Freehand's code:
    makes node treat Freehand's `.js` test scripts as ESM (`test_web_sessions.py`,
    `test_web_storage.py`, `test_progress_updates.py`); desktop icon/terminal
    tests are platform-rendering differences.
+
+## 014 Launch, Lease & Recovery (`integrations/freehand/worker.py`, `worker_lease.ps1`)
+
+- **Exclusive lease & stale recovery**: `apps/sidecar/src/harness/freehand/process.ts` acquires an exclusive OS handle on `<windowsDataRoot>/<homeId>/worker.lease.lock` via `integrations/freehand/worker_lease.ps1` (held until stdin control-pipe EOF) and persists atomic `Lease` v1 recovery metadata (`worker.recovery.json`) with generation, owner PID/birthTime, and child identities (`platform`, `pid`, `birthTime`, `wslBootId`, `processGroup`). Dead owners with verified child identities are swept; reused PIDs (`birthTime` or `wslBootId` mismatch) or live leases block takeover (`OWNERSHIP_CONFLICT`).
+- **Guarded bootstrap (`OPENAGENT_BRIDGE_MODE=1`)**: `wsl.exe -d <distro> -u <nonRootUser> --exec /usr/bin/env -i OPENAGENT_BRIDGE_MODE=1 <python> -I worker.py` clears inherited env (`WSLENV`, proxies, provider keys, `BIFROST_*`, `DOCKER_*`), reads one 4-byte length-prefixed private startup record (`<= 4096` bytes) via unbuffered `os.read`, replaces `Agent.tool_bash` with `TOOL_DISABLED` before ACP dispatch, and runs `freehand.acp.run(overrides=...)` in-process.
+- **Startup modes**: `handshakeOnly=true` starts no relay/grant and rejects `session/prompt` locally; `handshakeOnly=false` pins `provider="openai-chat"`, `api_base` to the supervised loopback relay, `api_key_env="OPENAGENT_WORKER_GRANT"`, and `pinnedModel`.
+- **ACP replay, overload & cancellation (`acp-client.ts`)**: Newline-delimited UTF-8 JSON-RPC 2.0 bounded at `16 MiB` (`MAX_FRAME_BYTES`), recovering across invalid middle frames at the next `\n` and failing closed on oversize or truncated EOF. `session/load` registers the replay epoch before sending, tracks cumulative `tool_call_update` snapshots per `toolCallId`, bounds queued notifications to `128` entries / `32 MiB` with `4 s` stall termination, and routes `session/cancel` / `AbortSignal` synchronously through out-of-band abort ahead of queued writes while quarantining the session for up to `2 s` drain.
+- **Private inference bridge & NAT relay (`inference-bridge.ts`, `loopback_relay.py`)**: Dedicated loopback `Bun.serve` (`127.0.0.1:0`) accepting `POST /chat/completions` only with dual authentication (`X-OpenAgent-Session` injected strictly on the host adapter hop + HMAC-SHA256 `Authorization: Bearer <grant>` verified with `timingSafeEqual`). Freezes `ModelPricingAndLimitsSnapshot` per run, reserves `requests`/`tokens`/`cost` before `resolveCredential(connectionId, pinnedModel)`, rewrites `body.model` to `${providerId}/${pinnedModel}` with `x-bf-vk` from `Secret.value`, enforces 3-failure / `10 s` retry watchdog, and streams SSE via `loopback_relay.py` (4-byte BE length + `<= 96 KiB` JSON, 1 exchange at a time, 4 queued chunks, `4 s` stall abort). Exercise mode keeps `Agent.tool_bash` disabled and restricts real-worker probes to fixed text mocks without real keys.

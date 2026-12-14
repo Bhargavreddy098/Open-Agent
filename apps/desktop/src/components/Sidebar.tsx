@@ -8,31 +8,28 @@ import markUrl from "../assets/openagent-mark.svg"
 import { PlusIcon, SettingsIcon } from "./Icons.tsx"
 
 interface SidebarProps {
-  readonly onNewChat: () => void
-  readonly onSettings: () => void
-  readonly isCollapsed: boolean
-  readonly onToggleCollapsed: () => void
+  onNewChat: () => void
+  onSettings: () => void
+  isCollapsed: boolean
+  onToggleCollapsed: () => void
 }
 
-/**
- * Sidebar rail.
- *
- * 240px expanded, 220px below the 1050px breakpoint, 52px collapsed (D2). The
- * collapse toggle lives only in the sidebar header, never in the content header.
- * Settings is anchored to the bottom; Models, Plugins and Sidecar are never sidebar
- * items. When collapsed, the mark stacks above the toggle (D5).
- */
-export function Sidebar({
+export const Sidebar = ({
   onNewChat,
   onSettings,
   isCollapsed,
   onToggleCollapsed,
-}: SidebarProps): React.JSX.Element {
+}: SidebarProps) => {
   const brandMark = (
-    <img src={markUrl} alt="" aria-hidden="true" className="size-brand shrink-0 select-none oa-sidebar-mark" />
+    <img
+      src={markUrl}
+      alt=""
+      aria-hidden="true"
+      className="size-brand shrink-0 select-none oa-sidebar-mark"
+    />
   )
 
-  const toggle = (
+  const collapseToggle = (
     <IconButton
       size="sm"
       variant="ghost"
@@ -72,7 +69,7 @@ export function Sidebar({
               </Text>
             )}
           </Stack>
-          {toggle}
+          {collapseToggle}
         </Stack>
 
         <Stack as="nav" aria-label="Primary" gap={2} className="mt-5 shrink-0">

@@ -20,7 +20,7 @@ function readMode(): AppearanceMode {
 }
 
 export function useAppearancePreference(): AppearancePreference {
-  const [mode, setModeState] = useState<AppearanceMode>(readMode)
+  const [mode, setModeState] = useState(readMode)
   const [persistenceWarning, setWarning] = useState(false)
   const setMode = (next: AppearanceMode): void => {
     setModeState(next)

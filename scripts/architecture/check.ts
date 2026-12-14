@@ -1,63 +1,79 @@
 #!/usr/bin/env bun
 /**
- * @file Architecture check CLI entry point (placeholder skeleton).
+ * @file Architecture check CLI entry point (013 T016).
  *
- * Wires: enumerate -> resolve -> classify -> assert rules -> detect cycles
- *        -> validate governance -> emit report.
- *
- * This skeleton (T008) typechecks cleanly on the empty tree. Real
- * implementation lands in T012-T016. No network, credential, Docker, or
- * running-sidecar dependency.
+ * Wires: loadConfig -> resolveImports -> evaluateRules -> detectCycles -> buildReport.
+ * No network, credential, Docker, or running-sidecar dependency.
  */
 
-export interface CheckReport {
-  violations: Array<{ ruleId: string; severity: string; file: string | null; line: number | null; edge: unknown; message: string; remediation: string }>
-  skippedTargets: Array<{ path: string; reason: string }>
-  exceptionsApplied: Array<{ ruleId: string; path: string; reason: string }>
-  counts: { fatal: number; advisory: number; filesAnalyzed: number; edgesAnalyzed: number; cycles: number }
-  durationMs: number
-  exitCode: 0 | 1
-}
+import { loadConfig } from './config.ts'
+import { detectCycles } from './graph.ts'
+import { buildReport, formatHuman, type ArchitectureViolation, type CheckReport, type ExceptionApplied, type SkippedTarget } from './report.ts'
+import { resolveImports } from './resolve.ts'
+import { evaluateRules } from './rules.ts'
 
-const EMPTY_REPORT: CheckReport = {
-  violations: [],
-  skippedTargets: [],
-  exceptionsApplied: [],
-  counts: { fatal: 0, advisory: 0, filesAnalyzed: 0, edgesAnalyzed: 0, cycles: 0 },
-  durationMs: 0,
-  exitCode: 0,
-}
+export type { CheckReport } from './report.ts'
 
-export function checkArchitecture(_root: string, _json: boolean): CheckReport {
-  return { ...EMPTY_REPORT }
-}
+export function checkArchitecture(root: string, _json: boolean): CheckReport {
+  const start = performance.now()
+  const loaded = loadConfig(root)
+  const violations: ArchitectureViolation[] = [...loaded.violations]
+  const skippedTargets: SkippedTarget[] = [...loaded.skippedTargets]
+  const exceptionsApplied: ExceptionApplied[] = []
 
-const rootArg = process.argv.findIndex((a) => a === '--root' || a.startsWith('--root='))
-let root = process.cwd()
-if (rootArg !== -1) {
-  const a = process.argv[rootArg]
-  if (a === undefined) {
-    root = process.cwd()
-  } else if (a.startsWith('--root=')) {
-    root = a.slice('--root='.length)
-  } else {
-    root = process.argv[rootArg + 1] ?? process.cwd()
+  let filesAnalyzed = 0
+  let edgesAnalyzed = 0
+  let cyclesCount = 0
+
+  if (loaded.config) {
+    const resolved = resolveImports(loaded.config)
+    filesAnalyzed = resolved.files.length
+    edgesAnalyzed = resolved.edges.length
+    violations.push(...resolved.violations)
+
+    const ruleResult = evaluateRules(loaded.config, resolved.edges, resolved.files)
+    violations.push(...ruleResult.violations)
+    exceptionsApplied.push(...ruleResult.exceptionsApplied)
+
+    const cycleResult = detectCycles(loaded.config, resolved.edges)
+    cyclesCount = cycleResult.cycles.length
+    violations.push(...cycleResult.violations)
   }
+
+  const durationMs = Math.max(0, Math.round(performance.now() - start))
+  return buildReport({
+    violations,
+    skippedTargets,
+    exceptionsApplied,
+    filesAnalyzed,
+    edgesAnalyzed,
+    cycles: cyclesCount,
+    durationMs,
+  })
 }
 
-const json = process.argv.includes('--json')
+if (import.meta.main) {
+  const rootArg = process.argv.findIndex((a) => a === '--root' || a.startsWith('--root='))
+  let root = process.cwd()
+  if (rootArg !== -1) {
+    const a = process.argv[rootArg]
+    if (a === undefined) {
+      root = process.cwd()
+    } else if (a.startsWith('--root=')) {
+      root = a.slice('--root='.length)
+    } else {
+      root = process.argv[rootArg + 1] ?? process.cwd()
+    }
+  }
 
-const report = checkArchitecture(root, json)
+  const json = process.argv.includes('--json')
+  const report = checkArchitecture(root, json)
 
-if (json) {
-  console.log(JSON.stringify(report, null, 2))
-} else {
-  console.log(
-    `Architecture check: ${report.counts.fatal} fatal, ${report.counts.advisory} advisory, ${report.counts.cycles} cycles`,
-  )
-  console.log(
-    `filesAnalyzed=${report.counts.filesAnalyzed} edgesAnalyzed=${report.counts.edgesAnalyzed} durationMs=${report.durationMs}`,
-  )
+  if (json) {
+    console.log(JSON.stringify(report, null, 2))
+  } else {
+    console.log(formatHuman(report))
+  }
+
+  process.exit(report.exitCode)
 }
-
-process.exit(report.exitCode)

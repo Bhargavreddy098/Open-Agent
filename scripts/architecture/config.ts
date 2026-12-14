@@ -131,6 +131,7 @@ export interface ConfigLoadResult {
 }
 
 export const REQUIRED_LAYER_IDS = ['ai', 'sidecar', 'presentation', 'native-shell'] as const
+export const OPTIONAL_LAYER_IDS = ['native-desktop'] as const
 
 // ---------------------------------------------------------------- helpers
 
@@ -199,10 +200,18 @@ function validateLayers(
       violations.push(makeViolation({ ruleId: 'ARCH-CONFIG-LAYER', file: 'docs/architecture/layers.json', message: `Missing required layer id: ${required}`, remediation: 'Declare exactly the four layers: ai, sidecar, presentation, native-shell.' }))
     }
   }
+  const optionalMembers = (raw.optionalMembers as string[]) ?? []
+  const optionalMemberSet = new Set(optionalMembers)
   for (const layer of layers) {
     for (const member of layer.members) {
       if (member.startsWith('declared:')) continue
       if (!existsSync(join(root, member))) {
+        if (layer.optional) {
+          if (!optionalMemberSet.has(member)) {
+            skippedTargets.push({ path: member, reason: `optional layer ${layer.id} absent (declared optional, not created)` })
+          }
+          continue
+        }
         violations.push(makeViolation({ ruleId: 'ARCH-MISSING-MEMBER', file: 'docs/architecture/layers.json', message: `Declared member path absent: ${member} (layer ${layer.id})`, remediation: 'Create the member or remove it from the layer; optional members must be listed in optionalMembers.' }))
       }
     }
@@ -218,7 +227,6 @@ function validateLayers(
       }
     }
   }
-  const optionalMembers = (raw.optionalMembers as string[]) ?? []
   for (const optional of optionalMembers) {
     if (!existsSync(join(root, optional))) {
       skippedTargets.push({ path: optional, reason: 'optional member absent (declared optional, not created)' })
@@ -301,6 +309,7 @@ export function loadConfig(root: string): ConfigLoadResult {
   for (const layer of layers.layers) {
     for (const member of layer.members) {
       if (member.startsWith('declared:')) continue
+      if (layer.optional && !existsSync(join(root, member))) continue
       layerByMember.set(member, layer.id)
     }
   }
@@ -311,7 +320,9 @@ export function loadConfig(root: string): ConfigLoadResult {
     }
   }
 
-  const sourceRoots = layers.layers.flatMap((l) => l.sourceRoots.map((r) => ({ root: normalizeRoot(r), layerId: l.id })))
+  const sourceRoots = layers.layers
+    .filter((l) => !l.optional || l.members.some((m) => !m.startsWith('declared:') && existsSync(join(root, m))))
+    .flatMap((l) => l.sourceRoots.map((r) => ({ root: normalizeRoot(r), layerId: l.id })))
 
   return {
     config: {

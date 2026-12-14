@@ -8,7 +8,7 @@ import { StatusDot } from "@astryxdesign/core/StatusDot"
 import { Text } from "@astryxdesign/core/Text"
 import { TextInput } from "@astryxdesign/core/TextInput"
 import { useState } from "react"
-import type { EffectiveChatTarget } from "../contracts.ts"
+import type { EffectiveChatTarget } from "../chatTypes.ts"
 import {
   provenanceLabel,
   type Catalogs,
@@ -18,17 +18,17 @@ import {
 import { ChevronUpIcon, ProviderLogo } from "../../../components/index.ts"
 
 interface ComposerModelPickerProps {
-  readonly roster: ReadonlyArray<ProviderRosterEntry>
-  readonly catalogs: Catalogs
-  readonly loadCatalog: LoadCatalog
-  readonly target: EffectiveChatTarget | undefined
-  readonly isOpen: boolean
-  readonly onOpenChange: (open: boolean) => void
-  readonly onSelect: (providerId: string, modelId: string) => void
-  readonly isDisabled?: boolean
+  roster: ReadonlyArray<ProviderRosterEntry>
+  catalogs: Catalogs
+  loadCatalog: LoadCatalog
+  target: EffectiveChatTarget | undefined
+  isOpen: boolean
+  onOpenChange: (open: boolean) => void
+  onSelect: (providerId: string, modelId: string) => void
+  isDisabled?: boolean
 }
 
-export function ComposerModelPicker({
+export const ComposerModelPicker = ({
   roster,
   catalogs,
   loadCatalog,
@@ -37,26 +37,54 @@ export function ComposerModelPicker({
   onOpenChange,
   onSelect,
   isDisabled = false,
-}: ComposerModelPickerProps): React.JSX.Element {
-  const [query, setQuery] = useState("")
-  const search = query.trim().toLowerCase()
-  const connected = roster.filter((provider) => provider.status === "connected")
+}: ComposerModelPickerProps) => {
+  const [searchQuery, setSearchQuery] = useState("")
 
-  const groups = connected
+  const normalizedSearch = searchQuery.trim().toLowerCase()
+  const connectedProviders = roster.filter((provider) => provider.status === "connected")
+
+  const modelGroups = connectedProviders
     .map((provider) => {
       const entry = catalogs[provider.providerId]
-      const ids = entry?.error || entry?.catalog?.stale ? [] : entry?.catalog?.models.map(({ id }) => id) ?? []
-      const models = ids.filter((id) =>
-        `${provider.displayName} ${provider.canonicalName} ${provider.providerId} ${id}`
-          .toLowerCase()
-          .includes(search),
-      )
-      return { provider, entry, models }
+      const hasUsableCatalog = Boolean(entry && !entry.error && !entry.catalog?.stale)
+      const modelIds = hasUsableCatalog
+        ? (entry?.catalog?.models.map((model) => model.id) ?? [])
+        : []
+
+      const filteredModels = modelIds.filter((modelId) => {
+        const searchable =
+          `${provider.displayName} ${provider.canonicalName} ${provider.providerId} ${modelId}`
+        return searchable.toLowerCase().includes(normalizedSearch)
+      })
+
+      return { provider, entry, models: filteredModels }
     })
-    .filter(({ models }) => !search || models.length > 0)
+    .filter((group) => !normalizedSearch || group.models.length > 0)
 
   const selectedProviderId = target?.provider.providerId
   const selectedModelId = target?.model
+
+  const handleSelectModel = (providerId: string, modelId: string) => {
+    onSelect(providerId, modelId)
+    setSearchQuery("")
+  }
+
+  const handleSearchEnter = () => {
+    const totalModels = modelGroups.reduce((count, group) => count + group.models.length, 0)
+    const firstMatchingGroup = modelGroups.find((group) => group.models.length > 0)
+    const firstModelId = firstMatchingGroup?.models[0]
+
+    if (firstMatchingGroup && firstModelId && totalModels === 1) {
+      handleSelectModel(firstMatchingGroup.provider.providerId, firstModelId)
+    }
+  }
+
+  const handlePopoverOpenChange = (open: boolean) => {
+    if (!open) {
+      setSearchQuery("")
+    }
+    onOpenChange(open)
+  }
 
   const popoverContent = (
     <Stack gap={0} className="oa-model-popover max-h-[430px] overflow-hidden">
@@ -69,30 +97,22 @@ export function ComposerModelPicker({
           startIcon="search"
           isLabelHidden
           hasAutoFocus={isOpen}
-          value={query}
-          onChange={setQuery}
-          onEnter={() => {
-            const totalModels = groups.reduce((count, group) => count + group.models.length, 0)
-            const firstGroup = groups.find((group) => group.models.length > 0)
-            const firstModel = firstGroup?.models[0]
-            if (firstGroup && firstModel && totalModels === 1) {
-              onSelect(firstGroup.provider.providerId, firstModel)
-              setQuery("")
-            }
-          }}
+          value={searchQuery}
+          onChange={setSearchQuery}
+          onEnter={handleSearchEnter}
         />
       </div>
 
       <Stack className="max-h-[370px] overflow-y-auto overscroll-contain">
-        {groups.length === 0 && (
+        {modelGroups.length === 0 && (
           <Stack padding={3}>
             <Text size="sm" color="secondary">
-              {connected.length === 0 ? "No connected providers" : "No matching models"}
+              {connectedProviders.length === 0 ? "No connected providers" : "No matching models"}
             </Text>
           </Stack>
         )}
 
-        {groups.map(({ provider, entry, models }) => (
+        {modelGroups.map(({ provider, entry, models }) => (
           <Stack key={provider.providerId} gap={0} className="border-t border-line">
             <Stack
               direction="horizontal"
@@ -103,7 +123,11 @@ export function ComposerModelPicker({
               paddingBlock={2}
             >
               <Stack direction="horizontal" align="center" gap={2} className="min-w-0 flex-wrap">
-                <ProviderLogo providerId={provider.brandId} name={provider.displayName} size="sm" />
+                <ProviderLogo
+                  providerId={provider.brandId}
+                  name={provider.displayName}
+                  size="sm"
+                />
                 <StatusDot variant="success" label="Connected" />
                 <Text type="label" size="sm" weight="semibold">
                   {provider.displayName}
@@ -114,6 +138,7 @@ export function ComposerModelPicker({
                   </Text>
                 )}
               </Stack>
+
               <IconButton
                 size="sm"
                 variant="ghost"
@@ -140,16 +165,17 @@ export function ComposerModelPicker({
               </Stack>
             ) : (
               <List density="compact" edge="flush">
-                {models.map((id) => {
+                {models.map((modelId) => {
                   const isActive =
-                    selectedProviderId === provider.providerId && selectedModelId === id
+                    selectedProviderId === provider.providerId && selectedModelId === modelId
+
                   return (
                     <ListItem
-                      key={id}
-                      itemKey={id}
+                      key={modelId}
+                      itemKey={modelId}
                       label={
                         <Text type="code" size="sm" className="break-all">
-                          {id}
+                          {modelId}
                         </Text>
                       }
                       isSelected={isActive}
@@ -160,10 +186,7 @@ export function ComposerModelPicker({
                           </Text>
                         ) : undefined
                       }
-                      onClick={() => {
-                        onSelect(provider.providerId, id)
-                        setQuery("")
-                      }}
+                      onClick={() => handleSelectModel(provider.providerId, modelId)}
                     />
                   )
                 })}
@@ -179,29 +202,32 @@ export function ComposerModelPicker({
     ? `${target.provider.displayName} / ${target.model}`
     : "Select model"
 
+  const triggerIcon = target ? (
+    <span role="img" aria-label="Model ready">
+      <ProviderLogo providerId={target.provider.brandId} name={target.provider.displayName} size="sm" />
+    </span>
+  ) : (
+    <StatusDot variant="neutral" label="No model ready" />
+  )
+
   return (
     <Popover
       label="Select model and provider"
       placement="above"
       width="380px"
       padding={0}
-      isEnabled={!isDisabled && connected.length > 0}
+      isEnabled={!isDisabled && connectedProviders.length > 0}
       isOpen={isOpen}
-      onOpenChange={(open) => {
-        if (!open) setQuery("")
-        onOpenChange(open)
-      }}
+      onOpenChange={handlePopoverOpenChange}
       content={isOpen ? popoverContent : null}
     >
       <Button
         variant="secondary"
         size="sm"
         label="Select model"
-        isDisabled={isDisabled || connected.length === 0}
+        isDisabled={isDisabled || connectedProviders.length === 0}
         className="oa-model-trigger min-w-0"
-        icon={target ? <span role="img" aria-label="Model ready"><ProviderLogo providerId={target.provider.brandId} name={target.provider.displayName} size="sm" /></span> :
-          <StatusDot variant="neutral" label="No model ready" />}
-
+        icon={triggerIcon}
         endContent={<Icon icon={isOpen ? ChevronUpIcon : "chevronDown"} size="xsm" />}
       >
         <Text type="code" size="xsm" className="oa-model-trigger-label truncate">

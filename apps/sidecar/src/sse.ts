@@ -10,8 +10,10 @@ export interface SidecarSseError {
 
 const textEncoder = new TextEncoder()
 
-export const formatSseFrame = (event: string, data: unknown, id?: string): Uint8Array =>
-  textEncoder.encode(`${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+export const formatSseFrame = (event: string, data: unknown, id?: string): Uint8Array => {
+  const idPrefix = id === undefined ? "" : `id: ${id}\n`
+  return textEncoder.encode(`${idPrefix}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
 
 /**
  * Normalizes any thrown value (AIError or runtime failure) into a SidecarSseError payload.
@@ -19,8 +21,10 @@ export const formatSseFrame = (event: string, data: unknown, id?: string): Uint8
 export const normalizeSseError = (error: unknown): SidecarSseError => {
   if (error instanceof AIError) {
     const details = error.details
-    const status = "status" in details && typeof details.status === "number" ? details.status : undefined
+    const status =
+      "status" in details && typeof details.status === "number" ? details.status : undefined
     const code = "code" in details && typeof details.code === "string" ? details.code : undefined
+
     return {
       kind: details.kind,
       message: error.message,
@@ -29,6 +33,7 @@ export const normalizeSseError = (error: unknown): SidecarSseError => {
       ...(code !== undefined ? { code } : {}),
     }
   }
+
   if (error instanceof Error) {
     return {
       kind: "stream-error",
@@ -36,6 +41,7 @@ export const normalizeSseError = (error: unknown): SidecarSseError => {
       isRetryable: false,
     }
   }
+
   return {
     kind: "stream-error",
     message: typeof error === "string" ? error : "Unexpected sidecar stream failure",
@@ -53,30 +59,27 @@ export const createSseResponseStream = (options: {
   readonly requestSignal: AbortSignal
 }): ReadableStream<Uint8Array> => {
   const abortController = new AbortController()
-  const onRequestAbort = (): void => {
+  const handleRequestAbort = () => {
     abortController.abort(options.requestSignal.reason)
   }
 
   if (options.requestSignal.aborted) {
     abortController.abort(options.requestSignal.reason)
   } else {
-    options.requestSignal.addEventListener("abort", onRequestAbort, { once: true })
+    options.requestSignal.addEventListener("abort", handleRequestAbort, { once: true })
   }
 
-  const cleanupSignal = (): void => {
-    options.requestSignal.removeEventListener("abort", onRequestAbort)
+  const cleanupSignal = () => {
+    options.requestSignal.removeEventListener("abort", handleRequestAbort)
   }
 
   return new ReadableStream<Uint8Array>({
-    async start(controller): Promise<void> {
+    async start(controller) {
       try {
-        const sdkRequest = {
-          model: options.model,
-          ...options.input,
-        }
-        const stream = options.client.stream(sdkRequest, {
-          signal: abortController.signal,
-        })
+        const stream = options.client.stream(
+          { model: options.model, ...options.input },
+          { signal: abortController.signal },
+        )
 
         for await (const event of stream) {
           if (abortController.signal.aborted) {
@@ -84,25 +87,25 @@ export const createSseResponseStream = (options: {
           }
           controller.enqueue(formatSseFrame(event.type, event))
         }
-      } catch (error: unknown) {
+      } catch (error) {
         if (!abortController.signal.aborted) {
           const payload = normalizeSseError(error)
           try {
             controller.enqueue(formatSseFrame("error", payload))
-          } catch (enqueueError: unknown) {
-            void enqueueError
+          } catch (enqueueErr) {
+            console.debug("Could not enqueue SSE error frame:", enqueueErr)
           }
         }
       } finally {
         cleanupSignal()
         try {
           controller.close()
-        } catch (closeError: unknown) {
-          void closeError
+        } catch (closeErr) {
+          console.debug("Stream controller already closed:", closeErr)
         }
       }
     },
-    cancel(reason?: unknown): void {
+    cancel(reason?: unknown) {
       abortController.abort(reason)
       cleanupSignal()
     },

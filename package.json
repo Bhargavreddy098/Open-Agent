@@ -9,7 +9,9 @@
   "scripts": {
     "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd apps/sidecar typecheck && bun run --cwd apps/desktop typecheck && bunx tsc -p tsconfig.scripts.json",
     "build:types": "bun run --cwd packages/ai build:types",
-    "lint": "bun run scripts/lint.ts",
+    "lint": "bun run scripts/lint.ts && bun run scripts/skills/check.ts && bun run scripts/architecture/check.ts",
+    "check:skills": "bun run scripts/skills/check.ts",
+    "check:arch": "bun run scripts/architecture/check.ts",
     "test": "bun test"
   },
   "devDependencies": {

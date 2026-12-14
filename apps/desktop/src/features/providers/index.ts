@@ -1,19 +1,31 @@
-export type { ProviderSource, ProviderRosterEntry } from "./roster.ts"
-export { buildProviderRoster } from "./roster.ts"
+export type {
+  CatalogProvider,
+  ProviderConnection,
+  ConnectionInput,
+  ConnectionAction,
+  ProviderSource,
+  ProviderRosterEntry,
+  ProvenanceLabel,
+  Catalogs,
+  LoadCatalog,
+} from "./providerHelpers.ts"
+export {
+  buildProviderRoster,
+  CATALOG_LABELS,
+  provenanceLabel,
+} from "./providerHelpers.ts"
 
 export {
   PROVIDER_ALIASES_STORAGE_KEY,
   validateAliasInput,
   useProviderAliases,
-} from "./aliases.ts"
-export type { ProviderDisplayAliases, AliasValidationResult } from "./aliases.ts"
+} from "./useProviderAliases.ts"
+export type { ProviderDisplayAliases, AliasValidationResult } from "./useProviderAliases.ts"
 
+export { useModelCatalogs } from "./useModelCatalogs.ts"
 export {
-  CATALOG_LABELS,
-  provenanceLabel,
-  useModelCatalogs,
-} from "./catalogs.ts"
-export type { ProvenanceLabel, Catalogs, LoadCatalog } from "./catalogs.ts"
-
+  useProviderCatalog,
+  useProviderConnections,
+  type ConnectionControls,
+} from "./useProviders.ts"
 export { SettingsModelsTab } from "./components/SettingsModelsTab.tsx"
-export { useProviderConnections, type ConnectionControls } from "./useProviderConnections.ts"

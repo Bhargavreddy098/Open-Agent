@@ -11,7 +11,10 @@ Python             : CPython 3.12.16 (uv-managed, linux-x86_64-gnu)
 Environment        : WSL2 Ubuntu, venv at ~/freehand-venv (root: /root/freehand-venv)
 uv                 : 0.13.15
 Dependency lock    : third_party/freehand/uv.lock respected and unchanged;
-                     venv pinned to it exactly via `uv export --frozen`
+                     venv pinned to it exactly via `uv export --frozen` -> integrations/freehand/requirements.lock.txt
+License            : MIT (third_party/freehand/LICENSE and THIRD_PARTY_NOTICES.md preserved)
+Policy & Verifier  : integrations/freehand/POLICY.md, integrations/freehand/patch-series.json,
+                     integrations/freehand/scripts/verify-freehand-env.sh
 
 Install command
 ---------------
