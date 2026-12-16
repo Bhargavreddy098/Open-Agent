@@ -4,11 +4,11 @@ Settings → Models & Providers reads the authenticated catalog. A configured ca
 
 ## Runtime configuration
 
-Supply BIFROST_MANAGEMENT_URL (server origin), BIFROST_MANAGEMENT_USERNAME, BIFROST_MANAGEMENT_PASSWORD and BIFROST_BASE_URL (inference endpoint) to the Sidecar through the trusted launch environment. Use a single gateway per protected data directory. The desktop shell provides the authenticated loopback vault. Without it, connection operations fail closed. The legacy GET /v1/providers and its gateway model endpoints retain their prior configuration during migration. A global virtual key cannot authorize Chat or Agent.
+Supply BIFROST_MANAGEMENT_URL (server origin), BIFROST_MANAGEMENT_USERNAME, BIFROST_MANAGEMENT_PASSWORD and BIFROST_BASE_URL (inference endpoint) to the Sidecar through the trusted launch environment. Use a single gateway per protected data directory. The native desktop host (`apps/desktop/native/src/platform/vault.rs`) provides the authenticated loopback vault. Without it, connection operations fail closed. The legacy GET /v1/providers and its gateway model endpoints retain their prior configuration during migration. A global virtual key cannot authorize Chat or Agent.
 
 ## Authenticated HTTP
 
-All routes use the session bearer token and the existing origin checks. Connection IDs are local opaque identifiers. Never build routing IDs in the renderer.
+All routes use the session bearer token and the existing origin checks. Connection IDs are local opaque identifiers. Never build routing IDs in the desktop UI.
 
 | Method | Path | Body or result |
 | --- | --- | --- |
@@ -26,10 +26,10 @@ The Sidecar validates requests, rejects duplicates with HTTP 409 and never retur
 
 ## Storage and recovery
 
-The protected lifecycle SQLite database holds connection metadata, endpoint identity and generated ownership references. Upstream keys go to the gateway. Each scoped virtual key uses a separate OS keychain entry. The form clears its password field on submission. Neither local preferences nor the model picker store secrets.
+The protected lifecycle SQLite database holds connection metadata, endpoint identity and generated ownership references. Upstream keys go to the gateway. Each scoped virtual key uses a separate OS keychain entry. The credential field is transient and clears on submission; the native host stores keys in the OS keychain under `dev.openagent.desktop`. Neither local preferences nor the model picker store secrets.
 
 Connecting → connected, or recovery-required on failure. Interrupted connecting and disconnecting records remain disabled. Choose **Retry credential cleanup** after restoring gateway and keychain access. Failed refresh retains the previous catalog as stale and blocks inference until refresh succeeds. A failed replacement leaves the old connection usable. If cleanup is pending, retry cleanup before rotating again.
 
 ## Verification
 
-Run the connection service and route tests in apps/sidecar/test and the desktop provider and streaming suites. Native acceptance requires a fresh Tauri process after connecting, successful inference after reopening, and disconnect. A browser preview cannot exercise the OS vault.
+Run the connection service and route tests in `apps/sidecar/test` and the desktop provider suites (`cargo test --manifest-path apps/desktop/native/Cargo.toml --locked --test connections --test connections_ui --test providers_ui`). Native acceptance requires a fresh `openagent-native.exe` process after connecting, successful inference after reopening (credential continuity from the OS keychain), and clean shutdown. The Phase 8 rehearsal (`docs/gpui-migration/evidence/run-phase-8-rehearsal.py`) drives exactly that cycle; its last record is `docs/gpui-migration/phase-8-report.md`.

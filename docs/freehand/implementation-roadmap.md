@@ -2,6 +2,7 @@
 
 > [!IMPORTANT]
 > **REFERENCE ONLY — DO NOT IMPLEMENT CODE DIRECTLY FROM THIS DOCUMENT.**  
+> **Historical record (post-Phase 9).** The React/Astryx/Tauri desktop paths and checks listed below were retired when the native GPUI Kit desktop (`apps/desktop/native`) became the only desktop; the backend scope (`packages/ai`, `apps/sidecar`) remains accurate.  
 > This master roadmap records the approved architecture, 5 confirmed design decisions, and full Phases 1–10 decomposition. All implementation MUST proceed sequentially through independent Spec Kit features (`013` onwards), each passing its own Specify → Plan → Tasks → Analyze → Implement → Verify gates.
 
 - **Target Branch:** `feature/freehand-integration`

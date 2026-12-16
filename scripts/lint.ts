@@ -15,8 +15,6 @@ const TARGET_DIRS = [
   join(ROOT, "packages", "ai", "test"),
   join(ROOT, "apps", "sidecar", "src"),
   join(ROOT, "apps", "sidecar", "test"),
-  join(ROOT, "apps", "desktop", "src"),
-  join(ROOT, "apps", "desktop", "test"),
 ]
 
 const collectTsFiles = (dir: string): ReadonlyArray<string> => {
@@ -35,45 +33,14 @@ const collectTsFiles = (dir: string): ReadonlyArray<string> => {
 }
 
 const isAiPackageFile = (relPath: string): boolean => relPath.startsWith("packages/ai/")
-const isDesktopFrontendFile = (relPath: string): boolean => relPath.startsWith("apps/desktop/")
-const isAppSourceFile = (relPath: string): boolean => {
+const isSidecarSourceFile = (relPath: string): boolean => {
   const normalized = relPath.replaceAll("\\", "/")
   return (
-    (normalized.startsWith("apps/desktop/src/") || normalized.startsWith("apps/sidecar/src/")) &&
+    normalized.startsWith("apps/sidecar/src/") &&
     !normalized.includes("/test/") &&
     !normalized.includes("/tests/")
   )
 }
-const isDesktopAstryxGuardedFile = (relPath: string): boolean => {
-  const normalized = relPath.replaceAll("\\", "/")
-  return (
-    normalized.startsWith("apps/desktop/src/") &&
-    !normalized.includes("/test/") &&
-    !normalized.includes("/tests/") &&
-    normalized !== "apps/desktop/src/astryx-themes.ts"
-  )
-}
-
-const FORBIDDEN_UI_LIBRARIES = [
-  "@mui/",
-  "@chakra-ui/",
-  "antd",
-  "@radix-ui/",
-  "@headlessui/",
-  "@mantine/",
-  "@nextui-org/",
-  "@heroui/",
-  "primereact",
-  "daisyui",
-] as const
-
-const FORBIDDEN_NATIVE_HTML_CONTROLS = new Set([
-  "button",
-  "input",
-  "textarea",
-  "select",
-  "dialog",
-])
 
 const isEffectInternalFile = (relPath: string): boolean => {
   const normalized = relPath.replaceAll("\\", "/")
@@ -89,19 +56,6 @@ const isEffectInternalFile = (relPath: string): boolean => {
   )
 }
 
-const getTypeReferenceText = (typeNode: ts.TypeNode): string => {
-  if (!ts.isTypeReferenceNode(typeNode)) {
-    return ""
-  }
-  const collectName = (name: ts.EntityName): string => {
-    if (ts.isIdentifier(name)) {
-      return name.text
-    }
-    return `${collectName(name.left)}.${name.right.text}`
-  }
-  return collectName(typeNode.typeName)
-}
-
 const unwrapParens = (expr: ts.Expression): ts.Expression => {
   let current = expr
   while (ts.isParenthesizedExpression(current)) {
@@ -110,17 +64,9 @@ const unwrapParens = (expr: ts.Expression): ts.Expression => {
   return current
 }
 
-const FORBIDDEN_JSX_RETURN_TYPES = new Set([
-  "JSX.Element",
-  "React.JSX.Element",
-  "ReactElement",
-  "React.ReactElement",
-])
-
 const checkFile = (filePath: string): ReadonlyArray<LintViolation> => {
   const relPath = relative(ROOT, filePath).replaceAll("\\", "/")
   const sourceText = readFileSync(filePath, "utf8")
-  const sourceLines = sourceText.split(/\r?\n/)
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ES2022, true)
   const violations: Array<LintViolation> = []
 
@@ -166,74 +112,7 @@ const checkFile = (filePath: string): ReadonlyArray<LintViolation> => {
     }
 
     if (
-      isDesktopAstryxGuardedFile(relPath) &&
-      ts.isTypeReferenceNode(node) &&
-      ((ts.isQualifiedName(node.typeName) &&
-        ts.isIdentifier(node.typeName.left) &&
-        node.typeName.left.text === "React" &&
-        node.typeName.right.text === "FC") ||
-        (ts.isIdentifier(node.typeName) && node.typeName.text === "FC"))
-    ) {
-      pushViolation(
-        node,
-        "no-react-fc",
-        "React.FC / FC is forbidden; type component props directly on the parameter",
-      )
-    }
-
-    if (
-      isAppSourceFile(relPath) &&
-      (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) &&
-      node.type !== undefined &&
-      FORBIDDEN_JSX_RETURN_TYPES.has(getTypeReferenceText(node.type))
-    ) {
-      pushViolation(
-        node.type,
-        "no-jsx-return-annotation",
-        "Explicit JSX.Element / React.JSX.Element / ReactElement return annotation is forbidden; let TypeScript infer it",
-      )
-    }
-
-    if (
-      isAppSourceFile(relPath) &&
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.typeArguments !== undefined &&
-      node.typeArguments.length > 0
-    ) {
-      const hookName = node.expression.text
-      if (hookName === "useCallback" || hookName === "useMemo") {
-        pushViolation(
-          node,
-          "no-redundant-hook-generic",
-          `Explicit ${hookName}<...> generic is forbidden; type parameters directly instead`,
-        )
-      }
-      if (hookName === "useState" && node.typeArguments.length === 1 && node.arguments.length === 1) {
-        const typeArg = node.typeArguments[0]
-        const initArg = node.arguments[0]
-        if (typeArg !== undefined && initArg !== undefined) {
-          const isRedundantBoolean =
-            typeArg.kind === ts.SyntaxKind.BooleanKeyword &&
-            (initArg.kind === ts.SyntaxKind.TrueKeyword || initArg.kind === ts.SyntaxKind.FalseKeyword)
-          const isRedundantString =
-            typeArg.kind === ts.SyntaxKind.StringKeyword && ts.isStringLiteralLike(initArg)
-          const isRedundantNumber =
-            typeArg.kind === ts.SyntaxKind.NumberKeyword && ts.isNumericLiteral(initArg)
-
-          if (isRedundantBoolean || isRedundantString || isRedundantNumber) {
-            pushViolation(
-              node,
-              "no-redundant-usestate-generic",
-              "Redundant useState<...> generic is forbidden when TypeScript infers the type from the initial value",
-            )
-          }
-        }
-      }
-    }
-
-    if (
-      isAppSourceFile(relPath) &&
+      isSidecarSourceFile(relPath) &&
       ts.isConditionalExpression(node) &&
       (ts.isConditionalExpression(unwrapParens(node.whenTrue)) ||
         ts.isConditionalExpression(unwrapParens(node.whenFalse)))
@@ -263,51 +142,7 @@ const checkFile = (filePath: string): ReadonlyArray<LintViolation> => {
           mod.startsWith("react-dom/") ||
           mod.startsWith("@tauri-apps/"))
       ) {
-        pushViolation(node, "ui-tauri-isolation", `Forbidden UI/Tauri import: ${mod}`)
-      }
-      if (isDesktopFrontendFile(relPath) && (mod === "@openagent/ai" || mod.startsWith("@openagent/ai/"))) {
-        pushViolation(
-          node,
-          "frontend-ai-sdk-isolation",
-          `Forbidden @openagent/ai import in desktop frontend: ${mod}`,
-        )
-      }
-      if (isDesktopAstryxGuardedFile(relPath)) {
-        const matchedUiLib = FORBIDDEN_UI_LIBRARIES.find((pkg) =>
-          pkg.endsWith("/") ? mod.startsWith(pkg) : mod === pkg || mod.startsWith(`${pkg}/`),
-        )
-        if (matchedUiLib !== undefined) {
-          pushViolation(
-            node,
-            "astryx-no-competing-ui",
-            `Competing UI library import "${mod}" is forbidden in apps/desktop/src; use @astryxdesign/core/*`,
-          )
-        }
-        if (mod === "@astryxdesign/core") {
-          pushViolation(
-            node,
-            "astryx-subpath-import",
-            'Bare "@astryxdesign/core" barrel import is forbidden; import per-component subpath "@astryxdesign/core/<Component>"',
-          )
-        }
-      }
-    }
-
-    if (
-      isDesktopAstryxGuardedFile(relPath) &&
-      relPath.endsWith(".tsx") &&
-      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-      ts.isIdentifier(node.tagName) &&
-      FORBIDDEN_NATIVE_HTML_CONTROLS.has(node.tagName.text)
-    ) {
-      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
-      const prevLine = line > 0 ? (sourceLines[line - 1] ?? "") : ""
-      if (!prevLine.includes("// astryx-allow-native:")) {
-        pushViolation(
-          node,
-          "astryx-no-native-control",
-          `Raw HTML <${node.tagName.text}> is forbidden; use @astryxdesign/core component (or justify with "// astryx-allow-native: <reason>" on the preceding line)`,
-        )
+        pushViolation(node, "ui-isolation", `Forbidden UI/desktop import: ${mod}`)
       }
     }
 

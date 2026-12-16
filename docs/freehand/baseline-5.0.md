@@ -5,6 +5,10 @@
 **Captured At:** `2026-12-14T15:02:00+05:30`
 **Feature Spec:** [specs/013-foundation-gates-and-freehand-baseline/spec.md](../../specs/013-foundation-gates-and-freehand-baseline/spec.md)
 
+
+> [!NOTE]
+> **Historical record (post-Phase 9).** Desktop paths referenced below (`apps/desktop/src`, `apps/desktop/src-tauri`, `bun run --cwd apps/desktop ...`, Astryx/WebView2 checks) were retired when the native GPUI Kit desktop (`apps/desktop/native`) became the only desktop. The backend (`packages/ai`, `apps/sidecar`) statements in this document remain accurate. See `specs/README.md`.
+
 ## 1. Gate Verification Results (`BaselineRecord.checks`)
 
 | Gate ID | Command | Exit Code | Scope | Passed | Failed | Skipped | Status | Notes |

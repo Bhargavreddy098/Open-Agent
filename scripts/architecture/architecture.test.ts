@@ -54,13 +54,8 @@ function createCleanFixture(): string {
   )
   writeFile(
     root,
-    'apps/desktop/package.json',
-    JSON.stringify({ name: '@openagent/desktop', private: true, dependencies: { react: '^19.0.0' } }, null, 2),
-  )
-  writeFile(
-    root,
-    'apps/desktop/src-tauri/Cargo.toml',
-    '[package]\nname = "openagent-desktop"\nversion = "0.1.0"\n',
+    'apps/desktop/native/Cargo.toml',
+    '[package]\nname = "openagent-native-fixture"\nversion = "0.1.0"\nedition = "2024"\n',
   )
 
   cpSync(join(REPO_ROOT, 'docs/architecture/layers.json'), join(root, 'docs/architecture/layers.json'))
@@ -103,7 +98,6 @@ function createCleanFixture(): string {
         sseEvents: ['run-start'],
         terminalStatuses: ['completed'],
         errorCodes: ['INVALID_REQUEST'],
-        ipcCommands: [{ name: 'get_sidecar_status', direction: 'invoke', purpose: 'status', allowedPayload: [] }],
       },
       null,
       2,
@@ -116,10 +110,7 @@ function createCleanFixture(): string {
   writeFile(root, 'apps/sidecar/src/agent-types.ts', 'export type AgentRunTerminalStatus = "completed"\nexport interface AgentRunStartEvent { readonly type: "run-start" }\n')
   writeFile(root, 'apps/sidecar/src/agent-tools.ts', 'export const dispatch = async (tool: { execute: () => Promise<unknown> }) => tool.execute()\n')
   writeFile(root, 'apps/sidecar/src/sandbox-manager.ts', 'export class SandboxManager {}\n')
-  writeFile(root, 'apps/desktop/src/transport/sidecar-client.ts', 'export const ping = () => fetch("http://127.0.0.1/health")\n')
-  writeFile(root, 'apps/desktop/src/transport/tauri-ipc.ts', 'export const status = (invoke: (c: string) => Promise<unknown>) => invoke("get_sidecar_status")\n')
-  writeFile(root, 'apps/desktop/src/App.tsx', 'export const App = () => null\n')
-  writeFile(root, 'apps/desktop/src-tauri/src/commands.rs', '#[tauri::command]\npub async fn get_sidecar_status() -> Result<(), ()> { Ok(()) }\n')
+  writeFile(root, 'apps/desktop/native/src/main.rs', 'fn main() {}\n')
 
   return root
 }
@@ -152,33 +143,37 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     expect(formatHuman({ ...first, durationMs: 0 })).toBe(formatHuman({ ...second, durationMs: 0 }))
   })
 
-  test('detects DEP-DENY-04 across named, type-only, re-export, dynamic, and relative imports', () => {
+  test('detects DEP-DENY-02 across named, type-only, re-export, dynamic, and relative AI SDK imports', () => {
     const cases: Array<{ name: string; code: string; expectedKind: string }> = [
-      { name: 'named', code: 'import { AI } from "@openagent/ai"\nexport const x = AI\n', expectedKind: 'import' },
-      { name: 'type-only', code: 'import type { AI } from "@openagent/ai"\nexport type T = typeof AI\n', expectedKind: 'type-only' },
-      { name: 're-export', code: 'export { AI } from "@openagent/ai"\n', expectedKind: 're-export' },
-      { name: 'dynamic', code: 'export const load = () => import("@openagent/ai")\n', expectedKind: 'dynamic' },
-      { name: 'relative', code: 'import { AI } from "../../../packages/ai/src/index.ts"\nexport const x = AI\n', expectedKind: 'import' },
+      { name: 'named', code: 'import { boot } from "../../../apps/sidecar/src/server.ts"\nexport const x = boot\n', expectedKind: 'import' },
+      { name: 'type-only', code: 'import type { AgentRunStartEvent } from "../../../apps/sidecar/src/agent-types.ts"\nexport type T = AgentRunStartEvent\n', expectedKind: 'type-only' },
+      { name: 're-export', code: 'export { boot } from "../../../apps/sidecar/src/server.ts"\n', expectedKind: 're-export' },
+      { name: 'dynamic', code: 'export const load = () => import("../../../apps/sidecar/src/server.ts")\n', expectedKind: 'dynamic' },
+      { name: 'relative', code: 'import { dispatch } from "../../../apps/sidecar/src/agent-tools.ts"\nexport const x = dispatch\n', expectedKind: 'import' },
     ]
 
     for (const c of cases) {
       const root = createCleanFixture()
-      writeFile(root, 'apps/desktop/src/Bad.tsx', c.code)
+      writeFile(root, 'packages/ai/src/Bad.ts', c.code)
       const report = checkArchitecture(root, false)
       expect(report.exitCode).toBe(1)
-      const hit = report.violations.find((v) => v.ruleId === 'DEP-DENY-04' && v.file === 'apps/desktop/src/Bad.tsx')
+      const hit = report.violations.find(
+        (v) => v.ruleId === 'DEP-DENY-02' && v.file === 'packages/ai/src/Bad.ts' && v.edge?.kind === c.expectedKind,
+      )
       expect(hit).toBeDefined()
       expect(hit?.line).toBe(1)
-      expect(hit?.edge?.kind).toBe(c.expectedKind)
     }
   })
 
-  test('detects DEP-DENY-06 for off-transport fetch and invoke', () => {
+  test('detects DEP-DENY-03 when the sidecar imports the native desktop layer or a UI library', () => {
     const root = createCleanFixture()
-    writeFile(root, 'apps/desktop/src/App.tsx', 'export const badFetch = () => fetch("http://127.0.0.1")\nexport const badInvoke = (invoke: (s: string) => void) => invoke("x")\n')
+    writeFile(root, 'apps/sidecar/src/ui.ts', 'import "react"\nexport const embed = 1\n')
+    writeFile(root, 'apps/sidecar/src/native-leak.ts', 'import { x } from "../../desktop/native/src/main.rs"\nexport const leak = x\n')
     const report = checkArchitecture(root, false)
     expect(report.exitCode).toBe(1)
-    expect(report.violations.filter((v) => v.ruleId === 'DEP-DENY-06').length).toBe(2)
+    const uiHits = report.violations.filter((v) => v.ruleId === 'DEP-DENY-03' && v.file === 'apps/sidecar/src/ui.ts')
+    expect(uiHits.length).toBe(1)
+    expect(report.violations.some((v) => v.ruleId === 'DEP-DENY-03' && v.file === 'apps/sidecar/src/native-leak.ts')).toBe(true)
   })
 
   test('detects DEP-DENY-09 when sidecar imports @openagent/ai/internal', () => {
@@ -265,7 +260,7 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     expect(report.violations.some((v) => v.ruleId === 'ARCH-OWNERSHIP-DEFERRED-INCOMPLETE')).toBe(true)
   })
 
-  test('detects ARCH-CONTRACT-EXPORT-DRIFT, ARCH-CONTRACT-EVENT-DRIFT, and ARCH-CONTRACT-IPC-DRIFT', () => {
+  test('detects ARCH-CONTRACT-EXPORT-DRIFT and ARCH-CONTRACT-EVENT-DRIFT', () => {
     const root = createCleanFixture()
     writeFile(
       root,
@@ -276,13 +271,11 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
       }),
     )
     writeFile(root, 'apps/sidecar/src/agent-types.ts', 'export type AgentRunTerminalStatus = "completed"\nexport interface AgentRunStartEvent { readonly type: "run-start" }\nexport interface AgentMysteryEvent { readonly type: "mystery-event" }\n')
-    writeFile(root, 'apps/desktop/src-tauri/src/commands.rs', '#[tauri::command]\npub async fn get_sidecar_status() -> Result<(), ()> { Ok(()) }\n#[tauri::command]\npub async fn rogue_cmd() -> Result<(), ()> { Ok(()) }\n')
 
     const report = checkArchitecture(root, false)
     expect(report.exitCode).toBe(1)
     expect(report.violations.some((v) => v.ruleId === 'ARCH-CONTRACT-EXPORT-DRIFT')).toBe(true)
     expect(report.violations.some((v) => v.ruleId === 'ARCH-CONTRACT-EVENT-DRIFT')).toBe(true)
-    expect(report.violations.some((v) => v.ruleId === 'ARCH-CONTRACT-IPC-DRIFT')).toBe(true)
   })
 
   test('detects ARCH-READINESS-REAL-TOOL, single-field readiness flip, and ARCH-TOOL-AUTHORITY', () => {
@@ -342,7 +335,7 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     expect(cycleReport.violations.some((v) => v.ruleId === 'ARCH-CYCLE-CROSS-BOUNDARY' && v.severity === 'fatal')).toBe(true)
   })
 
-  test('passes on valid GPUI Kit native desktop usage alongside legacy desktop and Bun backend', () => {
+  test('passes on valid GPUI Kit native desktop usage alongside the Bun backend', () => {
     const root = createCleanFixture()
     writeFile(
       root,
@@ -462,7 +455,7 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
       'apps/desktop/native/src/features/chat/mod.rs',
       'use crate::app::AppState;\nuse crate::features::providers::internal::secret_internal;\npub fn view() {}\n',
     )
-    writeFile(root, 'apps/desktop/src/App.tsx', 'import { something } from "../native/src/main.rs"\nexport const App = () => something\n')
+    writeFile(root, 'apps/sidecar/src/rogue.ts', 'import { boot } from "../../desktop/native/src/main.rs"\nexport const rogue = boot\n')
 
     const report = checkArchitecture(root, false)
     expect(report.exitCode).toBe(1)
@@ -477,7 +470,7 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
       ).length,
     ).toBe(2)
     expect(
-      report.violations.some((v) => v.ruleId === 'DEP-DENY-13' && v.file === 'apps/desktop/src/App.tsx'),
+      report.violations.some((v) => v.ruleId === 'DEP-DENY-13' && v.file === 'apps/sidecar/src/rogue.ts'),
     ).toBe(true)
   })
 })

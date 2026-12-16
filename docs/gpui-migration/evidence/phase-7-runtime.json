@@ -1,0 +1,603 @@
+{
+  "capturedAtUtc": "2026-12-15T16:42:56Z",
+  "executable": "apps/desktop/native/target/debug/openagent-native.exe",
+  "windowSize": "1000x700",
+  "minimumWindow": "760x560",
+  "steps": {
+    "window": [
+      {
+        "id": 4294967297,
+        "title": "",
+        "width": 1000.0,
+        "height": 700.0,
+        "visible": true,
+        "denied": false,
+        "target": true
+      }
+    ],
+    "runtimeStatus": "Vault bridge Ready on 127.0.0.1:57739. Sidecar Running on 127.0.0.1:57740.",
+    "textZoomAtMinimumWindow": {
+      "100": {
+        "controls": [
+          {
+            "label": "Chat",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              622,
+              16,
+              49,
+              32
+            ]
+          },
+          {
+            "label": "Settings",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              674,
+              16,
+              70,
+              32
+            ]
+          },
+          {
+            "label": "Light",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              120,
+              121,
+              52,
+              32
+            ]
+          },
+          {
+            "label": "Dark",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              180,
+              121,
+              50,
+              32
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              238,
+              121,
+              66,
+              32
+            ]
+          },
+          {
+            "label": "100%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              120,
+              169,
+              56,
+              32
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              120,
+              217,
+              66,
+              32
+            ]
+          }
+        ],
+        "scrolledIntoView": []
+      },
+      "125": {
+        "controls": [
+          {
+            "label": "Chat",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              585,
+              20,
+              62,
+              40
+            ]
+          },
+          {
+            "label": "Settings",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              651,
+              20,
+              89,
+              40
+            ]
+          },
+          {
+            "label": "Light",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              150,
+              152,
+              66,
+              40
+            ]
+          },
+          {
+            "label": "Dark",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              226,
+              152,
+              63,
+              40
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              298,
+              152,
+              83,
+              40
+            ]
+          },
+          {
+            "label": "100%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              150,
+              212,
+              70,
+              40
+            ]
+          },
+          {
+            "label": "125%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              230,
+              212,
+              70,
+              40
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              150,
+              272,
+              83,
+              40
+            ]
+          }
+        ],
+        "scrolledIntoView": []
+      },
+      "150": {
+        "controls": [
+          {
+            "label": "Chat",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              551,
+              24,
+              74,
+              48
+            ]
+          },
+          {
+            "label": "Settings",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              630,
+              24,
+              106,
+              48
+            ]
+          },
+          {
+            "label": "Light",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              180,
+              181,
+              79,
+              48
+            ]
+          },
+          {
+            "label": "Dark",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              271,
+              181,
+              76,
+              48
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              359,
+              181,
+              99,
+              48
+            ]
+          },
+          {
+            "label": "100%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              180,
+              253,
+              84,
+              48
+            ]
+          },
+          {
+            "label": "125%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              276,
+              253,
+              84,
+              48
+            ]
+          },
+          {
+            "label": "150%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              372,
+              253,
+              84,
+              48
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              180,
+              325,
+              99,
+              48
+            ]
+          }
+        ],
+        "scrolledIntoView": []
+      },
+      "200": {
+        "controls": [
+          {
+            "label": "Chat",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              482,
+              32,
+              98,
+              64
+            ]
+          },
+          {
+            "label": "Settings",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              588,
+              32,
+              140,
+              64
+            ]
+          },
+          {
+            "label": "Light",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              240,
+              244,
+              104,
+              64
+            ]
+          },
+          {
+            "label": "Dark",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              360,
+              244,
+              100,
+              64
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              476,
+              244,
+              131,
+              64
+            ]
+          },
+          {
+            "label": "100%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              235,
+              340,
+              111,
+              64
+            ]
+          },
+          {
+            "label": "125%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              362,
+              340,
+              111,
+              64
+            ]
+          },
+          {
+            "label": "150%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              490,
+              340,
+              111,
+              64
+            ]
+          },
+          {
+            "label": "200%",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              617,
+              340,
+              111,
+              64
+            ]
+          },
+          {
+            "label": "System",
+            "insideWidth": true,
+            "insideWindow": true,
+            "bounds": [
+              139,
+              436,
+              131,
+              64
+            ]
+          }
+        ],
+        "scrolledIntoView": []
+      }
+    },
+    "zoomAfterThemeSwitch": true,
+    "tabFocused": [
+      "Light"
+    ],
+    "escapeReturnedToChat": true,
+    "settingsTriggerFocusState": [
+      false
+    ]
+  },
+  "timings": [
+    {
+      "command": "windows",
+      "ms": 711.6,
+      "ok": true
+    },
+    {
+      "command": "click label:Settings",
+      "ms": 173.7,
+      "ok": true
+    },
+    {
+      "command": "poll runtime-status",
+      "ms": 13.1,
+      "ok": true
+    },
+    {
+      "command": "poll runtime-status",
+      "ms": 10.5,
+      "ok": true
+    },
+    {
+      "command": "poll runtime-status",
+      "ms": 21.0,
+      "ok": true
+    },
+    {
+      "command": "poll runtime-status",
+      "ms": 9.5,
+      "ok": true
+    },
+    {
+      "command": "resize 760 560",
+      "ms": 161.1,
+      "ok": true
+    },
+    {
+      "command": "click label:100%",
+      "ms": 192.8,
+      "ok": true
+    },
+    {
+      "command": "find role:button",
+      "ms": 23.3,
+      "ok": true
+    },
+    {
+      "command": "click label:125%",
+      "ms": 505.6,
+      "ok": true
+    },
+    {
+      "command": "find role:button",
+      "ms": 23.1,
+      "ok": true
+    },
+    {
+      "command": "click label:150%",
+      "ms": 245.5,
+      "ok": true
+    },
+    {
+      "command": "find role:button",
+      "ms": 22.9,
+      "ok": true
+    },
+    {
+      "command": "click label:200%",
+      "ms": 267.0,
+      "ok": true
+    },
+    {
+      "command": "find role:button",
+      "ms": 28.7,
+      "ok": true
+    },
+    {
+      "command": "click label:200%",
+      "ms": 195.9,
+      "ok": true
+    },
+    {
+      "command": "appearance dark",
+      "ms": 144.8,
+      "ok": true
+    },
+    {
+      "command": "screenshot C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-settings-dark-200.png",
+      "ms": 344.8,
+      "ok": true
+    },
+    {
+      "command": "appearance light",
+      "ms": 657.9,
+      "ok": true
+    },
+    {
+      "command": "screenshot C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-settings-light-200.png",
+      "ms": 371.2,
+      "ok": true
+    },
+    {
+      "command": "click label:100%",
+      "ms": 221.3,
+      "ok": true
+    },
+    {
+      "command": "click label:Dark",
+      "ms": 207.2,
+      "ok": true
+    },
+    {
+      "command": "find label:100%",
+      "ms": 18.5,
+      "ok": true
+    },
+    {
+      "command": "screenshot C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-settings-dark-100.png",
+      "ms": 541.6,
+      "ok": true
+    },
+    {
+      "command": "click label:Light",
+      "ms": 238.9,
+      "ok": true
+    },
+    {
+      "command": "key tab",
+      "ms": 201.6,
+      "ok": true
+    },
+    {
+      "command": "key tab",
+      "ms": 179.6,
+      "ok": true
+    },
+    {
+      "command": "key tab",
+      "ms": 589.3,
+      "ok": true
+    },
+    {
+      "command": "find role:button",
+      "ms": 35.5,
+      "ok": true
+    },
+    {
+      "command": "key escape",
+      "ms": 143.5,
+      "ok": true
+    },
+    {
+      "command": "find id:chat-section",
+      "ms": 4.5,
+      "ok": true
+    },
+    {
+      "command": "click label:Settings",
+      "ms": 171.0,
+      "ok": true
+    },
+    {
+      "command": "find label:Settings",
+      "ms": 28.5,
+      "ok": true
+    },
+    {
+      "command": "quit",
+      "ms": 0.2,
+      "ok": true
+    }
+  ],
+  "screenshots": [
+    "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-settings-dark-200.png",
+    "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-settings-light-200.png",
+    "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-settings-dark-100.png"
+  ],
+  "failures": [],
+  "orphanSidecarPids": []
+}

@@ -1,8 +1,9 @@
 /**
  * @file Architecture rule evaluators (013 T015).
  *
- * Enforces DEP-ALLOW-01..05, DEP-DENY-01..09, ownership registry invariants
- * (ARCH-OWNERSHIP-*), contract drift invariants (ARCH-CONTRACT-*), and
+ * Enforces DEP-ALLOW-01/02/06, DEP-DENY-01..03/08..13, ownership registry
+ * invariants (ARCH-OWNERSHIP-*), contract drift invariants (ARCH-CONTRACT-*),
+ * native desktop layering (ARCH-NATIVE-LAYER-BOUNDARY) and the
  * tool/sandbox/readiness gates (ARCH-TOOL-AUTHORITY, ARCH-SANDBOX-AUTHORITY,
  * ARCH-READINESS-REAL-TOOL, ARCH-READINESS-SANDBOX-UNWIRED).
  */
@@ -98,18 +99,6 @@ const FORBIDDEN_NATIVE_WEB_FILENAMES = new Set([
   'postcss.config.cjs',
 ])
 const FORBIDDEN_RUST_PROCESS_CRATES = ['std::process::Command', 'tokio::process::Command']
-const FORBIDDEN_PRESENTATION_PLATFORM = new Set([
-  'node:fs',
-  'node:child_process',
-  'node:net',
-  'node:http',
-  'child_process',
-  'fs',
-  'net',
-  'http',
-])
-const ALLOWED_SIDECAR_CLIENT = 'apps/desktop/src/transport/sidecar-client.ts'
-const ALLOWED_TAURI_IPC = 'apps/desktop/src/transport/tauri-ipc.ts'
 const ALLOWED_TOOL_DISPATCH = new Set([
   'apps/sidecar/src/agent-tools.ts',
   'apps/sidecar/src/tool-dispatch.ts',
@@ -228,28 +217,6 @@ function evaluateManifestRules(config: LoadedConfig, violations: ArchitectureVio
     }
   }
 
-  const desktopDeps = readRuntimeDeps(config.root, 'apps/desktop')
-  const allowedDesktopRuntime = (name: string): boolean =>
-    name === 'react' ||
-    name === 'react-dom' ||
-    name.startsWith('@astryxdesign/') ||
-    name === '@tauri-apps/api' ||
-    name === '@stylexjs/stylex' ||
-    name === 'lucide-react'
-  for (const [dep, version] of Object.entries(desktopDeps)) {
-    if (version.startsWith('workspace:') || dep.startsWith('@openagent/') || !allowedDesktopRuntime(dep)) {
-      violations.push(
-        makeViolation({
-          ruleId: version.startsWith('workspace:') || dep.startsWith('@openagent/') ? 'DEP-ALLOW-03' : 'ARCH-MANIFEST-EDGE',
-          file: 'apps/desktop/package.json',
-          line: 1,
-          edge: { fromLayer: 'presentation', toLayerOrClass: dep, specifier: dep, kind: 'manifest' },
-          message: `apps/desktop dependency "${dep}" violates DEP-ALLOW-03`,
-          remediation: 'Keep apps/desktop dependencies restricted to approved presentation libraries.',
-        }),
-      )
-    }
-  }
 }
 
 function evaluateImportEdges(
@@ -261,8 +228,6 @@ function evaluateImportEdges(
   const deny01 = findRule(config, 'DEP-DENY-01')
   const deny02 = findRule(config, 'DEP-DENY-02')
   const deny03 = findRule(config, 'DEP-DENY-03')
-  const deny04 = findRule(config, 'DEP-DENY-04')
-  const deny05 = findRule(config, 'DEP-DENY-05')
   const deny09 = findRule(config, 'DEP-DENY-09')
 
   for (const edge of edges) {
@@ -351,12 +316,9 @@ function evaluateImportEdges(
         }
       }
       if (
-        (toTarget.variant === 'layer' && (toTarget.layerId === 'presentation' || toTarget.layerId === 'native-shell')) ||
+        (toTarget.variant === 'layer' && toTarget.layerId === 'native-desktop') ||
         (toTarget.variant === 'external' &&
-          (toTarget.packageId === 'react' ||
-            toTarget.packageId === 'react-dom' ||
-            toTarget.packageId.startsWith('@astryxdesign/') ||
-            toTarget.packageId.startsWith('@tauri-apps/')))
+          (toTarget.packageId === 'react' || toTarget.packageId === 'react-dom'))
       ) {
         if (!checkException(deny03, fromFile, exceptionsApplied)) {
           const targetLabel = toTarget.variant === 'layer' ? toTarget.layerId : toTarget.packageId
@@ -366,8 +328,8 @@ function evaluateImportEdges(
               file: fromFile,
               line,
               edge: { fromLayer, toLayerOrClass: targetLabel, specifier, kind },
-              message: `Sidecar must not import presentation/UI target "${targetLabel}"`,
-              remediation: 'Keep UI rendering and Tauri bindings strictly inside apps/desktop.',
+              message: `Sidecar must not import desktop/UI target "${targetLabel}"`,
+              remediation: 'Keep UI rendering strictly inside apps/desktop/native and UI libraries out of the sidecar.',
             }),
           )
         }
@@ -388,74 +350,10 @@ function evaluateImportEdges(
       }
     }
 
-    // DEP-DENY-04, DEP-DENY-05, DEP-DENY-09 (from presentation)
-    if (fromLayer === 'presentation') {
-      const crossesToAiOrSidecar =
-        (toTarget.variant === 'entry' && (toTarget.packageId === '@openagent/ai' || toTarget.packageId === '@openagent/sidecar')) ||
-        (toTarget.variant === 'layer' && (toTarget.layerId === 'ai' || toTarget.layerId === 'sidecar')) ||
-        specifier === '@openagent/ai' ||
-        specifier.startsWith('@openagent/ai/') ||
-        specifier === '@openagent/sidecar'
-      if (crossesToAiOrSidecar) {
-        if (toTarget.variant === 'entry' && toTarget.entry === '@openagent/ai/internal') {
-          if (!checkException(deny09, fromFile, exceptionsApplied)) {
-            violations.push(
-              makeViolation({
-                ruleId: 'DEP-DENY-09',
-                file: fromFile,
-                line,
-                edge: { fromLayer, toLayerOrClass: '@openagent/ai/internal', specifier, kind },
-                message: 'Presentation must not import "@openagent/ai/internal"',
-                remediation: 'Call the sidecar over HTTP/SSE via transport/sidecar-client.ts instead.',
-              }),
-            )
-          }
-        }
-        if (!checkException(deny04, fromFile, exceptionsApplied)) {
-          const targetLabel =
-            toTarget.variant === 'layer'
-              ? toTarget.layerId
-              : toTarget.variant === 'entry'
-                ? toTarget.packageId
-                : specifier
-          violations.push(
-            makeViolation({
-              ruleId: 'DEP-DENY-04',
-              file: fromFile,
-              line,
-              edge: { fromLayer, toLayerOrClass: targetLabel, specifier, kind },
-              message: 'Presentation code imports the AI SDK or sidecar source directly.',
-              remediation: 'Call the sidecar through transport/sidecar-client.ts instead.',
-            }),
-          )
-        }
-      }
-
-      const isPresentationTest = fromFile.startsWith('apps/desktop/test/')
-      if (!isPresentationTest && toTarget.variant === 'platform') {
-        const mod = toTarget.module
-        if (FORBIDDEN_PRESENTATION_PLATFORM.has(mod) || mod.startsWith('bun:')) {
-          if (!checkException(deny05, fromFile, exceptionsApplied)) {
-            violations.push(
-              makeViolation({
-                ruleId: 'DEP-DENY-05',
-                file: fromFile,
-                line,
-                edge: { fromLayer, toLayerOrClass: `platform:${mod}`, specifier, kind },
-                message: `Presentation code must not import platform module "${mod}"`,
-                remediation: 'Delegate filesystem or process operations to sidecar HTTP or Tauri IPC.',
-              }),
-            )
-          }
-        }
-      }
-    }
-
     const targetsNativeDesktop =
       (toTarget.variant === 'layer' && toTarget.layerId === 'native-desktop') ||
       (toTarget.variant === 'layer' && Boolean(toTarget.file?.startsWith('apps/desktop/native/'))) ||
-      specifier.includes('apps/desktop/native') ||
-      (fromLayer === 'presentation' && (specifier.startsWith('../native/') || specifier.startsWith('./native/')))
+      specifier.includes('apps/desktop/native')
     if (targetsNativeDesktop && fromLayer !== 'native-desktop') {
       const deny13 = findRule(config, 'DEP-DENY-13')
       if (!checkException(deny13, fromFile, exceptionsApplied)) {
@@ -466,7 +364,7 @@ function evaluateImportEdges(
             line,
             edge: { fromLayer, toLayerOrClass: 'native-desktop', specifier, kind },
             message: `Layer "${fromLayer}" must not import from native desktop path "${specifier}"`,
-            remediation: 'Keep legacy presentation, sidecar, and AI SDK decoupled from apps/desktop/native.',
+            remediation: 'Keep the sidecar and AI SDK decoupled from apps/desktop/native.',
           }),
         )
       }
@@ -520,8 +418,6 @@ function evaluateAstSourceRules(
   exceptionsApplied: ExceptionApplied[],
 ): void {
   const deny01 = findRule(config, 'DEP-DENY-01')
-  const deny05 = findRule(config, 'DEP-DENY-05')
-  const deny06 = findRule(config, 'DEP-DENY-06')
 
   for (const file of files) {
     const layer = layerForFile(config, file)
@@ -558,162 +454,7 @@ function evaluateAstSourceRules(
       }
       visitAi(sf)
     }
-
-    if (layer === 'presentation' && file.startsWith('apps/desktop/src/')) {
-      const visitPres = (node: ts.Node): void => {
-        if (ts.isCallExpression(node)) {
-          if (ts.isIdentifier(node.expression)) {
-            const callee = node.expression.text
-            if (callee === 'fetch' && file !== ALLOWED_SIDECAR_CLIENT) {
-              if (!checkException(deny06, file, exceptionsApplied)) {
-                violations.push(
-                  makeViolation({
-                    ruleId: 'DEP-DENY-06',
-                    file,
-                    line: lineOf(node),
-                    edge: { fromLayer: 'presentation', toLayerOrClass: 'off-transport-fetch', specifier: 'fetch', kind: 'ast-call' },
-                    message: 'Off-transport fetch() call outside transport/sidecar-client.ts',
-                    remediation: 'Route all sidecar HTTP calls through apps/desktop/src/transport/sidecar-client.ts.',
-                  }),
-                )
-              }
-            } else if (callee === 'invoke' && file !== ALLOWED_TAURI_IPC) {
-              if (!checkException(deny06, file, exceptionsApplied)) {
-                violations.push(
-                  makeViolation({
-                    ruleId: 'DEP-DENY-06',
-                    file,
-                    line: lineOf(node),
-                    edge: { fromLayer: 'presentation', toLayerOrClass: 'off-transport-invoke', specifier: 'invoke', kind: 'ast-call' },
-                    message: 'Off-transport invoke() call outside transport/tauri-ipc.ts',
-                    remediation: 'Route all Tauri IPC calls through apps/desktop/src/transport/tauri-ipc.ts.',
-                  }),
-                )
-              }
-            }
-          } else if (
-            ts.isPropertyAccessExpression(node.expression) &&
-            ts.isIdentifier(node.expression.expression) &&
-            node.expression.expression.text === 'Bun' &&
-            node.expression.name.text === 'spawn'
-          ) {
-            if (!checkException(deny05, file, exceptionsApplied)) {
-              violations.push(
-                makeViolation({
-                  ruleId: 'DEP-DENY-05',
-                  file,
-                  line: lineOf(node),
-                  edge: { fromLayer: 'presentation', toLayerOrClass: 'Bun.spawn', specifier: 'Bun.spawn', kind: 'ast-call' },
-                  message: 'Presentation code must not call Bun.spawn()',
-                  remediation: 'Remove process spawning from apps/desktop/src/.',
-                }),
-              )
-            }
-          }
-        } else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
-          const ctor = node.expression.text
-          if ((ctor === 'EventSource' || ctor === 'XMLHttpRequest') && file !== ALLOWED_SIDECAR_CLIENT) {
-            if (!checkException(deny06, file, exceptionsApplied)) {
-              violations.push(
-                makeViolation({
-                  ruleId: 'DEP-DENY-06',
-                  file,
-                  line: lineOf(node),
-                  edge: { fromLayer: 'presentation', toLayerOrClass: 'off-transport-fetch', specifier: ctor, kind: 'ast-call' },
-                  message: `Off-transport new ${ctor}() outside transport/sidecar-client.ts`,
-                  remediation: 'Route all streaming/HTTP transport through apps/desktop/src/transport/sidecar-client.ts.',
-                }),
-              )
-            }
-          }
-        }
-        ts.forEachChild(node, visitPres)
-      }
-      visitPres(sf)
-    }
   }
-}
-
-function evaluateNativeShellRules(
-  config: LoadedConfig,
-  violations: ArchitectureViolation[],
-  exceptionsApplied: ExceptionApplied[],
-): { commandsFound: string[] } {
-  const deny07 = findRule(config, 'DEP-DENY-07')
-  const cargoPath = join(config.root, 'apps', 'desktop', 'src-tauri', 'Cargo.toml')
-  if (existsSync(cargoPath)) {
-    const cargoText = readFileSync(cargoPath, 'utf8')
-    const lines = cargoText.split(/\r?\n/)
-    for (const [idx, lineText] of lines.entries()) {
-      for (const crate of FORBIDDEN_RUST_CRATES) {
-        if (new RegExp(`^\\s*${crate}\\s*=`).test(lineText)) {
-          violations.push(
-            makeViolation({
-              ruleId: 'DEP-DENY-07',
-              file: 'apps/desktop/src-tauri/Cargo.toml',
-              line: idx + 1,
-              edge: { fromLayer: 'native-shell', toLayerOrClass: crate, specifier: crate, kind: 'manifest' },
-              message: `Forbidden provider/container crate "${crate}" in native shell Cargo.toml`,
-              remediation: 'Keep HTTP provider calls and container execution inside apps/sidecar.',
-            }),
-          )
-        }
-      }
-    }
-  }
-
-  const commandsFound: string[] = []
-  const rustFiles = walkRustFiles(config.root, 'apps/desktop/src-tauri/src')
-  for (const file of rustFiles) {
-    const text = readFileSync(join(config.root, file), 'utf8')
-    const lines = text.split(/\r?\n/)
-    for (let i = 0; i < lines.length; i += 1) {
-      const lineText = lines[i] ?? ''
-      if (/^\s*#\[tauri::command\]/.test(lineText)) {
-        for (let j = i + 1; j < Math.min(lines.length, i + 6); j += 1) {
-          const fnMatch = /^\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(/.exec(lines[j] ?? '')
-          if (fnMatch?.[1]) {
-            commandsFound.push(fnMatch[1])
-            break
-          }
-        }
-      }
-      for (const crate of FORBIDDEN_RUST_CRATES) {
-        if (new RegExp(`\\b${crate}\\b`).test(lineText)) {
-          if (!checkException(deny07, file, exceptionsApplied)) {
-            violations.push(
-              makeViolation({
-                ruleId: 'DEP-DENY-07',
-                file,
-                line: i + 1,
-                edge: { fromLayer: 'native-shell', toLayerOrClass: crate, specifier: crate, kind: 'rust-symbol' },
-                message: `Forbidden crate/symbol "${crate}" in native shell`,
-                remediation: 'Keep provider HTTP and container calls in apps/sidecar.',
-              }),
-            )
-          }
-        }
-      }
-      for (const procSym of FORBIDDEN_RUST_PROCESS_CRATES) {
-        if (lineText.includes(procSym) || /\bCommand::new\s*\(/.test(lineText)) {
-          if (!checkException(deny07, file, exceptionsApplied)) {
-            violations.push(
-              makeViolation({
-                ruleId: 'DEP-DENY-07',
-                file,
-                line: i + 1,
-                edge: { fromLayer: 'native-shell', toLayerOrClass: 'process-spawn', specifier: 'Command::new', kind: 'rust-symbol' },
-                message: 'Unallowlisted child-process spawn in native shell Rust source',
-                remediation: 'Restrict Command::new to allowlisted supervisor.rs and browser.rs.',
-              }),
-            )
-          }
-          break
-        }
-      }
-    }
-  }
-  return { commandsFound }
 }
 
 function evaluateOwnershipRules(config: LoadedConfig, violations: ArchitectureViolation[]): void {
@@ -848,7 +589,6 @@ function evaluateOwnershipRules(config: LoadedConfig, violations: ArchitectureVi
 
 function evaluateContractRules(
   config: LoadedConfig,
-  commandsFound: string[],
   violations: ArchitectureViolation[],
 ): void {
   const aiPkgPath = join(config.root, 'packages', 'ai', 'package.json')
@@ -972,38 +712,6 @@ function evaluateContractRules(
       ts.forEachChild(node, visitAgentTypes)
     }
     visitAgentTypes(agentSf)
-  }
-
-  const rustSrcDir = join(config.root, 'apps', 'desktop', 'src-tauri', 'src')
-  if (existsSync(rustSrcDir) && (commandsFound.length > 0 || config.contracts.ipcCommands.length > 0)) {
-    const contractIpc = new Set(config.contracts.ipcCommands.map((c) => c.name))
-    const foundSet = new Set(commandsFound)
-    for (const cmd of commandsFound) {
-      if (!contractIpc.has(cmd)) {
-        violations.push(
-          makeViolation({
-            ruleId: 'ARCH-CONTRACT-IPC-DRIFT',
-            file: 'apps/desktop/src-tauri/src/commands.rs',
-            line: 1,
-            message: `Rust #[tauri::command] "${cmd}" missing from docs/architecture/contracts.json ipcCommands`,
-            remediation: 'Register or remove the IPC command so Rust and contracts.json match.',
-          }),
-        )
-      }
-    }
-    for (const cmd of contractIpc) {
-      if (!foundSet.has(cmd)) {
-        violations.push(
-          makeViolation({
-            ruleId: 'ARCH-CONTRACT-IPC-DRIFT',
-            file: 'docs/architecture/contracts.json',
-            line: 1,
-            message: `Contract IPC command "${cmd}" not found as #[tauri::command] in Rust source`,
-            remediation: 'Align docs/architecture/contracts.json ipcCommands with Rust #[tauri::command] handlers.',
-          }),
-        )
-      }
-    }
   }
 }
 
@@ -1200,7 +908,7 @@ export function validateCargoMetadataPackages(
               line: 1,
               edge: { fromLayer: 'native-desktop', toLayerOrClass: depPath, specifier: depPath, kind: 'manifest' },
               message: `Forbidden local path dependency "${dep.path}" in ${manifestFile}`,
-              remediation: 'Keep apps/desktop/native isolated from packages/ai, apps/sidecar, and legacy desktop JS sources.',
+              remediation: 'Keep apps/desktop/native isolated from packages/ai and apps/sidecar.',
             }),
           )
         }
@@ -1409,7 +1117,7 @@ function evaluateNativeDesktopRules(
               file,
               line: i + 1,
               edge: { fromLayer: 'native-desktop', toLayerOrClass: 'cross-runtime', specifier: trimmed, kind: 'rust-symbol' },
-              message: 'Native desktop source references forbidden AI SDK, sidecar source, or legacy presentation path',
+              message: 'Native desktop source references forbidden AI SDK, sidecar source, or a removed web frontend path',
               remediation: 'Communicate with the sidecar solely via authenticated loopback HTTP/SSE.',
             }),
           )
@@ -1479,10 +1187,9 @@ export function evaluateRules(config: LoadedConfig, edges: ImportEdge[], files: 
   evaluateManifestRules(config, violations)
   evaluateImportEdges(config, edges, violations, exceptionsApplied)
   evaluateAstSourceRules(config, files, violations, exceptionsApplied)
-  const { commandsFound } = evaluateNativeShellRules(config, violations, exceptionsApplied)
   evaluateNativeDesktopRules(config, violations, exceptionsApplied)
   evaluateOwnershipRules(config, violations)
-  evaluateContractRules(config, commandsFound, violations)
+  evaluateContractRules(config, violations)
   evaluateAuthorityAndReadiness(config, edges, violations)
 
   return { violations, exceptionsApplied }

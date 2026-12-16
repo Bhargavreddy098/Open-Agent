@@ -1,8 +1,0 @@
-/** @type {import('@astryxdesign/cli/authoring').ThemeDoc} */
-export default {
-  type: 'theme',
-  name: "neutral",
-  displayName: "Neutral",
-  description: "Restrained warm grays. Minimal and quiet, so the content stays the focus.",
-  maintained: false,
-};

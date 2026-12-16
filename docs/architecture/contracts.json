@@ -123,11 +123,5 @@
     "SESSION_BUSY",
     "SESSION_NOT_FOUND",
     "SESSION_TRANSITION_CONFLICT"
-  ],
-  "ipcCommands": [
-    { "name": "get_sidecar_connection", "direction": "invoke", "purpose": "Return the bound sidecar URL/port and per-session token to the WebView transport", "allowedPayload": [] },
-    { "name": "get_sidecar_status", "direction": "invoke", "purpose": "Return sidecar process health/status", "allowedPayload": [] },
-    { "name": "restart_sidecar", "direction": "invoke", "purpose": "Restart the supervised sidecar process", "allowedPayload": [] },
-    { "name": "open_external_url", "direction": "invoke", "purpose": "Launch an HTTPS URL in the OS browser after validation", "allowedPayload": ["url"] }
   ]
 }

@@ -7,11 +7,13 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd apps/sidecar typecheck && bun run --cwd apps/desktop typecheck && bunx tsc -p tsconfig.scripts.json",
+    "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd apps/sidecar typecheck && bunx tsc -p tsconfig.scripts.json",
     "build:types": "bun run --cwd packages/ai build:types",
     "lint": "bun run scripts/lint.ts && bun run scripts/skills/check.ts && bun run scripts/architecture/check.ts",
     "check:skills": "bun run scripts/skills/check.ts",
     "check:arch": "bun run scripts/architecture/check.ts",
+    "desktop:test": "cargo test --manifest-path apps/desktop/native/Cargo.toml --locked",
+    "desktop:package": "bun run scripts/package-native-windows.ts",
     "test": "bun test"
   },
   "devDependencies": {

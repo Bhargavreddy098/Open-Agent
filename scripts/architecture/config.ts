@@ -97,13 +97,6 @@ export interface HttpRoute {
   errorCodes: string[]
 }
 
-export interface IpcCommand {
-  name: string
-  direction: 'invoke'
-  purpose: string
-  allowedPayload: string[]
-}
-
 export interface ContractInventory {
   schemaVersion: number
   packageEntries: PackageEntry[]
@@ -111,7 +104,6 @@ export interface ContractInventory {
   sseEvents: string[]
   terminalStatuses: string[]
   errorCodes: string[]
-  ipcCommands: IpcCommand[]
 }
 
 export interface LoadedConfig {
@@ -130,8 +122,7 @@ export interface ConfigLoadResult {
   skippedTargets: SkippedTarget[]
 }
 
-export const REQUIRED_LAYER_IDS = ['ai', 'sidecar', 'presentation', 'native-shell'] as const
-export const OPTIONAL_LAYER_IDS = ['native-desktop'] as const
+export const REQUIRED_LAYER_IDS = ['ai', 'sidecar', 'native-desktop'] as const
 
 // ---------------------------------------------------------------- helpers
 
@@ -197,7 +188,7 @@ function validateLayers(
   const ids = new Set(layers.map((l) => l.id))
   for (const required of REQUIRED_LAYER_IDS) {
     if (!ids.has(required)) {
-      violations.push(makeViolation({ ruleId: 'ARCH-CONFIG-LAYER', file: 'docs/architecture/layers.json', message: `Missing required layer id: ${required}`, remediation: 'Declare exactly the four layers: ai, sidecar, presentation, native-shell.' }))
+      violations.push(makeViolation({ ruleId: 'ARCH-CONFIG-LAYER', file: 'docs/architecture/layers.json', message: `Missing required layer id: ${required}`, remediation: 'Declare exactly the three layers: ai, sidecar, native-desktop.' }))
     }
   }
   const optionalMembers = (raw.optionalMembers as string[]) ?? []
@@ -329,7 +320,7 @@ export function loadConfig(root: string): ConfigLoadResult {
       root,
       layers,
       ownership: ownership ?? { schemaVersion: 1, categories: [], requiredCategoryIds: [] },
-      contracts: contracts ?? { schemaVersion: 1, packageEntries: [], routes: [], sseEvents: [], terminalStatuses: [], errorCodes: [], ipcCommands: [] },
+      contracts: contracts ?? { schemaVersion: 1, packageEntries: [], routes: [], sseEvents: [], terminalStatuses: [], errorCodes: [] },
       workspaces: workspaceMembers,
       layerByMember,
       sourceRoots,

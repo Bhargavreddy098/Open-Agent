@@ -10,7 +10,10 @@
       "persistence": "none",
       "consumerContract": "Public SDK entries '.', './effect', './testing', './apis', './providers' (PackageEntry stability in contracts.json)",
       "status": "implemented",
-      "evidence": ["packages/ai/src/index.ts", "packages/ai/test"]
+      "evidence": [
+        "packages/ai/src/index.ts",
+        "packages/ai/test"
+      ]
     },
     {
       "id": "agent-run-lifecycle",
@@ -52,7 +55,10 @@
       "persistence": "memory",
       "consumerContract": "Agent run tool list in run-start; tool-call / tool-result SSE events",
       "status": "partial",
-      "evidence": ["apps/sidecar/src/agent-tools.ts", "apps/sidecar/test/agent.test.ts"]
+      "evidence": [
+        "apps/sidecar/src/agent-tools.ts",
+        "apps/sidecar/test/agent.test.ts"
+      ]
     },
     {
       "id": "tool-dispatch",
@@ -63,7 +69,10 @@
       "persistence": "memory",
       "consumerContract": "Tool-call -> parseInput -> execute -> tool-result SSE path",
       "status": "partial",
-      "evidence": ["apps/sidecar/src/agent-tools.ts", "apps/sidecar/test/agent.test.ts"]
+      "evidence": [
+        "apps/sidecar/src/agent-tools.ts",
+        "apps/sidecar/test/agent.test.ts"
+      ]
     },
     {
       "id": "permission-decisions",
@@ -91,7 +100,10 @@
       "persistence": "none",
       "consumerContract": "SandboxManager is the sole sandboxed-command authority; not yet wired into the agent run composition",
       "status": "partial",
-      "evidence": ["apps/sidecar/src/sandbox-manager.ts", "apps/sidecar/test/sandbox.test.ts"]
+      "evidence": [
+        "apps/sidecar/src/sandbox-manager.ts",
+        "apps/sidecar/test/sandbox.test.ts"
+      ]
     },
     {
       "id": "workspace-runtime",
@@ -147,7 +159,10 @@
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
       "consumerContract": "Authenticated approval routes and session lifecycle events",
       "status": "implemented",
-      "evidence": ["apps/sidecar/src/lifecycle-store.ts", "apps/sidecar/test/lifecycle-runtime.test.ts"]
+      "evidence": [
+        "apps/sidecar/src/lifecycle-store.ts",
+        "apps/sidecar/test/lifecycle-runtime.test.ts"
+      ]
     },
     {
       "id": "provider-records",
@@ -203,9 +218,13 @@
       "ownerSymbol": "SidecarSecretVault",
       "ownerLayer": "sidecar",
       "persistence": "os-keychain",
-      "consumerContract": "Resolved credentials passed to providers at request time; never returned to the WebView",
+      "consumerContract": "Resolved credentials passed to providers at request time; never returned to the desktop UI",
       "status": "implemented",
-      "evidence": ["apps/sidecar/src/secret-vault.ts", "apps/desktop/src-tauri/src/vault.rs"]
+      "evidence": [
+        "apps/sidecar/src/secret-vault.ts",
+        "apps/desktop/native/src/platform/vault.rs",
+        "apps/desktop/native/src/platform/keychain.rs"
+      ]
     },
     {
       "id": "http-sse-transport",
@@ -214,42 +233,56 @@
       "ownerSymbol": "createSidecarApp",
       "ownerLayer": "sidecar",
       "persistence": "none",
-      "consumerContract": "18 documented routes in contracts/client-transport-contract.md §2; 12 agent SSE events",
+      "consumerContract": "18 documented routes in contracts/client-transport-contract.md \u00a72; 12 agent SSE events",
       "status": "implemented",
-      "evidence": ["apps/sidecar/src/server.ts", "apps/sidecar/src/sse.ts"]
+      "evidence": [
+        "apps/sidecar/src/server.ts",
+        "apps/sidecar/src/sse.ts"
+      ]
     },
     {
       "id": "sidecar-supervision",
       "displayName": "Rust sidecar supervision, health and per-session token",
-      "ownerModule": "apps/desktop/src-tauri/src/supervisor.rs",
-      "ownerSymbol": "Supervisor",
-      "ownerLayer": "native-shell",
+      "ownerModule": "apps/desktop/native/src/platform/supervisor.rs",
+      "ownerSymbol": "SidecarSupervisor",
+      "ownerLayer": "native-desktop",
       "persistence": "none",
-      "consumerContract": "get_sidecar_connection / get_sidecar_status / restart_sidecar IPC commands",
+      "consumerContract": "HostRuntime loopback connection (vault bridge + supervised sidecar readiness, manual restart) consumed by the native desktop views",
       "status": "implemented",
-      "evidence": ["apps/desktop/src-tauri/src/supervisor.rs", "apps/desktop/src-tauri/src/token.rs"]
+      "evidence": [
+        "apps/desktop/native/src/platform/supervisor.rs",
+        "apps/desktop/native/src/platform/token.rs",
+        "apps/desktop/native/src/platform/host.rs"
+      ]
     },
     {
       "id": "desktop-presentation-state",
       "displayName": "Desktop presentation state, transcript and streaming status",
-      "ownerModule": "apps/desktop/src/features/chat/session.ts",
-      "ownerSymbol": "useChatSession",
-      "ownerLayer": "presentation",
+      "ownerModule": "apps/desktop/native/src/features/chat/session.rs",
+      "ownerSymbol": "ChatSession",
+      "ownerLayer": "native-desktop",
       "persistence": "memory",
-      "consumerContract": "React props/state boundary; consumes sidecar SSE via transport/sidecar-client.ts",
+      "consumerContract": "Native GPUI Kit Chat/Agent view state; consumes sidecar SSE over the authenticated loopback transport",
       "status": "implemented",
-      "evidence": ["apps/desktop/src/features/chat/session.ts"]
+      "evidence": [
+        "apps/desktop/native/src/features/chat/session.rs",
+        "apps/desktop/native/src/features/chat/chat_view.rs"
+      ]
     },
     {
       "id": "desktop-native-authority",
-      "displayName": "Typed Tauri IPC command surface and least-privilege capabilities",
-      "ownerModule": "apps/desktop/src-tauri/src/commands.rs",
-      "ownerSymbol": "get_sidecar_status",
-      "ownerLayer": "native-shell",
+      "displayName": "Desktop host authority: loopback vault, keychain, validated URL opener and supervised sidecar",
+      "ownerModule": "apps/desktop/native/src/platform/host.rs",
+      "ownerSymbol": "HostRuntime",
+      "ownerLayer": "native-desktop",
       "persistence": "none",
-      "consumerContract": "4 IPC commands: get_sidecar_connection, get_sidecar_status, restart_sidecar, open_external_url",
+      "consumerContract": "In-process host runtime composing the vault bridge, sidecar supervision, preferences store, OS keychain and https:-only URL opener; no IPC surface and no Tauri/WebView2 bindings",
       "status": "implemented",
-      "evidence": ["apps/desktop/src-tauri/src/commands.rs"]
+      "evidence": [
+        "apps/desktop/native/src/platform/host.rs",
+        "apps/desktop/native/src/platform/browser.rs",
+        "apps/desktop/native/src/platform/keychain.rs"
+      ]
     },
     {
       "id": "freehand-harness-entry",

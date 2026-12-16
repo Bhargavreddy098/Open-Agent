@@ -1,3 +1,5 @@
+> **Historical record.** This specification documents work completed before the Phase 9 desktop cutover (2026-12-15). Any React/Astryx/Vite/Tauri desktop presentation it describes was removed from the repository; current governance lives in [AGENTS.md](../AGENTS.md), [docs/frontend-architecture.md](../docs/frontend-architecture.md), and `docs/architecture/*.json`. See [specs/README.md](../README.md) for what remains live.
+
 # Feature Specification: Core Text Wire Protocols, Tool Loops, Structured Output, and Prompt Caching
 
 **Feature Branch**: `002-text-protocols-tools-caching`

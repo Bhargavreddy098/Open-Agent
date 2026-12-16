@@ -1,12 +1,9 @@
-<!-- ASTRYX:START -->
 @./AGENTS.md
-<!-- ASTRYX:END -->
 
-## OpenAgent Desktop Path Separation & Normative Guides
+## OpenAgent Desktop Normative Guides
 
 - Follow [../../AGENTS.md](../../AGENTS.md) and [./AGENTS.md](./AGENTS.md).
-- **Legacy Path (`apps/desktop/src/`, `apps/desktop/src-tauri/`):** Default desktop until Phase 9; preserve Astryx `@astryxdesign/core/*` and Tauri v2 protections.
-- **Native Path (`apps/desktop/native/`, GPUI Kit Migration Phase 2+):** Before any native design or code work, read in full:
+- **Desktop (`apps/desktop/native/`):** The only desktop app since Phase 9 (Rust + GPUI Kit). The legacy React/Astryx/Tauri stack no longer exists. Before any native design or code work, read in full:
   - `../../.agents/skills/gpui-kit-design-guides/SKILL.md`
   - `../../.agents/skills/gpui-kit-design-guides/references/design-guides.md`
   - `../../.agents/skills/gpui-kit/SKILL.md`

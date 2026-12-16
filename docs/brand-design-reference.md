@@ -1,7 +1,7 @@
 # OpenAgent design reference
 
 > [!NOTE]
-> **Desktop theme.** Astryx Neutral is the default and follows the system color mode. The [theme registry](../apps/desktop/src/astryx-themes.ts) loads the packaged `@astryxdesign/theme-neutral` preset and its fonts. Astryx also generated an [editable Neutral fork](../apps/desktop/src/themes/neutral/neutralTheme.ts) via `theme eject neutral`. The [feature 008 reference](../specs/008-desktop-brand-foundation/preview.html) documents workbench geometry and the retired OpenAgent light preset, paired with [Logo.svg](../assets/Logo.svg). The original CSS tokens below are historical.
+> **Historical design reference.** The legacy React/Astryx desktop this document describes was removed in Phase 9. The desktop now uses GPUI Kit (`apps/desktop/native`); its theme follows the persisted `light` / `dark` / `system` preference and its brand assets are `apps/desktop/native/assets/{openagent-mark.svg, brand/*, icons/icon.ico}`. The tokens below are retained as the original color/brand reference, not as code to implement.
 
 ### Original Design Tokens
 
@@ -90,7 +90,7 @@ The result should feel like a mature, premium desktop AI coding assistant, not a
 
 - Preserve the original supplied OpenAgent logo.
 - Preserve all previously supplied color, spacing and radius tokens.
-- Integrate the design tokens through the existing Astryx theme architecture.
+- Integrate the design tokens through the GPUI Kit theme used by `apps/desktop/native` (the Astryx theme architecture was retired in Phase 9).
 - The CSS block is the canonical reference, not a mandate to introduce a competing styling system.
 - Apply shadows selectively according to semantic surface roles.
 - Do not blindly apply marketing website typography or large display sizes to compact desktop controls.
