@@ -326,6 +326,7 @@ struct SupervisorView {
 struct SupervisorInner {
     config: SidecarLaunchConfig,
     vault: StdMutex<Option<Arc<VaultServer>>>,
+    gateway_env: StdMutex<Vec<(String, String)>>,
     lifecycle_lock: Mutex<()>,
     active_child: Mutex<Option<ActiveChildHandle>>,
     view: RwLock<SupervisorView>,
@@ -347,6 +348,7 @@ impl SidecarSupervisor {
             inner: Arc::new(SupervisorInner {
                 config,
                 vault: StdMutex::new(None),
+                gateway_env: StdMutex::new(Vec::new()),
                 lifecycle_lock: Mutex::new(()),
                 active_child: Mutex::new(None),
                 view: RwLock::new(SupervisorView {
@@ -364,6 +366,14 @@ impl SidecarSupervisor {
     pub fn attach_vault(&self, vault: Arc<VaultServer>) {
         if let Ok(mut slot) = self.inner.vault.lock() {
             *slot = Some(vault);
+        }
+    }
+
+    /// Supplies the managed gateway loopback endpoint and scoped management
+    /// credentials to every sidecar child. Empty when the gateway is external.
+    pub fn attach_gateway_env(&self, env: Vec<(String, String)>) {
+        if let Ok(mut slot) = self.inner.gateway_env.lock() {
+            *slot = env;
         }
     }
 
@@ -510,6 +520,20 @@ impl SidecarSupervisor {
             command
                 .env("OPENAGENT_VAULT_URL", vault.base_url())
                 .env("OPENAGENT_VAULT_TOKEN", &vault_token);
+        }
+
+        let gateway_env = self
+            .inner
+            .gateway_env
+            .lock()
+            .ok()
+            .map(|env| env.clone())
+            .unwrap_or_default();
+        if !gateway_env.is_empty() {
+            command.env_remove("BIFROST_VIRTUAL_KEY");
+            for (key, value) in gateway_env {
+                command.env(key, value);
+            }
         }
 
         if std::env::var(ENV_ENABLE_FIXTURE_TOOL).ok().as_deref() == Some("1") {

@@ -174,6 +174,7 @@ def main() -> int:
         if "Running" not in first_label(status):
             report["failures"].append("sidecar never reported Running")
 
+        driver.send("click id:settings-providers")
         connect = driver.wait_for(
             "find id:connect:anthropic",
             has_element,
@@ -215,7 +216,7 @@ def main() -> int:
         report["steps"]["connected"] = True
 
         # Pick the connected model for chat.
-        driver.send("click label:Chat")
+        driver.send("click label:Close")
         driver.send("click id:model-picker")
         driver.wait_for("find id:model-picker-list", has_element, timeout_s=20.0)
         option = driver.send("find role:button within=model-picker-dialog")

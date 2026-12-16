@@ -9,6 +9,7 @@ use gpui_kit::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, si
 
 pub mod assets;
 pub mod browser;
+pub mod gateway;
 pub mod host;
 pub mod keychain;
 pub mod preferences;

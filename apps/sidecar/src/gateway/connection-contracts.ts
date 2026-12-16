@@ -41,4 +41,5 @@ export interface ConnectionStore {
   list(): ReadonlyArray<ProviderConnectionRecord>
   insert(record: ProviderConnectionRecord): void
   update(record: ProviderConnectionRecord): void
+  delete(id: string): void
 }

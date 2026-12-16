@@ -10,5 +10,5 @@ pub mod events;
 pub mod session;
 
 pub use actions::ChatActions;
-pub use chat_view::{ChatTarget, ChatView};
+pub use chat_view::{ChatTarget, ChatView, OpenProviders};
 pub use session::StopReason;

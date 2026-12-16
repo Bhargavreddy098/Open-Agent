@@ -24,6 +24,11 @@ pub enum TypedErrorCode {
     ShutdownFailed,
     KeychainError,
     VaultStartupFailed,
+    GatewayNotConfigured,
+    GatewayStartupFailed,
+    GatewayVersionMismatch,
+    GatewayAuthFailed,
+    GatewayUnavailable,
     InvalidExternalUrl,
     BrowserOpenFailed,
 }
@@ -149,12 +154,59 @@ impl Default for VaultStatus {
     }
 }
 
+/// Ownership mode of the internal connection gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayMode {
+    Managed,
+    External,
+    Unconfigured,
+}
+
+/// Lifecycle of the host-owned managed connection gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayLifecycleState {
+    Starting,
+    Running,
+    Restarting,
+    Stopped,
+    Error,
+}
+
+/// UI-safe projection of the connection gateway. Deliberately excludes credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayStatus {
+    pub mode: GatewayMode,
+    pub state: GatewayLifecycleState,
+    pub port: Option<u16>,
+    pub version: Option<String>,
+    pub restart_count: u32,
+    pub last_error: Option<String>,
+}
+
+impl Default for GatewayStatus {
+    fn default() -> Self {
+        Self {
+            mode: GatewayMode::Unconfigured,
+            state: GatewayLifecycleState::Stopped,
+            port: None,
+            version: None,
+            restart_count: 0,
+            last_error: None,
+        }
+    }
+}
+
 /// Everything the shell may display about the background host.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostStatus {
     pub sidecar: SidecarStatus,
     pub vault: VaultStatus,
+    #[serde(default)]
+    pub gateway: GatewayStatus,
 }
 
 /// Single stdout JSON line the sidecar writes once its listener is bound.

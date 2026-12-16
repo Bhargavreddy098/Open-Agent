@@ -29,6 +29,7 @@ struct ScriptedActions {
     connect_calls: AtomicUsize,
     rotate_calls: AtomicUsize,
     disconnect_calls: AtomicUsize,
+    delete_calls: AtomicUsize,
     last_input: std::sync::Mutex<Option<ConnectionInput>>,
 }
 
@@ -42,6 +43,7 @@ impl ScriptedActions {
             connect_calls: AtomicUsize::new(0),
             rotate_calls: AtomicUsize::new(0),
             disconnect_calls: AtomicUsize::new(0),
+            delete_calls: AtomicUsize::new(0),
             last_input: std::sync::Mutex::new(None),
         })
     }
@@ -113,6 +115,14 @@ impl ConnectionActions for ScriptedActions {
         _connection_id: String,
     ) -> tokio::sync::oneshot::Receiver<Result<ProviderConnection, TransportError>> {
         self.disconnect_calls.fetch_add(1, Ordering::SeqCst);
+        ok(sample_connection())
+    }
+
+    fn delete(
+        &self,
+        _connection_id: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<ProviderConnection, TransportError>> {
+        self.delete_calls.fetch_add(1, Ordering::SeqCst);
         ok(sample_connection())
     }
 
@@ -256,7 +266,7 @@ fn connect_form_clears_the_key_on_submit(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         view.update(cx, |this, cx| {
-            this.open_connect("openai".to_owned(), "OpenAI".to_owned(), cx)
+            this.open_connect("openai".to_owned(), "OpenAI".to_owned(), window, cx)
         });
         window.render_frame(cx);
         window.click("connection-api-key", cx);
@@ -287,7 +297,7 @@ fn an_empty_key_is_rejected_without_a_request(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         view.update(cx, |this, cx| {
-            this.open_connect("openai".to_owned(), "OpenAI".to_owned(), cx)
+            this.open_connect("openai".to_owned(), "OpenAI".to_owned(), window, cx)
         });
         window.render_frame(cx);
         window.click("connection-submit", cx);
@@ -545,5 +555,145 @@ fn custom_provider_form_sends_the_protocol_base_url_and_key(cx: &mut TestAppCont
         assert_eq!(input.custom_base_provider.as_deref(), Some("anthropic"));
         assert_eq!(input.api_key, "sk-custom-key");
         assert_eq!(view.read(cx).mode(), &FormMode::Closed);
+    });
+}
+
+#[gpui_kit::test]
+fn builtin_connect_form_sends_optional_base_url_when_provided(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let actions = ScriptedActions::new().with_connection(sample_connection());
+    let (handle, view) = open_panel(cx, actions.clone());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |this, cx| {
+            this.open_connect("openai".to_owned(), "OpenAI".to_owned(), window, cx)
+        });
+        window.render_frame(cx);
+        window.click("connection-api-key", cx);
+        window.input("sk-builtin-key", cx);
+        window.click("connection-base-url", cx);
+        window.input("https://proxy.example.com/v1", cx);
+        window.click("connection-submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(actions.connect_calls.load(Ordering::SeqCst), 1);
+        let input = actions
+            .last_input
+            .lock()
+            .expect("input slot")
+            .clone()
+            .expect("a connection input was sent");
+        assert_eq!(input.provider_id, "openai");
+        assert_eq!(
+            input.base_url.as_deref(),
+            Some("https://proxy.example.com/v1")
+        );
+        assert_eq!(input.custom_base_provider, None);
+        assert_eq!(input.api_key, "sk-builtin-key");
+        assert_eq!(view.read(cx).mode(), &FormMode::Closed);
+    });
+}
+
+#[gpui_kit::test]
+fn disconnected_custom_row_offers_reconnect_and_header_offers_add_custom(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let disconnected = ProviderConnection {
+        id: "22222222-2222-2222-2222-222222222222".to_owned(),
+        provider_id: "agentrouter".to_owned(),
+        display_name: "agentrouter".to_owned(),
+        kind: "custom".to_owned(),
+        status: "disconnected".to_owned(),
+        model_ids: Vec::new(),
+        stale: false,
+        cleanup_pending: false,
+    };
+    let actions = ScriptedActions::new().with_connection(disconnected);
+    let (handle, view) = open_panel(cx, actions);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connections-add-custom").is_some());
+        window.click("connections-load", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("disconnect:22222222-2222-2222-2222-222222222222")
+                .is_none()
+        );
+        window.click("reconnect:22222222-2222-2222-2222-222222222222", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("custom-provider-base-url").is_some());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert!(matches!(
+            view.read(cx).mode(),
+            FormMode::ConnectCustom { .. }
+        ));
+    });
+}
+
+#[test]
+fn gateway_502_surfaces_safe_detail_message() {
+    let error = TransportError {
+        code: TransportErrorCode::Http,
+        status: Some(502),
+        message: "GATEWAY_UNAVAILABLE: Provider endpoint in the gateway does not match the requested base URL.".to_owned(),
+    };
+    assert_eq!(
+        openagent_native::features::providers::connections::describe_connection_error(&error),
+        "Provider endpoint in the gateway does not match the requested base URL."
+    );
+}
+
+#[gpui_kit::test]
+fn delete_confirmation_deletes_connection_and_reloads(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let actions = ScriptedActions::new().with_connection(sample_connection());
+    let (handle, view) = open_panel(cx, actions.clone());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("connections-load", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("delete:11111111-1111-1111-1111-111111111111", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("connection-form").is_some());
+        window.click("connection-submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(actions.delete_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(view.read(cx).mode(), &FormMode::Closed);
+        assert!(matches!(
+            view.read(cx).state().load,
+            ConnectionsLoad::Loaded(_)
+        ));
     });
 }

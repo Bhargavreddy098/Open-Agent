@@ -8,8 +8,9 @@ use openagent_native::contracts::{
     ConnectionInput, ProviderConnection, ProviderConnectionsResponse, SidecarConnection, TypedError,
 };
 use openagent_native::transport::{
-    ConnectionProvider, TransportErrorCode, connect_provider, disconnect_connection,
-    fetch_connections, fetch_models, recover_connection, rotate_connection, validate_connections,
+    ConnectionProvider, TransportErrorCode, connect_provider, delete_connection,
+    disconnect_connection, fetch_connections, fetch_models, recover_connection, rotate_connection,
+    validate_connections,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -201,6 +202,29 @@ fn recovers_a_connection() {
         let requests = seen.await.expect("request log");
         assert!(requests[0].starts_with(&format!(
             "POST /v1/provider-connections/{id}/recover HTTP/1.1"
+        )));
+    });
+}
+
+#[test]
+fn deletes_a_connection() {
+    let rt = runtime();
+    rt.block_on(async {
+        let (base_url, seen) = serve_scripted(vec![json_response(200, connection_body())]).await;
+        let provider = FixedConnection {
+            connection: SidecarConnection {
+                base_url,
+                token: "session-token".to_owned(),
+            },
+        };
+        let id = "11111111-1111-1111-1111-111111111111";
+        delete_connection(&provider, id)
+            .await
+            .expect("delete succeeds");
+
+        let requests = seen.await.expect("request log");
+        assert!(requests[0].starts_with(&format!(
+            "POST /v1/provider-connections/{id}/delete HTTP/1.1"
         )));
     });
 }

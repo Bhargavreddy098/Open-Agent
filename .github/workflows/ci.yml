@@ -67,9 +67,17 @@ jobs:
       - name: Run sidecar tests
         run: bun run --cwd apps/sidecar test
 
-      - name: Verify desktop (apps/desktop/native, GPUI Kit)
-        run: |
-          cargo fmt --manifest-path apps/desktop/native/Cargo.toml --all -- --check
-          cargo check --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets
-          cargo clippy --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets -- -D warnings
-          cargo test --manifest-path apps/desktop/native/Cargo.toml --locked
+      - name: Check desktop formatting
+        run: cargo fmt --manifest-path apps/desktop/native/Cargo.toml --all -- --check
+
+      - name: Check desktop targets
+        run: cargo check --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets
+
+      - name: Lint desktop
+        run: cargo clippy --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Test desktop
+        run: bun run desktop:test
+
+      - name: Build and stage Windows release
+        run: bun run desktop:package

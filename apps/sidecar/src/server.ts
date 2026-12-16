@@ -274,17 +274,10 @@ export const createSidecarApp = (
       return handleConnectionRoutes(request, url.pathname, corsHeaders, connections)
     }
 
-    const providerResponse = await handleProviderRoutes(
-      request,
-      url,
-      corsHeaders,
-      {
-        ...resolverOptions,
-        loadProviderCatalog: () =>
-          loadProviderCatalog(options.gatewayManagementEnv ?? process.env, options.fetchImpl),
-      },
-      options.fetchImpl,
-    )
+    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
+      loadProviderCatalog: () =>
+        loadProviderCatalog(options.gatewayManagementEnv ?? process.env, options.fetchImpl),
+    })
     if (providerResponse !== null) {
       return providerResponse
     }

@@ -210,9 +210,10 @@ def close_window(pid: int, process: subprocess.Popen) -> int | None:
 
 
 def bun_sidecar_pids(match: str) -> list[int]:
+    marker = match.replace("'", "''")
     output = powershell(
         "(Get-CimInstance Win32_Process -Filter \"Name = 'bun.exe'\" | "
-        f"Where-Object {{ $_.CommandLine -and $_.CommandLine -like '*{match}*' }} | "
+        f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Replace('\\', '/').Contains('{marker}') }} | "
         "ForEach-Object { $_.ProcessId })"
     )
     return [int(line) for line in output.split() if line.strip().isdigit()]
@@ -364,6 +365,7 @@ def seed_connection_with_debug_driver(profile: Path, env: dict[str, str]) -> dic
                 time.sleep(0.2)
             return False
 
+        send("click id:settings-providers")
         if not scroll_until("find id:connect:anthropic"):
             return {"ok": False, "reason": "connect:anthropic never became visible"}
         send("click id:connect:anthropic")
@@ -460,8 +462,8 @@ def main() -> int:
     report["steps"]["releaseBinary"]["icon"] = icon_info
 
     webview_before = webview_process_count()
-    sidecar_marker = "sidecar" + os.sep + "main.js"
-    sidecar_marker_unix = "sidecar/main.js"
+    # Another desktop may be running. Only count children from this rehearsal.
+    sidecar_marker_unix = (candidate / "sidecar" / "main.js").as_posix()
     mock, port, log_file = start_mock(workdir)
     report["steps"]["mockGatewayPort"] = port
 
@@ -524,6 +526,7 @@ def main() -> int:
         steps["runtimeStatus"] = next((s for s in statuses if "Vault bridge" in s), None)
         steps["preferencesLoaded"] = read_preferences(existing_profile)
 
+        steps["connectionsInvoked"] = uia(existing.pid, "invoke", "Connections")
         steps["connectionRestored"] = wait_for_connection_row(existing.pid)
         if not steps["connectionRestored"]:
             report["failures"].append(
@@ -532,7 +535,7 @@ def main() -> int:
         if not ready:
             report["failures"].append("existing profile: sidecar never reached Running")
 
-        steps["chatInvoked"] = uia(existing.pid, "invoke", "Chat")
+        steps["settingsClosed"] = uia(existing.pid, "invoke", "Close")
         time.sleep(0.8)
         # The picker stays disabled until the connection's models arrive.
         steps["modelPickerEnabled"] = wait_for_enabled(existing.pid, "Select model")
@@ -642,11 +645,24 @@ def main() -> int:
         ready, statuses = wait_for_status(restored.pid, "Sidecar Running")
         steps["restoredRunning"] = ready
         steps["restoredPreferences"] = read_preferences(existing_profile)
+        uia(restored.pid, "invoke", "Connections")
         steps["restoredConnection"] = wait_for_connection_row(restored.pid)
         if not ready:
             report["failures"].append("rollback: the restored artifact never reached Running")
         if not steps["restoredConnection"]:
             report["failures"].append("rollback: the restored artifact lost the stored connection")
+        elif seeded["ok"]:
+            # The temporary profile contains only the mock connection created above.
+            steps["fixtureDisconnect"] = uia(
+                restored.pid, "invoke-child", "Anthropic: connected", "Disconnect"
+            )
+            deadline = time.perf_counter() + 15
+            while time.perf_counter() < deadline:
+                if uia(restored.pid, "count", "Anthropic: connected") == "COUNT=0":
+                    break
+                time.sleep(0.4)
+            else:
+                report["failures"].append("the mock connection was not disconnected")
         close_window(restored.pid, restored)
         steps["restoredOrphans"], _ = wait_for_no_sidecar(sidecar_marker_unix)
         report["steps"]["rollback"] = steps

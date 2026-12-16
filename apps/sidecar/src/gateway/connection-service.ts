@@ -14,6 +14,8 @@ type ManagementGateway = Pick<
   | "listProviders"
   | "createProvider"
   | "createCustomProvider"
+  | "updateProvider"
+  | "deleteProvider"
   | "verifyEndpoint"
   | "createKey"
   | "discoverModels"
@@ -141,6 +143,12 @@ export class ProviderConnectionService {
               ...(baseURL ? { baseURL } : {}),
             })
           }
+        } else if (baseURL) {
+          await this.gateway.updateProvider({
+            provider: providerId,
+            baseURL,
+            ...(customBaseProvider ? { baseProvider: customBaseProvider } : {}),
+          })
         }
 
         return await this.provisionCredentials(initialRecord, apiKey)
@@ -264,6 +272,9 @@ export class ProviderConnectionService {
       try {
         const discoveredModels = await this.gateway.discoverModels(scope)
         const modelIds = discoveredModels.map((model) => model.id)
+        if (modelIds.length === 0) {
+          throw new Error("No accessible models")
+        }
         await this.gateway.syncVirtualKeyPermissions({
           ...scope,
           modelIds,
@@ -323,6 +334,33 @@ export class ProviderConnectionService {
           stale: false,
         }),
       )
+    })
+  }
+
+  async deleteConnection(id: string): Promise<PublicProviderConnection> {
+    return this.runExclusive(id, async () => {
+      const original = this.getRecordOrThrow(id)
+      let current = original
+      if (current.status !== "disconnected") {
+        const disconnecting = this.saveRecord({ ...current, status: "disconnecting" })
+        await this.revokeCredentialRef(disconnecting.providerId, disconnecting)
+        current = await this.cleanupPending(disconnecting)
+      } else if (current.pending) {
+        current = await this.cleanupPending(current)
+      }
+
+      if (current.kind === "custom") {
+        await this.gateway.deleteProvider(current.providerId)
+      }
+
+      this.store.delete(id)
+      const { pending: _pending, ...rest } = current
+      return toPublicConnection({
+        ...rest,
+        status: "disconnected",
+        modelIds: [],
+        stale: false,
+      })
     })
   }
 

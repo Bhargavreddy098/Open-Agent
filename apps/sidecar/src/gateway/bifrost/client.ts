@@ -5,6 +5,7 @@ import type {
     BifrostManagementOptions,
     BifrostProviderSummary,
     BifrostCreateProviderInput,
+    BifrostUpdateProviderInput,
     BifrostCreateKeyInput,
     BifrostKeySummary,
     BifrostCreateCustomProviderInput,
@@ -20,6 +21,7 @@ import {
     parseProviderList,
     parseProviderRecord,
     parseKeyRecord,
+    validateCustomProviderId,
     validateProviderBaseURL,
     validateProviderId,
     validateKeyId,
@@ -33,6 +35,7 @@ import { buildCreateKeyPayload } from "./keys.ts"
 import {
     buildCreateProviderPayload,
     buildCreateCustomProviderPayload,
+    buildUpdateProviderPayload,
 } from "./providers.ts"
 
 import {
@@ -199,6 +202,47 @@ export class BifrostManagementClient {
         }
 
         return provider
+    }
+
+    async updateProvider(
+        input: BifrostUpdateProviderInput,
+    ): Promise<BifrostProviderSummary> {
+        const providerId =
+            input.baseProvider !== undefined
+                ? validateCustomProviderId(input.provider)
+                : validateProviderId(input.provider)
+
+        const current = record(
+            await this.request(`/api/providers/${encodeURIComponent(providerId)}`),
+        )
+        const payload = buildUpdateProviderPayload(
+            current,
+            input.baseURL,
+            input.baseProvider,
+        )
+
+        const response = await this.request(
+            `/api/providers/${encodeURIComponent(providerId)}`,
+            "PUT",
+            payload,
+        )
+
+        const updated = parseProviderRecord(response)
+        if (updated.name !== providerId) {
+            throw new Error("Unexpected Bifrost provider identity")
+        }
+
+        return updated
+    }
+
+    async deleteProvider(provider: string): Promise<void> {
+        const id = validateCustomProviderId(provider)
+        const providers = await this.listProviders()
+        if (!providers.some((entry) => entry.name === id)) {
+            return
+        }
+
+        await this.request(`/api/providers/${encodeURIComponent(id)}`, "DELETE")
     }
     async createKey(
         input: BifrostCreateKeyInput,
@@ -367,8 +411,9 @@ export class BifrostManagementClient {
         const config = data.network_config == null ? {} : record(data.network_config)
         const custom = data.custom_provider_config == null ? undefined : record(data.custom_provider_config)
         const url = config.base_url
+        const expectedUrl = baseURL ? validateProviderBaseURL(baseURL) : undefined
         if (data.name !== provider || (url != null && typeof url !== "string") ||
-            (url ? validateProviderBaseURL(String(url)) : undefined) !== baseURL ||
+            (url ? validateProviderBaseURL(String(url)) : undefined) !== expectedUrl ||
             (custom !== undefined) !== (customBase !== undefined) || custom?.base_provider_type !== customBase) {
             throw new Error("Provider endpoint does not match")
         }
@@ -383,8 +428,9 @@ export class BifrostManagementClient {
             if (!(error instanceof MissingResource) || (await this.listProviders()).some(p => p.name === provider)) throw error
             payload = []
         }
-        const keys = Array.isArray(payload) ? payload : record(payload).keys
+        const rawKeys = Array.isArray(payload) ? payload : record(payload).keys
         const total = Array.isArray(payload) ? undefined : record(payload).total
+        const keys = rawKeys === null && total === 0 ? [] : rawKeys
         if (!Array.isArray(keys) || (total !== undefined && total !== keys.length)) throw new Error("Incomplete key list")
         const matches = keys.map(parseKeyRecord).filter(k => k.name === name || k.id === keyId)
         const key = matches[0]
@@ -398,7 +444,11 @@ export class BifrostManagementClient {
         if (!virtualId) {
             const expected = "openagent-" + id
             const result = record(await this.request(root + "?search=" + expected + "&limit=100"))
-            const entries = result.virtual_keys
+            const rawEntries = result.virtual_keys
+            const entries =
+                rawEntries === null && (result.total_count === 0 || result.count === 0)
+                    ? []
+                    : rawEntries
             if (!Array.isArray(entries) || entries.length >= 100) throw new Error("Incomplete virtual key list")
             const found = entries.map(record).filter(k => k.name === expected)
             if (found.length > 1 || (found[0] && typeof found[0].id !== "string")) throw new Error("Ambiguous virtual key")

@@ -76,3 +76,65 @@ test("existing provider endpoint mismatch blocks upstream registration", async (
   expect(f.state.serial).toBe(0)
   f.store.close()
 })
+
+test("reconnecting a custom provider with an updated baseURL updates Bifrost and succeeds", async () => {
+  const f = fixture()
+  f.providers.set("tokenrouter", {
+    name: "tokenrouter",
+    network_config: { base_url: "https://api.tokenrouter.com" },
+    custom_provider_config: { base_provider_type: "openai" },
+    concurrency_and_buffer_size: { concurrency: 1000, buffer_size: 5000 },
+  })
+  const row = await f.service.connect(
+    parseConnection({
+      providerId: "tokenrouter",
+      displayName: "TokenRouter",
+      baseURL: "https://api.tokenrouter.com/v1",
+      customBaseProvider: "openai",
+      apiKey: "private-upstream",
+    }),
+  )
+  expect(row.status).toBe("connected")
+  expect(row.modelIds).toEqual(f.state.models)
+  const stored = f.providers.get("tokenrouter") as { network_config?: { base_url?: string } }
+  expect(stored.network_config?.base_url).toBe("https://api.tokenrouter.com/v1")
+  f.store.close()
+})
+
+test("deleteConnection revokes credentials, removes custom providers from Bifrost, and deletes the record", async () => {
+  const f = fixture()
+  const custom = await f.service.connect(
+    parseConnection({
+      providerId: "tokenrouter",
+      displayName: "TokenRouter",
+      baseURL: "https://api.tokenrouter.com/v1",
+      customBaseProvider: "openai",
+      apiKey: "private-upstream",
+    }),
+  )
+  expect(f.providers.has("tokenrouter")).toBe(true)
+  await f.service.deleteConnection(custom.id)
+  expect(f.service.listConnections()).toEqual([])
+  expect(f.providers.has("tokenrouter")).toBe(false)
+  expect(f.keys.size + f.virtual.size).toBe(0)
+
+  const builtin = await f.service.connect(parseConnection(input))
+  await f.service.deleteConnection(builtin.id)
+  expect(f.service.listConnections()).toEqual([])
+  expect(f.providers.has("openai")).toBe(true)
+  expect(f.keys.size + f.virtual.size).toBe(0)
+  f.store.close()
+})
+
+test("a refresh that discovers no models keeps the previous catalog and permissions", async () => {
+  const f = fixture()
+  const { id } = await f.service.connect(parseConnection(input))
+  f.state.models = []
+  await expect(f.service.refreshModels(id)).rejects.toThrow("No accessible models")
+  const row = f.service.getConnection(id)
+  expect(row.modelIds).toEqual(["deepseek/model-a"])
+  expect(row.stale).toBe(true)
+  const stored = [...f.virtual.values()][0] as { provider_configs: [{ allowed_models: string[] }] }
+  expect(stored.provider_configs[0].allowed_models).toEqual(["deepseek/model-a"])
+  f.store.close()
+})

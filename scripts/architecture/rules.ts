@@ -1005,6 +1005,20 @@ function evaluateNativeDesktopRules(
 ): void {
   const nativeRelDir = 'apps/desktop/native'
   const nativeAbsDir = join(config.root, nativeRelDir)
+  // The old desktop lived beside the native crate, outside its web-file scan.
+  for (const entry of ['src', 'src-tauri', 'test', 'index.html', 'package.json', 'vite.config.ts', 'tsconfig.json', 'bunfig.toml']) {
+    const file = `apps/desktop/${entry}`
+    if (!existsSync(join(config.root, file))) continue
+    violations.push(
+      makeViolation({
+        ruleId: 'DEP-DENY-12',
+        file,
+        line: 1,
+        message: `Retired desktop path "${file}" has been restored`,
+        remediation: 'Keep desktop code and tests in apps/desktop/native and historical records in specs/.',
+      }),
+    )
+  }
   if (!existsSync(nativeAbsDir)) {
     return
   }
@@ -1151,7 +1165,7 @@ function evaluateNativeDesktopRules(
                 line: i + 1,
                 edge: { fromLayer: 'native-desktop', toLayerOrClass: 'process-spawn', specifier: 'Command::new', kind: 'rust-symbol' },
                 message: 'Unallowlisted child-process spawn in native desktop Rust source',
-                remediation: 'Restrict Command::new to allowlisted platform/supervisor.rs and platform/browser.rs.',
+                remediation: 'Restrict Command::new to allowlisted platform/supervisor.rs, platform/gateway.rs, and platform/browser.rs.',
               }),
             )
           }

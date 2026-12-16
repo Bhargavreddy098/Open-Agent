@@ -15,6 +15,7 @@ export type {
     BifrostProviderSummary,
     BifrostCatalogEntry,
     BifrostCreateProviderInput,
+    BifrostUpdateProviderInput,
     BifrostCreateKeyInput,
     BifrostKeySummary,
     BifrostCustomBaseProvider,

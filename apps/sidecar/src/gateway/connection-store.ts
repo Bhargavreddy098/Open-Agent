@@ -62,6 +62,13 @@ export class SqliteConnectionStore implements ConnectionStore {
     }
   }
 
+  delete(id: string): void {
+    const result = this.db.query("DELETE FROM provider_connections WHERE id = ?").run(id)
+    if (result.changes !== 1) {
+      throw new Error("Provider connection not found")
+    }
+  }
+
   close(): void {
     this.db.close()
   }

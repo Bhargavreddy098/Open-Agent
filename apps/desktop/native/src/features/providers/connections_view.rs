@@ -51,9 +51,19 @@ pub struct AliasUpdated {
     pub alias: Option<String>,
 }
 
+/// Emitted whenever the set of connected provider IDs changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedProvidersUpdated(pub BTreeSet<String>);
+
+/// Emitted after a connection mutation that may add or remove a catalog provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogRefreshRequested;
+
 impl EventEmitter<ModelSelected> for ConnectionsView {}
 impl EventEmitter<AvailableModelsUpdated> for ConnectionsView {}
 impl EventEmitter<AliasUpdated> for ConnectionsView {}
+impl EventEmitter<ConnectedProvidersUpdated> for ConnectionsView {}
+impl EventEmitter<CatalogRefreshRequested> for ConnectionsView {}
 
 /// Which transient form is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +87,12 @@ pub enum FormMode {
     RenameAlias {
         provider_id: String,
         display_name: String,
+    },
+    /// Confirming permanent deletion of a provider connection.
+    DeleteConfirm {
+        connection_id: String,
+        display_name: String,
+        is_custom: bool,
     },
 }
 
@@ -146,6 +162,14 @@ impl ConnectionsView {
     /// Replaces the known provider display aliases loaded from user preferences.
     pub fn set_aliases(&mut self, aliases: BTreeMap<String, String>, cx: &mut Context<Self>) {
         self.aliases = aliases;
+        let connected_provider_ids: BTreeSet<String> = self
+            .state
+            .connected()
+            .into_iter()
+            .map(|row| row.provider_id.clone())
+            .collect();
+        cx.emit(ConnectedProvidersUpdated(connected_provider_ids));
+
         self.emit_available_models(cx);
         cx.notify();
     }
@@ -209,13 +233,15 @@ impl ConnectionsView {
         .detach();
     }
 
-    /// Opens the connect form for a provider.
+    /// Opens the connect form for a built-in provider.
     pub fn open_connect(
         &mut self,
         provider_id: String,
         display_name: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_form_inputs(window, cx);
         self.mode = FormMode::Connect {
             provider_id,
             display_name,
@@ -249,6 +275,22 @@ impl ConnectionsView {
         cx.notify();
     }
 
+    /// Opens the custom provider form pre-filled with an existing provider ID and display name.
+    pub fn open_custom_connect_for(
+        &mut self,
+        provider_id: String,
+        display_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_custom_connect(window, cx);
+        self.custom_id
+            .update(cx, |input, cx| input.set_value(provider_id, window, cx));
+        self.custom_name
+            .update(cx, |input, cx| input.set_value(display_name, window, cx));
+        cx.notify();
+    }
+
     /// Opens the inline provider alias editor.
     pub fn open_rename_alias(
         &mut self,
@@ -263,6 +305,23 @@ impl ConnectionsView {
         self.mode = FormMode::RenameAlias {
             provider_id,
             display_name,
+        };
+        self.state.error = None;
+        cx.notify();
+    }
+
+    /// Opens the inline delete confirmation for a connection.
+    pub fn open_delete_confirm(
+        &mut self,
+        connection_id: String,
+        display_name: String,
+        is_custom: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = FormMode::DeleteConfirm {
+            connection_id,
+            display_name,
+            is_custom,
         };
         self.state.error = None;
         cx.notify();
@@ -323,6 +382,14 @@ impl ConnectionsView {
                     provider_id,
                     alias: next_alias,
                 });
+                let connected_provider_ids: BTreeSet<String> = self
+                    .state
+                    .connected()
+                    .into_iter()
+                    .map(|row| row.provider_id.clone())
+                    .collect();
+                cx.emit(ConnectedProvidersUpdated(connected_provider_ids));
+
                 self.emit_available_models(cx);
                 cx.notify();
             }
@@ -382,19 +449,27 @@ impl ConnectionsView {
                 provider_id,
                 display_name,
             } => {
+                let base_url = self.custom_base_url.read(cx).value().trim().to_owned();
+                if !base_url.is_empty() && !is_valid_custom_base_url(&base_url) {
+                    self.state.error = Some(
+                        "Enter a valid https:// base URL without query or credentials.".to_owned(),
+                    );
+                    cx.notify();
+                    return;
+                }
                 let key = self.api_key.read(cx).value().to_string();
                 if key.trim().is_empty() {
                     self.state.error = Some("Enter an API key.".to_owned());
                     cx.notify();
                     return;
                 }
-                self.clear_key(window, cx);
+                self.clear_form_inputs(window, cx);
                 self.mode = FormMode::Closed;
                 let input = ConnectionInput {
                     provider_id,
                     display_name,
                     api_key: key,
-                    base_url: None,
+                    base_url: (!base_url.is_empty()).then_some(base_url),
                     custom_base_provider: None,
                 };
                 self.run_write("connect".to_owned(), cx, move |actions| {
@@ -415,6 +490,12 @@ impl ConnectionsView {
                 self.mode = FormMode::Closed;
                 let id = connection_id.clone();
                 self.run_write(connection_id, cx, move |actions| actions.rotate(id, key));
+            }
+            FormMode::DeleteConfirm { connection_id, .. } => {
+                self.clear_form_inputs(window, cx);
+                self.mode = FormMode::Closed;
+                let id = connection_id.clone();
+                self.run_write(connection_id, cx, move |actions| actions.delete(id));
             }
         }
     }
@@ -442,6 +523,14 @@ impl ConnectionsView {
         self.models_by_connection.clear();
         self.loading_model_ids.clear();
         self.state.models = ModelsState::Idle;
+        let connected_provider_ids: BTreeSet<String> = self
+            .state
+            .connected()
+            .into_iter()
+            .map(|row| row.provider_id.clone())
+            .collect();
+        cx.emit(ConnectedProvidersUpdated(connected_provider_ids));
+
         self.emit_available_models(cx);
         cx.notify();
     }
@@ -503,6 +592,14 @@ impl ConnectionsView {
             .retain(|id, _| active_set.contains(id.as_str()));
         self.loading_model_ids
             .retain(|id| active_set.contains(id.as_str()));
+
+        let connected_provider_ids: BTreeSet<String> = self
+            .state
+            .connected()
+            .into_iter()
+            .map(|row| row.provider_id.clone())
+            .collect();
+        cx.emit(ConnectedProvidersUpdated(connected_provider_ids));
 
         self.emit_available_models(cx);
 
@@ -586,7 +683,9 @@ impl ConnectionsView {
             let _ = this.update(cx, |this, cx| {
                 this.state.busy = None;
                 match result {
-                    Ok(Ok(_)) => {}
+                    Ok(Ok(_)) => {
+                        cx.emit(CatalogRefreshRequested);
+                    }
                     Ok(Err(error)) => {
                         this.state.error = Some(describe_connection_error(&error));
                     }
@@ -613,7 +712,9 @@ impl Render for ConnectionsView {
             .gap_3()
             .child(
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .text_sm()
@@ -621,11 +722,26 @@ impl Render for ConnectionsView {
                             .child("Connections"),
                     )
                     .child(
-                        Button::new("connections-refresh")
-                            .label("Refresh")
-                            .icon(IconName::RefreshCw)
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("connections-add-custom")
+                                    .label("Add custom provider…")
+                                    .icon(IconName::Plus)
+                                    .ghost()
+                                    .disabled(self.state.is_busy())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_custom_connect(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("connections-refresh")
+                                    .label("Refresh")
+                                    .icon(IconName::RefreshCw)
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                            ),
                     ),
             )
             .when_some(self.state.error.clone(), |this, message| {
@@ -638,8 +754,8 @@ impl Render for ConnectionsView {
                         .child(SharedString::from(message)),
                 )
             })
-            .child(self.render_body(cx))
             .child(self.render_form(cx))
+            .child(self.render_body(cx))
             .child(self.render_models(cx))
     }
 }
@@ -705,7 +821,7 @@ impl ConnectionsView {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No connections yet. Connect a provider from the list above."),
+                        .child("Choose a provider in Providers to add your first connection."),
                 )
                 .into_any_element();
         }
@@ -726,6 +842,7 @@ impl ConnectionsView {
         let display_name = self.display_name_for(&row.provider_id, &row.display_name);
 
         let actions = h_flex()
+            .flex_wrap()
             .gap_1()
             .child(
                 Button::new(SharedString::from(format!("rename:{}", row.id)))
@@ -784,14 +901,65 @@ impl ConnectionsView {
                         })),
                 )
             })
+            .when(row.status == "disconnected", |this| {
+                this.child(
+                    Button::new(SharedString::from(format!("reconnect:{}", row.id)))
+                        .label("Reconnect…")
+                        .ghost()
+                        .disabled(busy)
+                        .on_click(cx.listener({
+                            let provider_id = row.provider_id.clone();
+                            let display_name = display_name.clone();
+                            let is_custom = row.kind == "custom";
+                            move |this, _, window, cx| {
+                                if is_custom {
+                                    this.open_custom_connect_for(
+                                        provider_id.clone(),
+                                        display_name.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    this.open_connect(
+                                        provider_id.clone(),
+                                        display_name.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        })),
+                )
+            })
+            .when(row.status != "disconnected", |this| {
+                this.child(
+                    Button::new(SharedString::from(format!("disconnect:{}", row.id)))
+                        .label("Disconnect")
+                        .ghost()
+                        .disabled(busy)
+                        .on_click(cx.listener({
+                            let connection_id = connection_id.clone();
+                            move |this, _, _, cx| this.disconnect(connection_id.clone(), cx)
+                        })),
+                )
+            })
             .child(
-                Button::new(SharedString::from(format!("disconnect:{}", row.id)))
-                    .label("Disconnect")
+                Button::new(SharedString::from(format!("delete:{}", row.id)))
+                    .label("Delete…")
                     .ghost()
                     .disabled(busy)
                     .on_click(cx.listener({
                         let connection_id = connection_id.clone();
-                        move |this, _, _, cx| this.disconnect(connection_id.clone(), cx)
+                        let display_name = display_name.clone();
+                        let is_custom = row.kind == "custom";
+                        move |this, _, _, cx| {
+                            this.open_delete_confirm(
+                                connection_id.clone(),
+                                display_name.clone(),
+                                is_custom,
+                                cx,
+                            )
+                        }
                     })),
             );
 
@@ -799,6 +967,7 @@ impl ConnectionsView {
             .id(SharedString::from(format!("connection:{}", row.id)))
             .role(gpui_kit::Role::ListItem)
             .aria_label(format!("{display_name}: {}", row.status))
+            .flex_wrap()
             .test_support()
             .justify_between()
             .gap_2()
@@ -821,6 +990,7 @@ impl ConnectionsView {
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
@@ -853,10 +1023,22 @@ impl ConnectionsView {
             FormMode::RenameAlias { display_name, .. } => {
                 (format!("Rename {display_name}"), "Save name".to_owned())
             }
+            FormMode::DeleteConfirm { display_name, .. } => {
+                (format!("Delete \"{display_name}\"?"), "Delete".to_owned())
+            }
         };
 
         let is_rename = matches!(self.mode, FormMode::RenameAlias { .. });
         let is_custom = matches!(self.mode, FormMode::ConnectCustom { .. });
+        let is_connect = matches!(self.mode, FormMode::Connect { .. });
+        let is_delete = matches!(self.mode, FormMode::DeleteConfirm { .. });
+        let delete_is_custom = matches!(
+            self.mode,
+            FormMode::DeleteConfirm {
+                is_custom: true,
+                ..
+            }
+        );
         let submit_disabled = self.state.is_busy();
         let protocol = match &self.mode {
             FormMode::ConnectCustom {
@@ -864,11 +1046,29 @@ impl ConnectionsView {
             } => Some(custom_base_provider.clone()),
             _ => None,
         };
+        let label_color = cx.theme().muted_foreground;
+        let field_label =
+            |label: &'static str| div().text_xs().text_color(label_color).child(label);
 
-        let body = if is_rename {
-            Input::new(&self.alias_input)
-                .id("connection-alias")
-                .aria_label("Display name")
+        let body = if is_delete {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if delete_is_custom {
+                    "This revokes its credentials and permanently removes the provider from OpenAgent and the gateway."
+                } else {
+                    "This revokes its credentials and removes the saved connection from OpenAgent."
+                })
+                .into_any_element()
+        } else if is_rename {
+            v_flex()
+                .gap_1()
+                .child(field_label("Display name"))
+                .child(
+                    Input::new(&self.alias_input)
+                        .id("connection-alias")
+                        .aria_label("Display name"),
+                )
                 .into_any_element()
         } else if is_custom {
             v_flex()
@@ -877,6 +1077,7 @@ impl ConnectionsView {
                     h_flex()
                         .id("custom-provider-protocol")
                         .test_support()
+                        .flex_wrap()
                         .gap_2()
                         .child(SharedString::from("Protocol"))
                         .child(self.render_protocol_button(
@@ -893,30 +1094,64 @@ impl ConnectionsView {
                         )),
                 )
                 .child(
-                    Input::new(&self.custom_id)
-                        .id("custom-provider-id")
-                        .aria_label("Provider ID"),
+                    v_flex().gap_1().child(field_label("Provider ID")).child(
+                        Input::new(&self.custom_id)
+                            .id("custom-provider-id")
+                            .aria_label("Provider ID"),
+                    ),
                 )
                 .child(
-                    Input::new(&self.custom_name)
-                        .id("custom-provider-name")
-                        .aria_label("Display name"),
+                    v_flex().gap_1().child(field_label("Display name")).child(
+                        Input::new(&self.custom_name)
+                            .id("custom-provider-name")
+                            .aria_label("Display name"),
+                    ),
                 )
                 .child(
-                    Input::new(&self.custom_base_url)
-                        .id("custom-provider-base-url")
-                        .aria_label("Base URL"),
+                    v_flex().gap_1().child(field_label("Base URL")).child(
+                        Input::new(&self.custom_base_url)
+                            .id("custom-provider-base-url")
+                            .aria_label("Base URL"),
+                    ),
                 )
+                .child(
+                    v_flex().gap_1().child(field_label("API key")).child(
+                        Input::new(&self.api_key)
+                            .id("connection-api-key")
+                            .aria_label("API key"),
+                    ),
+                )
+                .into_any_element()
+        } else if is_connect {
+            v_flex()
+                .gap_2()
+                .child(
+                    v_flex().gap_1().child(field_label("API key")).child(
+                        Input::new(&self.api_key)
+                            .id("connection-api-key")
+                            .aria_label("API key"),
+                    ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(field_label("Base URL (optional)"))
+                        .child(
+                            Input::new(&self.custom_base_url)
+                                .id("connection-base-url")
+                                .aria_label("Base URL (optional)"),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .gap_1()
+                .child(field_label("API key"))
                 .child(
                     Input::new(&self.api_key)
                         .id("connection-api-key")
                         .aria_label("API key"),
                 )
-                .into_any_element()
-        } else {
-            Input::new(&self.api_key)
-                .id("connection-api-key")
-                .aria_label("API key")
                 .into_any_element()
         };
 
@@ -940,6 +1175,8 @@ impl ConnectionsView {
                     .gap_2()
                     .child(
                         Button::new("connection-submit")
+                            .when(is_delete, |button| button.danger())
+                            .when(!is_delete, |button| button.primary())
                             .label(submit_label)
                             .disabled(submit_disabled)
                             .on_click(

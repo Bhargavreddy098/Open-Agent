@@ -2,6 +2,14 @@
 
 Native Windows desktop client for OpenAgent, built in Rust on [GPUI Kit](https://crates.io/crates/gpui-kit) (`gpui-kit = "=1.0.0"`). It is the only desktop application in the repository since the Phase 9 cutover; the earlier React/Astryx/Vite/Tauri stack and its `src/`, `src-tauri/`, `test/` trees were removed.
 
+## Using the workspace
+
+The sidebar collapses to icons when space is limited. On wide windows, use the panel toggle beside OpenAgent to collapse or expand it. New chat clears the current conversation and draft. The app holds one conversation at a time.
+
+Open **Models & providers** to choose a provider. Connect opens the form in **Connections**, where you can also manage existing connections and models. The composer groups Chat and Agent mode, model selection and Send. Press Ctrl+/ to open model selection.
+
+Open **Settings** with Ctrl+, to change appearance, check runtime health or review shortcuts. Escape dismisses the top dialog. Your conversation and draft stay in place while Settings is open.
+
 ## What the desktop owns
 
 - `src/platform/host.rs` — `HostRuntime`, composing the loopback vault bridge, the supervised Bun sidecar connection, preferences, OS keychain access, and the validated URL opener.

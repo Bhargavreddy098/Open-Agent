@@ -24,6 +24,11 @@ export interface BifrostCreateProviderInput {
     readonly provider: string
     readonly baseURL?: string
 }
+export interface BifrostUpdateProviderInput {
+    readonly provider: string
+    readonly baseURL: string
+    readonly baseProvider?: BifrostCustomBaseProvider
+}
 export interface BifrostCreateKeyInput {
     readonly provider: string
     readonly name: string

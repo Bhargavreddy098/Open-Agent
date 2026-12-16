@@ -34,10 +34,6 @@ export class SidecarRequestError extends Error {
   }
 }
 
-export const isSupportedProvider = (value: string): value is "bifrost" => {
-  return value === "bifrost"
-}
-
 export const validateTrustedInferenceUrl = (rawBaseUrl: string | undefined): string => {
   const baseURL = rawBaseUrl?.trim().replace(/\/+$/, "")
   const parsedUrl = baseURL && URL.canParse(baseURL) ? new URL(baseURL) : undefined
@@ -66,24 +62,21 @@ export const validateTrustedInferenceUrl = (rawBaseUrl: string | undefined): str
   return baseURL
 }
 
-export const gatewayConfig = (options: ModelResolverOptions = {}) => {
-  const env = options.env ?? process.env
-  const apiKey = env.BIFROST_VIRTUAL_KEY?.trim()
-  const defaultModel = (options.defaultModelId ?? env.OPENAGENT_DEFAULT_MODEL)?.trim()
-
-  if (!apiKey) {
-    throw new SidecarRequestError(
-      400,
-      "MODEL_NOT_CONFIGURED",
-      "Missing BIFROST_VIRTUAL_KEY configuration",
-    )
+export const resolveInferenceBaseUrl = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string => {
+  const explicit = env.BIFROST_BASE_URL?.trim()
+  if (explicit) {
+    return validateTrustedInferenceUrl(explicit)
   }
 
-  return {
-    baseURL: validateTrustedInferenceUrl(env.BIFROST_BASE_URL),
-    apiKey,
-    defaultModel,
+  const management = env.BIFROST_MANAGEMENT_URL?.trim()
+  if (management) {
+    const origin = validateTrustedInferenceUrl(management)
+    return origin.endsWith("/v1") ? origin : `${origin}/v1`
   }
+
+  return validateTrustedInferenceUrl(undefined)
 }
 
 export const resolveSidecarModel = async (
@@ -103,7 +96,7 @@ export const resolveSidecarModel = async (
     )
   }
 
-  const baseURL = validateTrustedInferenceUrl((options.env ?? process.env).BIFROST_BASE_URL)
+  const baseURL = resolveInferenceBaseUrl(options.env ?? process.env)
   try {
     const { providerId, apiKey } = await options.resolveCredential(input.connectionId, model)
     return bifrost({ baseURL, apiKey: Secret.value(apiKey) }).model(`${providerId}/${model}`)

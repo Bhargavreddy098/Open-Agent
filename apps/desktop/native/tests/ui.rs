@@ -214,7 +214,8 @@ fn settings_appearance_choices_switch_the_theme(cx: &mut TestAppContext) {
         window.click("nav-settings", cx);
         window.render_frame(cx);
         assert!(window.try_find("settings-section").is_some());
-        assert!(window.try_find("chat-section").is_none());
+        assert!(window.try_find("chat-section").is_some());
+        assert!(window.try_find("dialog").is_some());
 
         window.click("appearance-dark", cx);
         window.render_frame(cx);
@@ -306,7 +307,7 @@ fn about_dialog_opens_and_escape_dismisses_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("dialog").is_some(), "dialog should open");
+        assert!(window.try_find("about-content").is_some());
 
         window.press("escape", cx);
     })
@@ -316,9 +317,13 @@ fn about_dialog_opens_and_escape_dismisses_it(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find("dialog").is_none(),
-            "escape should dismiss the dialog"
+            window.try_find("about-content").is_none(),
+            "escape should dismiss About"
         );
+        assert!(window.try_find("settings-section").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_none());
     })
     .unwrap();
 }
@@ -407,6 +412,83 @@ fn settings_runtime_panel_fits_minimum_window_and_shows_host_error(cx: &mut Test
                 "{id} should stay inside the 720x520 settings viewport"
             );
         }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_opens_settings_pages_without_replacing_the_draft(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (handle, view) = open_shell(cx, 1000., 700.);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("nav-settings").bounds().right()
+                < window.find("chat-input").bounds().left()
+        );
+        window.click("chat-input", cx);
+        window.input("Keep this draft", cx);
+        let expanded = window.find("nav-settings").bounds().size.width;
+        window.click("collapse", cx);
+        window.render_frame(cx);
+        assert!(window.find("nav-settings").bounds().size.width < expanded);
+        window.click("collapse", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nav-settings").bounds().size.width, expanded);
+        window.click("nav-shortcuts", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcuts-setting").is_some());
+        assert!(window.try_find("appearance-dark").is_none());
+        window.click("settings-general", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("appearance-dark").is_some());
+        assert!(window.try_find("shortcuts-setting").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_none());
+        assert_eq!(view.read(cx).draft_value(cx).as_ref(), "Keep this draft");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn setup_opens_providers_and_custom_connect_shows_the_form_immediately(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let handle = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+        let providers = cx
+            .new(|cx| openagent_native::features::providers::ProviderPanel::new(None, window, cx));
+        let view = cx
+            .new(|cx| WorkspaceView::with_host_and_panel(None, None, Some(providers), window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("setup-provider", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("providers-section").is_some());
+        window.click("providers-add-custom", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connections-section").is_some());
+        assert!(window.try_find("connection-api-key").is_some());
+        window.click("settings-general", cx);
+        window.render_frame(cx);
+        window.click("settings-connections", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("connection-api-key").is_none());
     })
     .unwrap();
 }

@@ -421,6 +421,19 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     expect(forbiddenReport.violations.some((v) => v.ruleId === 'DEP-DENY-10' && v.file === 'apps/desktop/native/src/main.rs')).toBe(true)
   })
 
+  test('rejects restored desktop entry points alongside the native crate while allowing historical specs', () => {
+    const root = createCleanFixture()
+    writeFile(root, 'apps/desktop/specs/history.md', 'Historical desktop')
+    writeFile(root, 'apps/desktop/src/App.tsx', '')
+    writeFile(root, 'apps/desktop/src-tauri/Cargo.toml', '')
+    writeFile(root, 'apps/desktop/package.json', '{}')
+
+    const report = checkArchitecture(root, false)
+    expect(report.exitCode).toBe(1)
+    const paths = report.violations.filter((item) => item.ruleId === 'DEP-DENY-12').map((item) => item.file)
+    expect(paths.sort()).toEqual(['apps/desktop/package.json', 'apps/desktop/src', 'apps/desktop/src-tauri'])
+  })
+
   test('fails when web frontend files exist under apps/desktop/native', () => {
     const root = createCleanFixture()
     writeFile(root, 'apps/desktop/native/Cargo.toml', '[package]\nname = "openagent-native"\nversion = "0.1.0"\nedition = "2024"\n')

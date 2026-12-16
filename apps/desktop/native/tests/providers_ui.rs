@@ -397,3 +397,30 @@ fn a_provider_without_an_api_key_flow_stays_visible_but_cannot_be_connected(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn gateway_configured_provider_without_active_connection_offers_connect(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let source = ScriptedSource::new(vec![Ok(sample_providers())]);
+    let (handle, view) = open_providers(cx, source);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.set_connected_providers(std::collections::BTreeSet::new(), cx);
+        });
+        window.render_frame(cx);
+        window.click("providers-load", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connect:openai").is_some());
+        assert!(window.try_find("connect:custom-1").is_some());
+    })
+    .unwrap();
+}

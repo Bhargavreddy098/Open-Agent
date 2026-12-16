@@ -11,7 +11,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window};
 
 use crate::features::providers::connections_view::{
-    AliasUpdated, AvailableModelsUpdated, ConnectionsView, ModelSelected,
+    AliasUpdated, AvailableModelsUpdated, CatalogRefreshRequested, ConnectedProvidersUpdated,
+    ConnectionsView, ModelSelected,
 };
 use crate::features::providers::{ConnectRequested, CustomConnectRequested, ProvidersView};
 use crate::platform::host::HostRuntime;
@@ -36,12 +37,30 @@ impl ProviderPanel {
         let catalog = cx.new(|cx| ProvidersView::new(host.clone(), window, cx));
         let connections = cx.new(|cx| ConnectionsView::new(host, window, cx));
 
-        let connect_sub = cx.subscribe(&catalog, |this, _catalog, event: &ConnectRequested, cx| {
-            this.connections.update(cx, |connections, cx| {
-                connections.open_connect(event.provider_id.clone(), event.display_name.clone(), cx);
-            });
-            cx.notify();
-        });
+        let connect_sub = cx.subscribe_in(
+            &catalog,
+            window,
+            |this, _catalog, event: &ConnectRequested, window, cx| {
+                this.connections.update(cx, |connections, cx| {
+                    if event.kind == "custom" {
+                        connections.open_custom_connect_for(
+                            event.provider_id.clone(),
+                            event.display_name.clone(),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        connections.open_connect(
+                            event.provider_id.clone(),
+                            event.display_name.clone(),
+                            window,
+                            cx,
+                        );
+                    }
+                });
+                cx.notify();
+            },
+        );
         let custom_sub = cx.subscribe_in(
             &catalog,
             window,
@@ -64,11 +83,33 @@ impl ProviderPanel {
         let alias_sub = cx.subscribe(&connections, |_this, _conn, event: &AliasUpdated, cx| {
             cx.emit(event.clone());
         });
+        let connected_sub = cx.subscribe(
+            &connections,
+            |this, _conn, event: &ConnectedProvidersUpdated, cx| {
+                this.catalog.update(cx, |catalog, cx| {
+                    catalog.set_connected_providers(event.0.clone(), cx);
+                });
+            },
+        );
+        let refresh_sub = cx.subscribe(
+            &connections,
+            |this, _conn, _: &CatalogRefreshRequested, cx| {
+                this.catalog.update(cx, |catalog, cx| catalog.load(cx));
+            },
+        );
 
         Self {
             catalog,
             connections,
-            _subscriptions: vec![connect_sub, custom_sub, select_sub, models_sub, alias_sub],
+            _subscriptions: vec![
+                connect_sub,
+                custom_sub,
+                select_sub,
+                models_sub,
+                alias_sub,
+                connected_sub,
+                refresh_sub,
+            ],
         }
     }
 

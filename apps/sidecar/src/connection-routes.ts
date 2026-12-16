@@ -7,7 +7,24 @@ import { InvalidConnection, parseApiKey, parseConnection } from "./gateway/conne
 import { sendError, sendJson } from "./http.ts"
 
 const CONNECTION_ACTION_PATTERN =
-  /^\/v1\/provider-connections\/([a-z0-9_-]{1,64})(?:\/(models|models\/refresh|rotate|recover))?$/
+  /^\/v1\/provider-connections\/([a-z0-9_-]{1,64})(?:\/(models|models\/refresh|rotate|recover|delete))?$/
+
+const SAFE_GATEWAY_MESSAGES: Readonly<Record<string, string>> = {
+  "Provider endpoint does not match":
+    "Provider endpoint in the gateway does not match the requested base URL.",
+  "Key disabled": "Provider API key was disabled by the gateway.",
+  "Model discovery failed":
+    "Could not fetch models from this provider. Check the API key and base URL.",
+  "No accessible models":
+    "Connected to the provider, but no accessible models were returned for this API key.",
+}
+
+const describeGatewayError = (error: unknown): string => {
+  if (error instanceof Error && error.message in SAFE_GATEWAY_MESSAGES) {
+    return SAFE_GATEWAY_MESSAGES[error.message]!
+  }
+  return "Provider operation failed. Check connection status before retrying."
+}
 
 export const handleConnectionRoutes = async (
   request: Request,
@@ -54,6 +71,11 @@ export const handleConnectionRoutes = async (
       if (method === "POST" && action === "recover") {
         const recovered = await service.recoverConnection(connectionId)
         return sendJson(200, recovered, headers)
+      }
+
+      if (method === "POST" && action === "delete") {
+        const deleted = await service.deleteConnection(connectionId)
+        return sendJson(200, deleted, headers)
       }
 
       if (method === "POST" && action === "rotate") {
@@ -123,7 +145,7 @@ export const handleConnectionRoutes = async (
     return sendError(
       502,
       "GATEWAY_UNAVAILABLE",
-      "Provider operation failed. Check connection status before retrying.",
+      describeGatewayError(error),
       headers,
     )
   }

@@ -151,15 +151,12 @@ describe("Provider Catalog HTTP API", () => {
     })
   })
 
-  test("preserves the existing provider endpoint", async () => {
-    await withApp({}, mockFetch, async (app) => {
+  test("retires the legacy global-key provider list endpoint", async () => {
+    await withApp(managementEnv, mockFetch, async (app) => {
       const response = await app(new Request("http://localhost/v1/providers", {
         headers: { Authorization: `Bearer ${token}` },
       }))
-      expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({
-        providers: expect.any(Array),
-      })
+      expect(response.status).toBe(404)
     })
   })
 })

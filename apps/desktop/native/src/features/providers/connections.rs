@@ -38,6 +38,11 @@ pub trait ConnectionActions: Send + Sync {
         connection_id: String,
     ) -> tokio::sync::oneshot::Receiver<Result<ProviderConnection, TransportError>>;
 
+    fn delete(
+        &self,
+        connection_id: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<ProviderConnection, TransportError>>;
+
     fn recover(
         &self,
         connection_id: String,
@@ -85,6 +90,16 @@ impl ConnectionActions for Arc<HostRuntime> {
         self.spawn_task(async move {
             transport::disconnect_connection(host.as_ref(), &connection_id).await
         })
+    }
+
+    fn delete(
+        &self,
+        connection_id: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<ProviderConnection, TransportError>> {
+        let host = self.clone();
+        self.spawn_task(
+            async move { transport::delete_connection(host.as_ref(), &connection_id).await },
+        )
     }
 
     fn recover(
@@ -192,6 +207,18 @@ pub fn describe_connection_error(error: &TransportError) -> String {
             Some(401) => "The sidecar rejected the session token.".to_owned(),
             Some(404) => "That connection no longer exists.".to_owned(),
             Some(409) => "That connection already exists or is busy.".to_owned(),
+            Some(502) => {
+                let detail = error
+                    .message
+                    .strip_prefix("GATEWAY_UNAVAILABLE: ")
+                    .unwrap_or(&error.message)
+                    .trim();
+                if detail.is_empty() || detail.starts_with("Sidecar responded with HTTP") {
+                    "The sidecar answered with HTTP 502.".to_owned()
+                } else {
+                    detail.to_owned()
+                }
+            }
             Some(503) => "Provider management is not available.".to_owned(),
             Some(status) => format!("The sidecar answered with HTTP {status}."),
             None => "The sidecar rejected the request.".to_owned(),

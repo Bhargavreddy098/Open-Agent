@@ -12,9 +12,11 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
 use crate::contracts::{
-    ConnectionProvider, HostStatus, SidecarConnection, SidecarLifecycleState, TypedError,
-    TypedErrorCode, VaultState, VaultStatus, sanitize_detail,
+    ConnectionProvider, GatewayLifecycleState, GatewayMode, GatewayStatus, HostStatus,
+    SidecarConnection, SidecarLifecycleState, TypedError, TypedErrorCode, VaultState, VaultStatus,
+    sanitize_detail,
 };
+use crate::platform::gateway::{GatewayLaunchConfig, GatewayStartupPlan, GatewaySupervisor};
 use crate::platform::keychain::{OsKeyringSecretStore, SecretStore};
 use crate::platform::supervisor::{SidecarLaunchConfig, SidecarSupervisor};
 use crate::platform::vault::VaultServer;
@@ -22,16 +24,20 @@ use crate::platform::vault::VaultServer;
 /// How long a graceful exit waits for the Bun child before giving up.
 const CHILD_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long a graceful exit waits for the managed gateway to exit.
+const GATEWAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How long a graceful exit waits for the vault listener to close.
 const VAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Two worker threads are enough for one child, one listener, and health probes.
 const HOST_WORKER_THREADS: usize = 2;
 
-/// Owns the runtime, the sidecar supervisor, and the vault for the app lifetime.
+/// Owns the runtime, the sidecar supervisor, the managed gateway, and the vault.
 pub struct HostRuntime {
     runtime: Runtime,
     supervisor: Arc<SidecarSupervisor>,
+    gateway: Option<Arc<GatewaySupervisor>>,
     vault: StdMutex<Option<Arc<VaultServer>>>,
     connection: StdMutex<Option<SidecarConnection>>,
     status: watch::Sender<HostStatus>,
@@ -40,6 +46,33 @@ pub struct HostRuntime {
 impl HostRuntime {
     /// Starts the host and returns immediately; connection happens in the background.
     pub fn launch(config: SidecarLaunchConfig) -> Result<Arc<Self>, TypedError> {
+        Self::launch_with_startup_plan(config, GatewayStartupPlan::Disabled)
+    }
+
+    /// Starts the host with an optional app-owned gateway launch plan.
+    pub fn launch_with_gateway(
+        config: SidecarLaunchConfig,
+        gateway: Option<GatewayLaunchConfig>,
+    ) -> Result<Arc<Self>, TypedError> {
+        let plan = match gateway {
+            Some(gateway) => GatewayStartupPlan::Managed(gateway),
+            None => GatewayStartupPlan::Disabled,
+        };
+        Self::launch_with_startup_plan(config, plan)
+    }
+
+    /// Launches with the launch plan discovered from the running executable.
+    pub fn launch_default() -> Result<Arc<Self>, TypedError> {
+        Self::launch_with_startup_plan(
+            SidecarLaunchConfig::resolve()?,
+            GatewayStartupPlan::resolve_default(),
+        )
+    }
+
+    fn launch_with_startup_plan(
+        config: SidecarLaunchConfig,
+        gateway_plan: GatewayStartupPlan,
+    ) -> Result<Arc<Self>, TypedError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(HOST_WORKER_THREADS)
             .enable_all()
@@ -54,10 +87,41 @@ impl HostRuntime {
 
         let (status, _receiver) = watch::channel(HostStatus::default());
         let supervisor = Arc::new(SidecarSupervisor::new(config));
+        let (gateway, initial_gateway) = match gateway_plan {
+            GatewayStartupPlan::Managed(config) => {
+                supervisor.attach_gateway_env(config.sidecar_env());
+                let gateway = Arc::new(GatewaySupervisor::new(config));
+                let status = GatewayStatus {
+                    mode: GatewayMode::Managed,
+                    state: GatewayLifecycleState::Starting,
+                    ..Default::default()
+                };
+                (Some(gateway), status)
+            }
+            GatewayStartupPlan::External => (
+                None,
+                GatewayStatus {
+                    mode: GatewayMode::External,
+                    state: GatewayLifecycleState::Stopped,
+                    ..Default::default()
+                },
+            ),
+            GatewayStartupPlan::Disabled => (None, GatewayStatus::default()),
+            GatewayStartupPlan::Unavailable(error) => (
+                None,
+                GatewayStatus {
+                    mode: GatewayMode::Managed,
+                    state: GatewayLifecycleState::Error,
+                    last_error: Some(error.to_string()),
+                    ..Default::default()
+                },
+            ),
+        };
 
         let host = Arc::new(Self {
             runtime,
             supervisor: supervisor.clone(),
+            gateway: gateway.clone(),
             vault: StdMutex::new(None),
             connection: StdMutex::new(None),
             status: status.clone(),
@@ -66,10 +130,12 @@ impl HostRuntime {
         host.publish(|current| {
             current.sidecar.state = SidecarLifecycleState::Starting;
             current.vault.state = VaultState::Starting;
+            current.gateway = initial_gateway;
         });
 
         let mut sidecar_status = supervisor.subscribe();
         let connection_cache = host.clone();
+        let sidecar_status_sender = status.clone();
         host.runtime.spawn(async move {
             loop {
                 if sidecar_status.changed().await.is_err() {
@@ -85,17 +151,26 @@ impl HostRuntime {
                 if let Ok(mut slot) = connection_cache.connection.lock() {
                     *slot = connection;
                 }
-                status.send_modify(|current| current.sidecar = next);
+                sidecar_status_sender.send_modify(|current| current.sidecar = next);
             }
         });
 
+        if let Some(gateway) = gateway {
+            let mut gateway_status = gateway.subscribe();
+            let gateway_status_sender = status;
+            host.runtime.spawn(async move {
+                loop {
+                    if gateway_status.changed().await.is_err() {
+                        return;
+                    }
+                    let next = gateway_status.borrow_and_update().clone();
+                    gateway_status_sender.send_modify(|current| current.gateway = next);
+                }
+            });
+        }
+
         host.runtime.spawn(host.clone().bootstrap());
         Ok(host)
-    }
-
-    /// Launches with the launch plan discovered from the running executable.
-    pub fn launch_default() -> Result<Arc<Self>, TypedError> {
-        Self::launch(SidecarLaunchConfig::resolve()?)
     }
 
     /// Latest UI-safe snapshot. Cheap enough to poll from a render path.
@@ -135,10 +210,11 @@ impl HostRuntime {
 
     /// Bounded, blocking shutdown for the app-quit path.
     ///
-    /// GPUI only gives quit observers 200 ms, so the child and listener are
+    /// GPUI only gives quit observers 200 ms, so the children and listener are
     /// stopped here, before the quit future is returned.
     pub fn shutdown_blocking(&self) {
         let supervisor = self.supervisor.clone();
+        let gateway = self.gateway.clone();
         let vault = self.vault.lock().ok().and_then(|slot| slot.clone());
 
         let child_outcome = self.runtime.block_on(async {
@@ -148,6 +224,31 @@ impl HostRuntime {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error.message),
             Err(_) => Some("Timed out waiting for the sidecar to exit".to_owned()),
+        };
+
+        let gateway_status = match gateway {
+            Some(gateway) => {
+                let outcome = self.runtime.block_on(async {
+                    tokio::time::timeout(GATEWAY_SHUTDOWN_TIMEOUT, gateway.shutdown()).await
+                });
+                let mut status = gateway.status();
+                status.state = GatewayLifecycleState::Stopped;
+                status.port = None;
+                status.version = None;
+                match outcome {
+                    Ok(Ok(())) => status.last_error = None,
+                    Ok(Err(error)) => status.last_error = Some(error.message),
+                    Err(_) => {
+                        status.last_error =
+                            Some("Timed out waiting for the managed gateway to exit".to_owned());
+                    }
+                }
+                if let Some(error) = status.last_error.as_mut() {
+                    *error = sanitize_detail(error);
+                }
+                Some(status)
+            }
+            None => None,
         };
 
         let vault_error = match vault {
@@ -169,6 +270,9 @@ impl HostRuntime {
             current.sidecar.state = SidecarLifecycleState::Stopped;
             current.sidecar.port = None;
             current.sidecar.last_error = child_error.as_deref().map(sanitize_detail);
+            if let Some(status) = gateway_status {
+                current.gateway = status;
+            }
             current.vault = VaultStatus {
                 state: VaultState::Stopped,
                 port: None,
@@ -177,7 +281,8 @@ impl HostRuntime {
         });
     }
 
-    /// Starts the vault bridge, then the sidecar. Failures stay visible in status.
+    /// Starts the vault bridge, managed gateway, then the sidecar. Failures
+    /// stay visible in status without blocking the desktop shell.
     async fn bootstrap(self: Arc<Self>) {
         match VaultServer::start(Arc::new(OsKeyringSecretStore::new()) as Arc<dyn SecretStore>)
             .await
@@ -208,6 +313,12 @@ impl HostRuntime {
                     };
                 });
             }
+        }
+
+        if let Some(gateway) = self.gateway.clone()
+            && let Err(error) = gateway.start().await
+        {
+            eprintln!("[host] managed gateway failed to start: {error}");
         }
 
         if let Err(error) = self.supervisor.start().await {

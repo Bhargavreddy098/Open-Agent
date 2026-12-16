@@ -24,8 +24,11 @@ use crate::contracts::{
     SidecarConnection, SidecarErrorResponse, TypedError, TypedErrorCode, sanitize_detail,
 };
 
-/// Ceiling for one request/response round trip.
+/// Ceiling for one read request/response round trip.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Ceiling for write/discovery operations that wait on upstream model fetching.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Ceiling for reading a JSON body after the status line.
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -114,7 +117,9 @@ pub async fn send_write<T: serde::de::DeserializeOwned>(
         .current_connection()
         .map_err(|error| TransportError::new(TransportErrorCode::NotRunning, error.message))?;
 
-    let response = send_once(&connection, method, path, body).await.map_err(|error| {
+    let response = send_once(&connection, method, path, body, WRITE_TIMEOUT)
+        .await
+        .map_err(|error| {
         if error.code == TransportErrorCode::Network {
             TransportError::new(
                 TransportErrorCode::UnknownOutcome,
@@ -140,7 +145,7 @@ async fn send_authenticated(
         .current_connection()
         .map_err(|error| TransportError::new(TransportErrorCode::NotRunning, error.message))?;
 
-    let first = send_once(&connection, method, path, body).await?;
+    let first = send_once(&connection, method, path, body, REQUEST_TIMEOUT).await?;
     if first.status != 401 {
         return Ok(first);
     }
@@ -153,7 +158,7 @@ async fn send_authenticated(
         return Ok(first);
     }
 
-    send_once(&refreshed, method, path, body).await
+    send_once(&refreshed, method, path, body, REQUEST_TIMEOUT).await
 }
 
 /// Performs one HTTP/1.1 request over loopback TCP and reads the full response.
@@ -162,6 +167,7 @@ async fn send_once(
     method: &str,
     path: &str,
     body: Option<&str>,
+    timeout: Duration,
 ) -> Result<RawResponse, TransportError> {
     let address = connection
         .base_url
@@ -187,7 +193,7 @@ async fn send_once(
         request.push_str(payload);
     }
 
-    let raw = tokio::time::timeout(REQUEST_TIMEOUT, async {
+    let raw = tokio::time::timeout(timeout, async {
         let mut stream = TcpStream::connect(&address).await.map_err(|error| {
             TransportError::new(
                 TransportErrorCode::Network,
@@ -442,6 +448,15 @@ pub async fn disconnect_connection(
 ) -> Result<ProviderConnection, TransportError> {
     let path = format!("/v1/provider-connections/{connection_id}");
     send_write(provider, "DELETE", &path, None).await
+}
+
+/// Permanently deletes a connection (and custom gateway provider): `POST /v1/provider-connections/{id}/delete`.
+pub async fn delete_connection(
+    provider: &dyn ConnectionProvider,
+    connection_id: &str,
+) -> Result<ProviderConnection, TransportError> {
+    let path = format!("/v1/provider-connections/{connection_id}/delete");
+    send_write(provider, "POST", &path, None).await
 }
 
 /// Fetches a connection's model catalog: `GET .../models` or `POST .../models/refresh`.

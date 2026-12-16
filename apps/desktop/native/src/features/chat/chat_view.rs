@@ -39,6 +39,9 @@ use crate::platform::browser::{ExternalUrlOpener, OsExternalUrlOpener};
 use crate::platform::host::HostRuntime;
 use crate::transport::TransportError;
 
+pub struct OpenProviders;
+impl gpui_kit::EventEmitter<OpenProviders> for ChatView {}
+
 /// Provider/model the composer targets. Set from the model picker or Settings;
 /// a send with no target is refused rather than sent blind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,8 +143,8 @@ impl ChatView {
     ) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write a message")
-                .auto_grow(2, 8)
+                .placeholder("Ask OpenAgent anything…")
+                .auto_grow(2, 5)
                 .submit_on_enter(true)
         });
         let picker_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
@@ -358,6 +361,11 @@ impl ChatView {
             })
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn clear_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     /// Clears the transcript and any active stream.
@@ -606,6 +614,7 @@ impl ChatView {
         )))
         .label(mode.label())
         .ghost()
+        .small()
         .selected(self.session.mode() == mode)
         .disabled(self.session.is_streaming())
         .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
@@ -717,49 +726,28 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .justify_between()
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let streaming = self.session.is_streaming();
+        let can_send = self.target.is_some() && self.runtime_ready;
+        let toolbar = h_flex()
+            .w_full()
+            .flex_wrap()
             .gap_2()
+            .justify_between()
             .child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
+                    .min_w_0()
                     .child(
                         h_flex()
-                            .gap_1()
+                            .bg(cx.theme().muted)
+                            .rounded(cx.theme().radius)
+                            .p_0p5()
                             .child(self.render_mode_button(ChatMode::Chat, cx))
                             .child(self.render_mode_button(ChatMode::Agent, cx)),
                     )
                     .child(self.render_model_picker(cx)),
-            )
-            .child(
-                Button::new("new-chat")
-                    .label("New chat")
-                    .ghost()
-                    .disabled(self.session.messages().is_empty() && !self.session.is_streaming())
-                    .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
-            )
-    }
-
-    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let streaming = self.session.is_streaming();
-        let can_send = self.target.is_some() && self.runtime_ready;
-
-        h_flex()
-            .id("composer")
-            .gap_2()
-            .items_end()
-            .child(
-                div()
-                    .id("chat-input")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        Textarea::new(&self.composer)
-                            .accessibility_id("chat-input")
-                            .aria_label("Message"),
-                    ),
             )
             .when(streaming, |this| {
                 this.child(
@@ -774,39 +762,81 @@ impl ChatView {
                 this.child(
                     Button::new("send")
                         .label("Send")
+                        .icon(IconName::ArrowUp)
+                        .primary()
                         .disabled(!can_send)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let text = this.composer.read(cx).value();
                             this.send(text, window, cx);
                         })),
                 )
+            });
+        v_flex()
+            .id("composer")
+            .w_full()
+            .gap_3()
+            .p_3()
+            .flex_shrink_0()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().input)
+            .when(
+                self.composer_focus_handle(cx).is_focused(window),
+                |surface| surface.border_2().border_color(cx.theme().ring),
+            )
+            .bg(cx.theme().background)
+            .shadow_sm()
+            .child(
+                div().id("chat-input").test_support().w_full().child(
+                    Textarea::new(&self.composer)
+                        .appearance(false)
+                        .accessibility_id("chat-input")
+                        .aria_label("Message"),
+                ),
+            )
+            .child(toolbar)
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let setup = self.available_models.is_empty() && self.target.is_none();
+        let agent = self.session.mode() == ChatMode::Agent;
+        v_flex()
+            .id("transcript-empty")
+            .test_support()
+            .items_center()
+            .gap_3()
+            .pb_2()
+            .child(gpui_kit::img("brand/openagent-mark.svg").size_12())
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if agent {
+                        "What should we work on?"
+                    } else {
+                        "How can I help?"
+                    }),
+            )
+            .when(setup, |column| {
+                column.child(
+                    Button::new("setup-provider")
+                        .icon(IconName::Plus)
+                        .label("Connect a provider")
+                        .outline()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenProviders))),
+                )
+            })
+            .when(!setup && self.target.is_none(), |column| {
+                column.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Choose a model to start a conversation."),
+                )
             })
     }
-}
 
-impl ChatView {
     fn render_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.session.messages().is_empty() {
-            let empty_hint = if self.target.is_some() {
-                "No messages yet"
-            } else if self.available_models.is_empty() {
-                "Connect a provider in Settings to begin chatting"
-            } else {
-                "Select a model to begin chatting"
-            };
-            return v_flex()
-                .id("transcript-empty")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(empty_hint)
-                .into_any_element();
-        }
-
         let messages: Arc<Vec<ChatMessage>> = Arc::new(self.session.messages().to_vec());
         let expanded_tools = self.expanded_tools.clone();
         let weak_view = cx.entity().downgrade();
@@ -854,28 +884,52 @@ impl ChatView {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let transcript = self.render_transcript(cx);
-
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = self.session.messages().is_empty();
+        let roomy = window.viewport_size().height >= window.rem_size() * 28.;
         v_flex()
             .id("chat-section")
             .test_support()
             .size_full()
-            .gap_3()
-            .child(self.render_header(cx))
-            .child(self.render_status(cx))
-            .when_some(self.transport_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .id("chat-error")
-                        .test_support()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(error)),
-                )
-            })
-            .child(transcript)
-            .child(self.render_composer(cx))
+            .items_center()
+            .px_4()
+            .py_3()
+            .child(
+                v_flex()
+                    .h_full()
+                    .w_full()
+                    .max_w(gpui_kit::rems(44.))
+                    .gap_3()
+                    .justify_center()
+                    .when(empty && roomy, |column| {
+                        column.child(self.render_welcome(cx))
+                    })
+                    .when(!empty, |column| column.child(self.render_transcript(cx)))
+                    .when(
+                        self.session.is_streaming() || self.session.usage().is_some(),
+                        |column| column.child(self.render_status(cx)),
+                    )
+                    .when_some(self.transport_error.clone(), |column, error| {
+                        column.child(
+                            div()
+                                .id("chat-error")
+                                .test_support()
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(SharedString::from(error)),
+                        )
+                    })
+                    .child(self.render_composer(window, cx))
+                    .when(empty && roomy, |column| {
+                        column.child(
+                            h_flex()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Enter to send   ·   Shift+Enter for a new line"),
+                        )
+                    }),
+            )
     }
 }
 

@@ -13,7 +13,7 @@ pub use brand::{render_openagent_mark, render_provider_badge};
 pub use connections_view::{AliasUpdated, AvailableModelsUpdated, ModelSelected};
 pub use panel::ProviderPanel;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
@@ -62,6 +62,7 @@ impl CatalogSource for Arc<HostRuntime> {
 pub struct ConnectRequested {
     pub provider_id: String,
     pub display_name: String,
+    pub kind: String,
 }
 
 /// Emitted when the user opens the custom OpenAI/Anthropic-compatible provider form.
@@ -92,6 +93,8 @@ pub struct ProvidersView {
     show_additional_setup: bool,
     /// Provider id → user-chosen display alias, replacing the catalog name.
     aliases: BTreeMap<String, String>,
+    /// Provider ids with an active OpenAgent connection, when synced by `ProviderPanel`.
+    connected_providers: Option<BTreeSet<String>>,
     /// Monotonic request revision; a response with a stale revision is dropped.
     revision: u64,
     _subscriptions: Vec<Subscription>,
@@ -127,8 +130,25 @@ impl ProvidersView {
             search,
             show_additional_setup: false,
             aliases: BTreeMap::new(),
+            connected_providers: None,
             revision: 0,
             _subscriptions: vec![search_sub],
+        }
+    }
+
+    /// Updates the set of provider IDs with active OpenAgent connections.
+    pub fn set_connected_providers(&mut self, connected: BTreeSet<String>, cx: &mut Context<Self>) {
+        if self.connected_providers.as_ref() == Some(&connected) {
+            return;
+        }
+        self.connected_providers = Some(connected);
+        cx.notify();
+    }
+
+    fn is_provider_connected(&self, provider: &ProviderCatalogEntry) -> bool {
+        match &self.connected_providers {
+            Some(connected) => connected.contains(&provider.id),
+            None => provider.configured,
         }
     }
 
@@ -260,9 +280,9 @@ impl ProvidersView {
         }
 
         let (primary, additional): (Vec<&ProviderCatalogEntry>, Vec<&ProviderCatalogEntry>) =
-            filtered
-                .into_iter()
-                .partition(|provider| provider.configured || supports_api_key_connect(provider));
+            filtered.into_iter().partition(|provider| {
+                self.is_provider_connected(provider) || supports_api_key_connect(provider)
+            });
         let expand_additional = self.show_additional_setup || !query.is_empty();
         let additional_count = additional.len();
 
@@ -271,14 +291,16 @@ impl ProvidersView {
             .iter()
             .map(|provider| {
                 let display_name = self.display_name_for(provider);
-                render_catalog_row(provider, &display_name, true, cx).into_any_element()
+                let connected = self.is_provider_connected(provider);
+                render_catalog_row(provider, &display_name, true, connected, cx).into_any_element()
             })
             .collect();
         let additional_rows: Vec<AnyElement> = additional
             .iter()
             .map(|provider| {
                 let display_name = self.display_name_for(provider);
-                render_catalog_row(provider, &display_name, false, cx).into_any_element()
+                let connected = self.is_provider_connected(provider);
+                render_catalog_row(provider, &display_name, false, connected, cx).into_any_element()
             })
             .collect();
 
@@ -338,9 +360,10 @@ fn render_catalog_row(
     provider: &ProviderCatalogEntry,
     display_name: &str,
     can_api_key_connect: bool,
+    is_connected: bool,
     cx: &mut Context<ProvidersView>,
 ) -> impl IntoElement {
-    let status_label = if provider.configured {
+    let status_label = if is_connected {
         "Configured"
     } else if can_api_key_connect {
         "Not configured"
@@ -352,6 +375,7 @@ fn render_catalog_row(
         .id(SharedString::from(format!("provider:{}", provider.id)))
         .role(gpui_kit::Role::ListItem)
         .aria_label(format!("{display_name}: {status_label}"))
+        .flex_wrap()
         .test_support()
         .justify_between()
         .gap_2()
@@ -374,18 +398,19 @@ fn render_catalog_row(
         )
         .child(
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
                     div()
                         .text_sm()
-                        .text_color(if provider.configured {
+                        .text_color(if is_connected {
                             cx.theme().success
                         } else {
                             cx.theme().muted_foreground
                         })
                         .child(status_label),
                 )
-                .when(!provider.configured && can_api_key_connect, |this| {
+                .when(!is_connected && can_api_key_connect, |this| {
                     this.child(
                         Button::new(SharedString::from(format!("connect:{}", provider.id)))
                             .label("Connect…")
@@ -393,10 +418,12 @@ fn render_catalog_row(
                             .on_click(cx.listener({
                                 let provider_id = provider.id.clone();
                                 let connect_name = display_name.to_owned();
+                                let kind = provider.kind.clone();
                                 move |_this, _, _, cx| {
                                     cx.emit(ConnectRequested {
                                         provider_id: provider_id.clone(),
                                         display_name: connect_name.clone(),
+                                        kind: kind.clone(),
                                     });
                                     cx.notify();
                                 }
@@ -490,6 +517,7 @@ impl Render for ProvidersView {
             .gap_3()
             .child(
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
                     .gap_2()
                     .child(
@@ -500,6 +528,7 @@ impl Render for ProvidersView {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 Button::new("providers-add-custom")

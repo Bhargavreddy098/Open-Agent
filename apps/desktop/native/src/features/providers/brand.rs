@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, FontWeight, IntoElement, SharedString, div};
 
-use crate::platform::assets::{openagent_mark_bytes, provider_initials, provider_svg_bytes};
+use crate::platform::assets::{provider_initials, provider_svg_bytes};
 
 /// Renders a local provider SVG logo or an accessible initials badge.
 pub fn render_provider_badge(provider_id: &str, display_name: &str, cx: &App) -> impl IntoElement {
@@ -40,9 +40,6 @@ pub fn render_provider_badge(provider_id: &str, display_name: &str, cx: &App) ->
 }
 
 /// Renders the bundled OpenAgent mark icon.
-pub fn render_openagent_mark(cx: &App) -> impl IntoElement {
-    Icon::default()
-        .data(openagent_mark_bytes())
-        .size_5()
-        .text_color(cx.theme().foreground)
+pub fn render_openagent_mark(_: &App) -> impl IntoElement {
+    gpui_kit::img("brand/openagent-mark.svg").size_6()
 }

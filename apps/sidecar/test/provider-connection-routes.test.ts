@@ -42,5 +42,8 @@ test("authenticated connection routes validate, deduplicate, refresh and revoke 
     expect(await (await send(prefix + "/models/refresh", "POST")).text()).toContain("another")
     expect((await send(prefix, "DELETE")).status).toBe(200)
     expect(f.keys.size + f.virtual.size).toBe(0)
+    expect((await send(prefix + "/delete", "POST")).status).toBe(200)
+    expect(await (await send()).json()).toEqual({ connections: [] })
+    expect(f.providers.has("tokenrouter")).toBe(false)
   } finally { await client.dispose(); f.store.close() }
 })

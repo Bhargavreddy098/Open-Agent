@@ -171,7 +171,7 @@
       "ownerSymbol": "ProviderConnectionService",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:connections.sqlite",
-      "consumerContract": "GET/POST/DELETE /v1/provider-connections and legacy /v1/providers compatibility routes",
+      "consumerContract": "GET/POST/DELETE /v1/provider-connections, POST /v1/provider-connections/:id/delete and GET /v1/providers/catalog",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/gateway/connection-service.ts",
@@ -256,6 +256,20 @@
       ]
     },
     {
+      "id": "gateway-supervision",
+      "displayName": "Rust managed connection-gateway supervision and readiness",
+      "ownerModule": "apps/desktop/native/src/platform/gateway.rs",
+      "ownerSymbol": "GatewaySupervisor",
+      "ownerLayer": "native-desktop",
+      "persistence": "none",
+      "consumerContract": "HostRuntime gateway lifecycle snapshot and loopback environment for the sidecar; never exposes gateway credentials",
+      "status": "implemented",
+      "evidence": [
+        "apps/desktop/native/src/platform/gateway.rs",
+        "apps/desktop/native/tests/gateway.rs"
+      ]
+    },
+    {
       "id": "desktop-presentation-state",
       "displayName": "Desktop presentation state, transcript and streaming status",
       "ownerModule": "apps/desktop/native/src/features/chat/session.rs",
@@ -271,15 +285,16 @@
     },
     {
       "id": "desktop-native-authority",
-      "displayName": "Desktop host authority: loopback vault, keychain, validated URL opener and supervised sidecar",
+      "displayName": "Desktop host authority: loopback vault, keychain, validated URL opener, managed gateway and supervised sidecar",
       "ownerModule": "apps/desktop/native/src/platform/host.rs",
       "ownerSymbol": "HostRuntime",
       "ownerLayer": "native-desktop",
       "persistence": "none",
-      "consumerContract": "In-process host runtime composing the vault bridge, sidecar supervision, preferences store, OS keychain and https:-only URL opener; no IPC surface and no Tauri/WebView2 bindings",
+      "consumerContract": "In-process host runtime composing the vault bridge, sidecar supervision, managed gateway, preferences store, OS keychain and https:-only URL opener; no IPC surface and no Tauri/WebView2 bindings",
       "status": "implemented",
       "evidence": [
         "apps/desktop/native/src/platform/host.rs",
+        "apps/desktop/native/src/platform/gateway.rs",
         "apps/desktop/native/src/platform/browser.rs",
         "apps/desktop/native/src/platform/keychain.rs"
       ]
@@ -367,6 +382,7 @@
     "secrets",
     "http-sse-transport",
     "sidecar-supervision",
+    "gateway-supervision",
     "desktop-presentation-state",
     "desktop-native-authority",
     "freehand-harness-entry",

@@ -498,3 +498,23 @@ The desktop is now the native GPUI Kit app only. Retained assets moved into `app
 | Windows release rehearsal on the final revision | `dist/native-windows` restaged (`openagent-native.exe` `f820db7fd1f3…`, `sidecar/main.js` `2f1001ae4137…`, `LAUNCH.txt` `0d1ec951d16c…`) and rehearsed outside the checkout: fresh profile, existing keychain connection, rollback drill. | `run-phase-8-rehearsal.py` exit `0`, `failures: []` — sidecar Running, `Select model`/`Send` `INVOKED`, reply settled `18 tokens`, gateway logged `/v1/chat/completions`, `0` orphan sidecars (`0.8s`/`0.4s`), rollback restored, `webviewImports: []`, WebView2 processes `6 → 6`. | [phase-8-rehearsal.json](gpui-migration/evidence/phase-8-rehearsal.json), [phase-9-report.md](gpui-migration/phase-9-report.md#5-windows-release-rehearsal-on-the-final-revision) |
 | Final gate sweep | Native fmt/check/clippy/test/release build plus repository typecheck, lint, skills, architecture, suite and frozen install. | `cargo fmt --check` clean, `cargo clippy -D warnings` `0` warnings, `cargo test --locked` `102 passed / 0 failed`, `cargo build --release` clean, `bun run lint` `fatal=0 advisory=2`, `bun test` `237 pass / 9 skip / 0 fail`, backend diff `0` lines. | [phase-9-report.md](gpui-migration/phase-9-report.md#4-automated-verification-results-executed-after-the-final-edit) |
 
+### Phase 9 follow-up verification (2026-12-16)
+
+Checked local changes based on `a185ecd`. The desktop, sidecar and SDK sources are unchanged.
+
+| Scope | Local evidence | Remaining work |
+|---|---|---|
+| Desktop boundaries | `bun test scripts/architecture/architecture.test.ts` passed all 16 tests. The new DEP-DENY-12 fixture restores retired paths alongside the crate and keeps historical specs valid. | Remote Windows CI has yet to run the separate Cargo steps and packaging step. |
+| Windows package | Locked Cargo check, Clippy, 102 Rust tests, formatting and release build passed. `bun run desktop:package --skip-build` reproduced all three Phase 9 payload hashes. | Clean second host and human review remain open. |
+| Fresh profile | Ran the packaged executable from a temporary directory using the Phase 8 UIA helpers. Settings showed Sidecar Running. Dark mode and 150% text persisted. Exit code 0 with zero remaining sidecars. | This run covered fresh startup and settings only. See [Phase 9 open items](gpui-migration/phase-9-report.md#7-open-items-and-next-phase) for the legacy baseline, Narrator, plugin execution and test credentials. |
+
+### Native workspace and Settings redesign (2026-12-16)
+
+Local working tree based on `a185ecd`, Windows release SHA-256 `8628c1bd9a1b3344ac99f1bdf5f1afc6177775c459fa9f153d1acbcd8cbd0001`. The [workspace contract](frontend-architecture.md#native-workspace) keeps one chat owner and the existing sidecar and provider contracts.
+
+| Scope | Verification | Result |
+|---|---|---|
+| Sidebar, composer and modal Settings | `cargo test --locked -j 1`, including `ui`, `chat_ui` and `a11y` | 104 passed. Collapse, provider form routing, draft and stream continuity, Escape, focus return and zoom covered. |
+| Build and checks | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked --release`, `bun run lint`, `bun run check:skills`, `bun run check:arch` | Passed locally with two existing SDK cycle advisories. |
+| Windows visual review | `bun run desktop:package --skip-build`, Windows UI Automation and window capture | Inspected the sidebar, empty chat, light and dark themes, Settings, custom provider form and 200% zoom. Local screenshots in `dist/`. |
+| Release flow | [Phase 8 harness](gpui-migration/evidence/run-phase-8-rehearsal.py) with report redirected to `dist/workspace-rehearsal.json` | First run missed the model option. A diagnostic rerun inspected the UIA tree after opening the picker and passed with an 18-token mock reply, successful rollback, fixture disconnect and zero orphan sidecars. Timing sensitivity remains unverified. |

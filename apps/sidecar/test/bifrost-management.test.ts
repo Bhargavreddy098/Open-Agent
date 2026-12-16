@@ -129,4 +129,35 @@ describe("Bifrost Management Client", () => {
                 }),
         ).toThrow()
     })
+
+    test("revokeOwned treats null empty lists with zero totals as empty", async () => {
+        const deletedPaths: string[] = []
+        const client = new BifrostManagementClient({
+            ...options,
+            fetchImpl: (async (input: string | Request | URL, init?: RequestInit) => {
+                const request =
+                    input instanceof Request ? input : new Request(String(input), init)
+                const url = new URL(request.url)
+                if (request.method === "DELETE") {
+                    deletedPaths.push(url.pathname)
+                    return new Response(null, { status: 204 })
+                }
+                if (url.pathname === "/api/providers/agentrouter/keys") {
+                    return Response.json({ keys: null, total: 0 })
+                }
+                if (url.pathname === "/api/governance/virtual-keys") {
+                    return Response.json({ count: 0, total_count: 0, virtual_keys: null })
+                }
+                return new Response(null, { status: 404 })
+            }) as unknown as typeof globalThis.fetch,
+        })
+
+        await expect(
+            client.revokeOwned("agentrouter", "openagent-unused"),
+        ).resolves.toBeUndefined()
+        await expect(
+            client.revokeOwned("agentrouter", "openagent-unused", "key-1"),
+        ).resolves.toBeUndefined()
+        expect(deletedPaths).toEqual([])
+    })
 })

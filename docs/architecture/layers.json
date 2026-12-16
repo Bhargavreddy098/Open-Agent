@@ -146,6 +146,10 @@
         {
           "path": "apps/desktop/native/src/platform/browser.rs",
           "reason": "Approved HTTPS-only external URL launch path for native desktop."
+        },
+        {
+          "path": "apps/desktop/native/src/platform/gateway.rs",
+          "reason": "Approved managed connection-gateway supervision path for native desktop."
         }
       ]
     },
@@ -154,7 +158,7 @@
       "from": "native-desktop",
       "targets": ["web-frontend-files"],
       "kind": "deny",
-      "rationale": "apps/desktop/native must contain zero React/TS/JS/HTML/CSS/Vite/Tailwind web frontend files; the desktop is native Rust only.",
+      "rationale": "Keep web frontend files out of apps/desktop/native and prevent restoration of retired React, Vite and Tauri entry points alongside the crate.",
       "enforcement": "ast-call",
       "exceptions": []
     },
