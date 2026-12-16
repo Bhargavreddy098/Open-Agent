@@ -9,7 +9,7 @@
 ## 1. Phase Report Summary
 
 - **Phase Number & Status:** Phase 9 — **`PASS`**, with the `OPEN` items in §7 recorded explicitly (none marked `PASS`).
-- **Tested Revision:** `05c2c7a4f197ea5ec2fe8029b51dd24e91e00943d8130702a01f85ee093eb5ef` plus the uncommitted GPUI migration diff (`apps/desktop/native/**` untracked, 130 legacy deletions, 37 modified files, 34 new files). `manifest.workingTreeDirty: true`. Nothing was committed.
+- **Tested Revision:** `c5612094ecb17f5174ac982e7e60a123bd24f1e791afb2968c7c10723b100d1e` (commit `feat(desktop): Phase 9 cutover to the native GPUI Kit desktop`, parent `05c2c7a4f197ea5ec2fe8029b51dd24e91e00943d8130702a01f85ee093eb5ef`; 239 files changed, 27,479 insertions / 25,245 deletions, 0 backend files). All gates and the release rehearsal were run before this commit on the identical file content; `manifest.workingTreeDirty: true` in the evidence JSON reflects the pre-commit working tree.
 - **Default desktop after this change:** `apps/desktop/native` (Rust + `gpui-kit = "=1.0.0"`). There is no other desktop application in the repository.
 - **Candidate Artifacts (`dist/native-windows`, restaged on this revision):**
 
@@ -139,11 +139,10 @@ Credential/data side effects: the rehearsal seeds its connection through the deb
 
 ## 6. Rollback
 
-Because the cutover is one unstaged working-tree change, rolling back is a git operation, not a folder swap:
+The cutover is one commit (`c5612094ecb17f5174ac982e7e60a123bd24f1e791afb2968c7c10723b100d1e`), so rolling back is a git operation, not a folder swap:
 
-1. `git checkout HEAD -- apps/desktop package.json bun.lock` restores the legacy React/Vite/Astryx/Tauri tree and the old scripts/lockfile (nothing in `packages/ai` or `apps/sidecar` was changed, so no backend rollback is needed).
-2. Revert the modified governance/docs files (`scripts/architecture/*`, `scripts/lint.ts`, `.github/workflows/ci.yml`, `docs/architecture/*.json`, `docs/frontend-architecture.md`, `docs/provider-connections.md`, `docs/brand-design-reference.md`, `docs/freehand/*`, `specs/*/spec.md`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `apps/desktop/{AGENTS.md,GEMINI.md,README.md}`) and drop `specs/README.md`, `apps/desktop/native/assets/**` (the retained assets are byte-identical copies of the legacy ones, fully described in §2.1).
-3. Artifact-level rollback: replace `dist/native-windows` with the previous verified Phase 8 candidate (`openagent-native.exe` `0ca032d1959223c2868d91ffe03c71af572688a80052f5ed75f542f3e8156e84`). User data and credentials are never touched by that swap.
+1. `git revert c5612094ecb17f5174ac982e7e60a123bd24f1e791afb2968c7c10723b100d1e` (or `git checkout 05c2c7a -- .`) restores the legacy React/Vite/Astryx/Tauri tree, the old scripts/lockfile, the previous governance/lint/CI files and the unlabelled specs in one step. Nothing in `packages/ai` or `apps/sidecar` was changed by the commit, so no backend rollback is needed.
+2. Artifact-level rollback: replace `dist/native-windows` with the previous verified Phase 8 candidate (`openagent-native.exe` `0ca032d1959223c2868d91ffe03c71af572688a80052f5ed75f542f3e8156e84`). User data and credentials are never touched by that swap.
 
 ---
 
@@ -156,8 +155,9 @@ Because the cutover is one unstaged working-tree change, rolling back is a git o
 3. **Live Narrator narration instrumentation** — UIA activation is verified; speech output is not instrumented.
 4. **Phase 0 deferral precondition not met.** The owner-authorized Phase 0 deferral required the outstanding legacy baseline measurements (elevated Windows ETW `p95`, remaining live WebView2 checks) to be completed *before* the old frontend became unavailable, and Phase 8 §8 restated that. The legacy frontend was removed in this phase, so the legacy measurements can no longer be taken without reverting the cutover (§6). Recorded as an unmet precondition, not a pass.
 5. **WF-13 plugin-backed provider execution** — still blocked: no `/v1/plugins` route exists; providers stay visible and disabled (asserted by tests).
-6. **Remote CI run** — the updated `.github/workflows/ci.yml` was not executed on GitHub Actions from this session; only the equivalent local gates ran (§4).
-7. **No commit created** — all Phase 2–9 native work remains untracked/unstaged in the working tree (`apps/desktop/native` is untracked). A reviewer must commit or review the diff; the "single reviewable change" requirement is satisfied in the working tree only.
-8. **Rehearsal keychain residue** — test entries `provider:openagent-<uuid>` (mock key `sk-release-rehearsal`) accumulate per rehearsal run under `dev.openagent.desktop` (36 entries after this run). Removing them requires `cmdkey` deletes, which were not performed without explicit approval.
+6. **Remote CI run** — the updated `.github/workflows/ci.yml` was pushed to `origin/feature/freehand-integration`; the GitHub Actions run it triggers was not observable from this session, so only the equivalent local gates are recorded as executed (§4).
+7. **Rehearsal keychain residue** — test entries `provider:openagent-<uuid>` (mock key `sk-release-rehearsal`) accumulate per rehearsal run under `dev.openagent.desktop` (36 entries after this run). Removing them requires `cmdkey` deletes, which were not performed without explicit approval.
+
+**Resolved before closing the phase:** the cutover commit was created (`c5612094ecb17f5174ac982e7e60a123bd24f1e791afb2968c7c10723b100d1e`, 239 files, 0 backend files) and pushed to `origin/feature/freehand-integration`; scope checks on the commit show `0` files under `packages/ai` or `apps/sidecar`, `0` tracked legacy paths left under `apps/desktop/{src,test,src-tauri}`, 29 exact `R100` asset renames (`git diff -M` confirms the assets are byte-identical), and a clean working tree apart from an unrelated untracked `.perch/` tool directory.
 
 **Next Eligible Step:** none scheduled — Phase 9 is the final phase of the migration plan. Follow-ups are the `OPEN` items above (human review, clean-environment rehearsal, WF-13, the legacy measurement waiver decision, CI run, commit, keychain cleanup).
