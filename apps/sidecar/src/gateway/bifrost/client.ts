@@ -218,6 +218,7 @@ export class BifrostManagementClient {
         const payload = buildUpdateProviderPayload(
             current,
             input.baseURL,
+            input.egressProxyUrl,
             input.baseProvider,
         )
 

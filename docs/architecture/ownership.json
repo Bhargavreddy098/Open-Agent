@@ -165,18 +165,38 @@
       ]
     },
     {
+      "id": "provider-egress-guard",
+      "displayName": "Authenticated connection-time outbound destination policy for user-supplied provider endpoints",
+      "ownerModule": "apps/sidecar/src/gateway/egress-guard.ts",
+      "ownerSymbol": "startEgressGuard",
+      "ownerLayer": "sidecar",
+      "persistence": "none",
+      "consumerContract": "Sidecar-owned local HTTP CONNECT proxy configured as Bifrost proxy_config for every custom provider or Base URL override; requires a random per-launch Basic credential split into proxy_config username/password, rejects missing or wrong credentials with 407 before DNS resolution or dialing, resolves hostnames at dial time, rejects non-public addresses and local hostnames, and is re-applied on each sidecar restart before credential resolution; the sidecar never persists the proxy credential in connection SQLite",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/gateway/egress-guard.ts",
+        "apps/sidecar/src/gateway/bifrost/schemas.ts",
+        "apps/sidecar/src/gateway/bifrost/providers.ts",
+        "apps/sidecar/src/gateway/connection-service.ts",
+        "apps/sidecar/test/egress-guard.test.ts",
+        "apps/sidecar/test/ssrf-runtime.test.ts",
+        "apps/sidecar/test/bifrost-acceptance.live.test.ts"
+      ]
+    },
+    {
       "id": "provider-records",
       "displayName": "Provider connection records and scoped virtual-key lifecycle",
       "ownerModule": "apps/sidecar/src/gateway/connection-service.ts",
       "ownerSymbol": "ProviderConnectionService",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:connections.sqlite",
-      "consumerContract": "GET/POST/DELETE /v1/provider-connections, POST /v1/provider-connections/:id/delete and GET /v1/providers/catalog",
+      "consumerContract": "GET/POST/DELETE /v1/provider-connections, POST /v1/provider-connections/:id/delete and GET /v1/providers/catalog; managed records are bound to OPENAGENT_GATEWAY_ID so another gateway cannot reuse connection-scoped credentials",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/gateway/connection-service.ts",
         "apps/sidecar/src/gateway/connection-store.ts",
-        "apps/sidecar/test/provider-connections.test.ts"
+        "apps/sidecar/test/provider-connections.test.ts",
+        "apps/sidecar/test/bifrost-acceptance.live.test.ts"
       ]
     },
     {
@@ -257,16 +277,23 @@
     },
     {
       "id": "gateway-supervision",
-      "displayName": "Rust managed connection-gateway supervision and readiness",
+      "displayName": "Rust managed connection-gateway container supervision, pinned artifact verification, management/inference readiness and bootstrap credentials",
       "ownerModule": "apps/desktop/native/src/platform/gateway.rs",
       "ownerSymbol": "GatewaySupervisor",
       "ownerLayer": "native-desktop",
-      "persistence": "none",
-      "consumerContract": "HostRuntime gateway lifecycle snapshot and loopback environment for the sidecar; never exposes gateway credentials",
+      "persistence": "os-keychain+managed-gateway-data",
+      "consumerContract": "HostRuntime gateway lifecycle snapshot with separate management and inference readiness, managed Bifrost container ownership, deterministic local pricing bootstrap files, loopback port checks that ignore stale TIME_WAIT sockets, and loopback environment for the sidecar; secrets stay in the OS keychain or restricted bootstrap config and are never exposed in status or Settings Runtime diagnostics",
       "status": "implemented",
       "evidence": [
         "apps/desktop/native/src/platform/gateway.rs",
-        "apps/desktop/native/tests/gateway.rs"
+        "apps/desktop/native/src/platform/gateway/artifact.rs",
+        "apps/desktop/native/src/platform/gateway/container.rs",
+        "apps/desktop/native/src/platform/gateway/http.rs",
+        "apps/desktop/native/src/platform/gateway/state.rs",
+        "apps/desktop/native/tests/gateway.rs",
+        "apps/desktop/native/tests/gateway_container.rs",
+        "apps/desktop/native/src/features/workspace/mod.rs",
+        "apps/desktop/native/tests/ui.rs"
       ]
     },
     {
@@ -290,11 +317,13 @@
       "ownerSymbol": "HostRuntime",
       "ownerLayer": "native-desktop",
       "persistence": "none",
-      "consumerContract": "In-process host runtime composing the vault bridge, sidecar supervision, managed gateway, preferences store, OS keychain and https:-only URL opener; no IPC surface and no Tauri/WebView2 bindings",
+      "consumerContract": "In-process host runtime composing the vault bridge, sidecar supervision, managed gateway container lifecycle, preferences store, OS keychain and https:-only URL opener; publishes distinct UI-safe readiness and restart diagnostics for the workspace shell; no IPC surface and no Tauri/WebView2 bindings",
       "status": "implemented",
       "evidence": [
         "apps/desktop/native/src/platform/host.rs",
         "apps/desktop/native/src/platform/gateway.rs",
+        "apps/desktop/native/src/platform/gateway/container.rs",
+        "apps/desktop/native/src/platform/gateway/state.rs",
         "apps/desktop/native/src/platform/browser.rs",
         "apps/desktop/native/src/platform/keychain.rs"
       ]
@@ -376,6 +405,7 @@
     "workspace-runtime",
     "session-lifecycle",
     "checkpoint-coordination",
+    "provider-egress-guard",
     "provider-records",
     "model-discovery-cache",
     "plugin-registry",

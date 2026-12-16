@@ -21,7 +21,10 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt as _, Window, actions, div,
 };
 
-use crate::contracts::{HostStatus, SidecarLifecycleState, VaultState, sanitize_detail};
+use crate::contracts::{
+    GatewayLifecycleState, GatewayMode, GatewayStatus, HostStatus, ProviderConnectionHealth,
+    SidecarLifecycleState, SidecarStatus, VaultState, VaultStatus, sanitize_detail,
+};
 use crate::features::{chat, providers};
 use crate::platform::host::HostRuntime;
 use crate::platform::preferences::{
@@ -79,6 +82,7 @@ pub struct WorkspaceView {
     chat: Entity<chat::ChatView>,
     dark_mode: bool,
     host: Option<Arc<HostRuntime>>,
+    host_error: Option<String>,
     host_status: HostStatus,
     was_sidecar_running: bool,
     providers: Option<Entity<providers::ProviderPanel>>,
@@ -240,12 +244,13 @@ impl WorkspaceView {
             subscriptions.push(alias_sub);
         }
 
+        let host_error = host_error.map(|error| sanitize_detail(&error));
         let mut host_status = host.as_ref().map(|host| host.status()).unwrap_or_default();
         if host.is_none()
-            && let Some(error) = host_error
+            && let Some(error) = &host_error
         {
             host_status.sidecar.state = SidecarLifecycleState::Error;
-            host_status.sidecar.last_error = Some(sanitize_detail(&error));
+            host_status.sidecar.last_error = Some(error.clone());
         }
 
         let is_running = host_status.sidecar.state == SidecarLifecycleState::Running;
@@ -304,6 +309,7 @@ impl WorkspaceView {
             chat,
             dark_mode: false,
             host,
+            host_error,
             host_status,
             was_sidecar_running: is_running,
             providers,
@@ -662,7 +668,7 @@ impl WorkspaceView {
         let compact = narrow || self.sidebar_collapsed;
         let theme = cx.theme();
         let running = self.host_status.sidecar.state == SidecarLifecycleState::Running;
-        let status_color = sidecar_display(&self.host_status, cx).1;
+        let status_color = tone_color(sidecar_readiness(&self.host_status.sidecar).tone, cx);
         let count = self.message_count(cx);
         let title = self
             .chat
@@ -947,17 +953,30 @@ impl WorkspaceView {
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (vault_text, vault_color) = vault_display(&self.host_status, cx);
-        let (sidecar_text, sidecar_color) = sidecar_display(&self.host_status, cx);
+        let host_row = host_readiness(self.host.is_some(), self.host_error.as_deref());
+        let vault_row = vault_readiness(&self.host_status.vault);
+        let sidecar_row = sidecar_readiness(&self.host_status.sidecar);
+        let gateway_management_row = gateway_management_readiness(&self.host_status.gateway);
+        let gateway_inference_row = gateway_inference_readiness(&self.host_status.gateway);
+        let provider_connections_row = match &self.providers {
+            Some(panel) => {
+                provider_connections_readiness(Some(panel.read(cx).connection_health(cx)))
+            }
+            None => provider_connections_readiness(None),
+        };
+        let runtime_label = format!(
+            "Host {}. Vault bridge {}. Sidecar {}. Gateway management {}. Gateway inference {}. Provider connections {}.",
+            host_row.value,
+            vault_row.value,
+            sidecar_row.value,
+            gateway_management_row.value,
+            gateway_inference_row.value,
+            provider_connections_row.value,
+        );
         let muted = cx.theme().muted_foreground;
         let restart_enabled = self.host.is_some();
-
-        let runtime_row = move |label: &'static str, value: String, color: Hsla| {
-            h_flex()
-                .gap_2()
-                .child(div().w_20().text_sm().text_color(muted).child(label))
-                .child(div().min_w_0().text_sm().text_color(color).child(value))
-        };
+        let gateway = &self.host_status.gateway;
+        let sidecar = &self.host_status.sidecar;
 
         v_flex()
             .gap_4()
@@ -1060,9 +1079,7 @@ impl WorkspaceView {
                     .border_color(cx.theme().border)
                     .test_support()
                     .role(gpui_kit::Role::Status)
-                    .aria_label(format!(
-                        "Vault bridge {vault_text}. Sidecar {sidecar_text}."
-                    ))
+                    .aria_label(runtime_label)
                     .gap_2()
                     .child(
                         div()
@@ -1070,8 +1087,87 @@ impl WorkspaceView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Runtime"),
                     )
-                    .child(runtime_row("Vault bridge", vault_text, vault_color))
-                    .child(runtime_row("Sidecar", sidecar_text, sidecar_color))
+                    .child(render_runtime_row(host_row, cx))
+                    .child(render_runtime_row(vault_row, cx))
+                    .child(render_runtime_row(sidecar_row, cx))
+                    .child(render_runtime_row(gateway_management_row, cx))
+                    .child(render_runtime_row(gateway_inference_row, cx))
+                    .child(render_runtime_row(provider_connections_row, cx))
+                    .child(
+                        v_flex()
+                            .id("managed-gateway-details")
+                            .test_support()
+                            .gap_1()
+                            .pt_1()
+                            .child(detail_heading("Managed gateway", cx))
+                            .child(render_detail_row(
+                                "runtime-gateway-mode",
+                                "Mode",
+                                gateway_mode_label(gateway.mode).to_owned(),
+                                cx,
+                            ))
+                            .child(render_detail_row(
+                                "runtime-gateway-id",
+                                "Gateway ID",
+                                gateway
+                                    .gateway_id
+                                    .clone()
+                                    .unwrap_or_else(|| "Not assigned".to_owned()),
+                                cx,
+                            ))
+                            .child(render_detail_row(
+                                "runtime-gateway-port",
+                                "Port",
+                                gateway_port_label(gateway),
+                                cx,
+                            ))
+                            .child(render_detail_row(
+                                "runtime-gateway-version",
+                                "Version",
+                                gateway
+                                    .version
+                                    .clone()
+                                    .unwrap_or_else(|| "Unknown".to_owned()),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        v_flex()
+                            .id("restart-diagnostics")
+                            .test_support()
+                            .gap_1()
+                            .child(detail_heading("Restart diagnostics", cx))
+                            .child(render_detail_row(
+                                "runtime-sidecar-restarts",
+                                "Sidecar restarts",
+                                sidecar.restart_count.to_string(),
+                                cx,
+                            ))
+                            .child(render_detail_row(
+                                "runtime-sidecar-last-error",
+                                "Sidecar last error",
+                                sidecar
+                                    .last_error
+                                    .clone()
+                                    .unwrap_or_else(|| "None".to_owned()),
+                                cx,
+                            ))
+                            .child(render_detail_row(
+                                "runtime-gateway-restarts",
+                                "Gateway restarts",
+                                gateway.restart_count.to_string(),
+                                cx,
+                            ))
+                            .child(render_detail_row(
+                                "runtime-gateway-last-error",
+                                "Gateway last error",
+                                gateway
+                                    .last_error
+                                    .clone()
+                                    .unwrap_or_else(|| "None".to_owned()),
+                                cx,
+                            )),
+                    )
                     .child(
                         h_flex().child(
                             Button::new("restart-sidecar")
@@ -1127,49 +1223,329 @@ fn shortcut_row(cx: &gpui_kit::App, action: &'static str, keys: &'static str) ->
         .child(div().text_color(cx.theme().foreground).child(keys))
 }
 
-/// Renders the vault bridge as UI copy plus a non-color-backed accent.
-fn vault_display(status: &HostStatus, cx: &gpui_kit::App) -> (String, Hsla) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadinessTone {
+    Neutral,
+    Progress,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeRow {
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    tone: ReadinessTone,
+}
+
+fn tone_color(tone: ReadinessTone, cx: &gpui_kit::App) -> Hsla {
     let theme = cx.theme();
-    match status.vault.state {
-        VaultState::Starting => ("Starting…".to_owned(), theme.warning),
-        VaultState::Ready => match status.vault.port {
-            Some(port) => (format!("Ready on 127.0.0.1:{port}"), theme.success),
-            None => ("Ready".to_owned(), theme.success),
+    match tone {
+        ReadinessTone::Neutral => theme.muted_foreground,
+        ReadinessTone::Progress => theme.warning,
+        ReadinessTone::Success => theme.success,
+        ReadinessTone::Warning => theme.warning,
+        ReadinessTone::Danger => theme.danger,
+    }
+}
+
+fn host_readiness(host_present: bool, host_error: Option<&str>) -> RuntimeRow {
+    let (value, tone) = if host_present {
+        ("Running".to_owned(), ReadinessTone::Success)
+    } else if let Some(error) = host_error {
+        (format!("Failed: {error}"), ReadinessTone::Danger)
+    } else {
+        ("Unavailable".to_owned(), ReadinessTone::Neutral)
+    };
+    RuntimeRow {
+        id: "runtime-host",
+        label: "Host",
+        value,
+        tone,
+    }
+}
+
+fn vault_readiness(status: &VaultStatus) -> RuntimeRow {
+    let (value, tone) = match status.state {
+        VaultState::Starting => ("Starting…".to_owned(), ReadinessTone::Progress),
+        VaultState::Ready => match status.port {
+            Some(port) => (format!("Ready on 127.0.0.1:{port}"), ReadinessTone::Success),
+            None => ("Ready".to_owned(), ReadinessTone::Success),
         },
-        VaultState::Stopped => ("Stopped".to_owned(), theme.muted_foreground),
-        VaultState::Error => match &status.vault.last_error {
-            Some(error) => (format!("Failed: {error}"), theme.danger),
-            None => ("Failed".to_owned(), theme.danger),
+        VaultState::Stopped => ("Stopped".to_owned(), ReadinessTone::Neutral),
+        VaultState::Error => match &status.last_error {
+            Some(error) => (format!("Failed: {error}"), ReadinessTone::Danger),
+            None => ("Failed".to_owned(), ReadinessTone::Danger),
+        },
+    };
+    RuntimeRow {
+        id: "runtime-vault",
+        label: "Vault bridge",
+        value,
+        tone,
+    }
+}
+
+fn sidecar_readiness(status: &SidecarStatus) -> RuntimeRow {
+    let (value, tone) = match status.state {
+        SidecarLifecycleState::Starting => ("Starting…".to_owned(), ReadinessTone::Progress),
+        SidecarLifecycleState::Running => match status.port {
+            Some(port) => (
+                format!("Running on 127.0.0.1:{port}"),
+                ReadinessTone::Success,
+            ),
+            None => ("Running".to_owned(), ReadinessTone::Success),
+        },
+        SidecarLifecycleState::Restarting => {
+            if status.restart_count == 0 {
+                ("Restarting".to_owned(), ReadinessTone::Progress)
+            } else {
+                (
+                    format!("Restarting (attempt {})", status.restart_count),
+                    ReadinessTone::Progress,
+                )
+            }
+        }
+        SidecarLifecycleState::Stopped => ("Stopped".to_owned(), ReadinessTone::Neutral),
+        SidecarLifecycleState::Error => match &status.last_error {
+            Some(error) => (format!("Failed: {error}"), ReadinessTone::Danger),
+            None => ("Failed".to_owned(), ReadinessTone::Danger),
+        },
+    };
+    RuntimeRow {
+        id: "runtime-sidecar",
+        label: "Sidecar",
+        value,
+        tone,
+    }
+}
+
+fn gateway_management_readiness(status: &GatewayStatus) -> RuntimeRow {
+    let row = |value: String, tone: ReadinessTone| RuntimeRow {
+        id: "runtime-gateway-management",
+        label: "Gateway management",
+        value,
+        tone,
+    };
+    match status.mode {
+        GatewayMode::Unconfigured => row("Not configured".to_owned(), ReadinessTone::Neutral),
+        GatewayMode::External => row(
+            "External (operator managed)".to_owned(),
+            ReadinessTone::Neutral,
+        ),
+        GatewayMode::Managed => match status.state {
+            GatewayLifecycleState::Starting => row("Starting…".to_owned(), ReadinessTone::Progress),
+            GatewayLifecycleState::Running => match (status.port, status.version.as_deref()) {
+                (Some(port), Some(version)) => row(
+                    format!("Running on 127.0.0.1:{port} ({version})"),
+                    ReadinessTone::Success,
+                ),
+                (Some(port), None) => row(
+                    format!("Running on 127.0.0.1:{port}"),
+                    ReadinessTone::Success,
+                ),
+                (None, Some(version)) => {
+                    row(format!("Running ({version})"), ReadinessTone::Success)
+                }
+                (None, None) => row("Running".to_owned(), ReadinessTone::Success),
+            },
+            GatewayLifecycleState::Restarting => {
+                if status.restart_count == 0 {
+                    row("Restarting".to_owned(), ReadinessTone::Progress)
+                } else {
+                    row(
+                        format!("Restarting (attempt {})", status.restart_count),
+                        ReadinessTone::Progress,
+                    )
+                }
+            }
+            GatewayLifecycleState::Stopped => row("Stopped".to_owned(), ReadinessTone::Neutral),
+            GatewayLifecycleState::CleanupPending => row(
+                match &status.last_error {
+                    Some(error) => format!("Cleanup pending: {error}"),
+                    None => "Cleanup pending".to_owned(),
+                },
+                ReadinessTone::Danger,
+            ),
+            GatewayLifecycleState::Error => row(
+                match &status.last_error {
+                    Some(error) => format!("Failed: {error}"),
+                    None => "Failed".to_owned(),
+                },
+                ReadinessTone::Danger,
+            ),
         },
     }
 }
 
-/// Renders the supervised Bun child as UI copy plus a non-color-backed accent.
-fn sidecar_display(status: &HostStatus, cx: &gpui_kit::App) -> (String, Hsla) {
-    let theme = cx.theme();
-    let sidecar = &status.sidecar;
-    match sidecar.state {
-        SidecarLifecycleState::Starting => ("Starting…".to_owned(), theme.warning),
-        SidecarLifecycleState::Running => match sidecar.port {
-            Some(port) => (format!("Running on 127.0.0.1:{port}"), theme.success),
-            None => ("Running".to_owned(), theme.success),
-        },
-        SidecarLifecycleState::Restarting => {
-            if sidecar.restart_count == 0 {
-                ("Restarting".to_owned(), theme.warning)
-            } else {
-                (
-                    format!("Restarting (attempt {})", sidecar.restart_count),
-                    theme.warning,
-                )
+fn gateway_inference_readiness(status: &GatewayStatus) -> RuntimeRow {
+    let row = |value: String, tone: ReadinessTone| RuntimeRow {
+        id: "runtime-gateway-inference",
+        label: "Gateway inference",
+        value,
+        tone,
+    };
+    match status.mode {
+        GatewayMode::Unconfigured => row("Not configured".to_owned(), ReadinessTone::Neutral),
+        GatewayMode::External => row(
+            "External (operator managed)".to_owned(),
+            ReadinessTone::Neutral,
+        ),
+        GatewayMode::Managed => match status.state {
+            GatewayLifecycleState::Running if status.inference_ready => match status.port {
+                Some(port) => row(
+                    format!("Ready on 127.0.0.1:{port}/v1"),
+                    ReadinessTone::Success,
+                ),
+                None => row("Ready".to_owned(), ReadinessTone::Success),
+            },
+            GatewayLifecycleState::Running => row("Unavailable".to_owned(), ReadinessTone::Danger),
+            GatewayLifecycleState::Starting | GatewayLifecycleState::Restarting => {
+                row("Waiting for gateway…".to_owned(), ReadinessTone::Progress)
             }
-        }
-        SidecarLifecycleState::Stopped => ("Stopped".to_owned(), theme.muted_foreground),
-        SidecarLifecycleState::Error => match &sidecar.last_error {
-            Some(error) => (format!("Failed: {error}"), theme.danger),
-            None => ("Failed".to_owned(), theme.danger),
+            GatewayLifecycleState::CleanupPending | GatewayLifecycleState::Error => {
+                row("Unavailable".to_owned(), ReadinessTone::Danger)
+            }
+            GatewayLifecycleState::Stopped => row("Stopped".to_owned(), ReadinessTone::Neutral),
         },
     }
+}
+
+fn provider_connections_readiness(state: Option<ProviderConnectionHealth>) -> RuntimeRow {
+    let row = |value: String, tone: ReadinessTone| RuntimeRow {
+        id: "runtime-provider-connections",
+        label: "Provider connections",
+        value,
+        tone,
+    };
+    let Some(state) = state else {
+        return row("Unavailable".to_owned(), ReadinessTone::Neutral);
+    };
+    match state {
+        ProviderConnectionHealth::NotLoaded => row("Not loaded".to_owned(), ReadinessTone::Neutral),
+        ProviderConnectionHealth::Loading => row("Loading…".to_owned(), ReadinessTone::Progress),
+        ProviderConnectionHealth::Failed(error) => {
+            row(format!("Failed: {error}"), ReadinessTone::Danger)
+        }
+        ProviderConnectionHealth::Summary {
+            total,
+            healthy,
+            stale,
+            recovery,
+            in_progress,
+            disconnected,
+        } => {
+            if total == 0 {
+                return row("No connections".to_owned(), ReadinessTone::Neutral);
+            }
+            let mut parts = Vec::new();
+            if healthy > 0 {
+                parts.push(format!("{healthy} connected"));
+            }
+            if stale > 0 {
+                parts.push(format!("{stale} stale"));
+            }
+            if recovery > 0 {
+                parts.push(format!("{recovery} need recovery"));
+            }
+            if in_progress > 0 {
+                parts.push(format!("{in_progress} in progress"));
+            }
+            if disconnected > 0 {
+                parts.push(format!("{disconnected} disconnected"));
+            }
+            let tone = if recovery > 0 {
+                ReadinessTone::Danger
+            } else if stale > 0 || in_progress > 0 {
+                ReadinessTone::Warning
+            } else if healthy > 0 {
+                ReadinessTone::Success
+            } else {
+                ReadinessTone::Neutral
+            };
+            row(parts.join(", "), tone)
+        }
+    }
+}
+
+fn gateway_mode_label(mode: GatewayMode) -> &'static str {
+    match mode {
+        GatewayMode::Managed => "Managed by OpenAgent",
+        GatewayMode::External => "External (operator managed)",
+        GatewayMode::Unconfigured => "Not configured",
+    }
+}
+
+fn gateway_port_label(status: &GatewayStatus) -> String {
+    match status.port {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => "Not bound".to_owned(),
+    }
+}
+
+fn detail_heading(label: &'static str, cx: &gpui_kit::App) -> impl IntoElement {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+}
+
+fn render_runtime_row(row: RuntimeRow, cx: &gpui_kit::App) -> impl IntoElement {
+    let tone = tone_color(row.tone, cx);
+    h_flex()
+        .id(row.id)
+        .test_support()
+        .aria_label(format!("{} {}", row.label, row.value))
+        .gap_2()
+        .child(
+            div()
+                .w_32()
+                .flex_shrink_0()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(row.label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(tone)
+                .child(row.value),
+        )
+}
+
+fn render_detail_row(
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .aria_label(format!("{label} {value}"))
+        .items_start()
+        .gap_2()
+        .child(
+            div()
+                .w_32()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(value),
+        )
 }
 
 impl Render for WorkspaceView {
@@ -1187,5 +1563,136 @@ impl Render for WorkspaceView {
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(compact, cx))
             .child(div().flex_1().min_w_0().h_full().child(self.chat.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_vault_and_sidecar_readiness_are_distinct() {
+        let host_running = host_readiness(true, None);
+        assert_eq!(host_running.value, "Running");
+        assert_eq!(host_running.tone, ReadinessTone::Success);
+
+        let host_failed = host_readiness(false, Some("Bun runtime not found"));
+        assert_eq!(host_failed.value, "Failed: Bun runtime not found");
+        assert_eq!(host_failed.tone, ReadinessTone::Danger);
+
+        let vault = vault_readiness(&VaultStatus {
+            state: VaultState::Ready,
+            port: Some(41000),
+            last_error: None,
+        });
+        assert_eq!(vault.label, "Vault bridge");
+        assert_eq!(vault.value, "Ready on 127.0.0.1:41000");
+        assert_eq!(vault.tone, ReadinessTone::Success);
+
+        let sidecar = sidecar_readiness(&SidecarStatus {
+            state: SidecarLifecycleState::Error,
+            port: None,
+            restart_count: 2,
+            last_error: Some("health probe failed".to_owned()),
+        });
+        assert_eq!(sidecar.value, "Failed: health probe failed");
+        assert_eq!(sidecar.tone, ReadinessTone::Danger);
+    }
+
+    #[test]
+    fn gateway_management_and_inference_are_reported_separately() {
+        let running = GatewayStatus {
+            mode: GatewayMode::Managed,
+            state: GatewayLifecycleState::Running,
+            port: Some(42000),
+            version: Some("v2.6.0".to_owned()),
+            inference_ready: true,
+            gateway_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            restart_count: 1,
+            last_error: None,
+        };
+        let management = gateway_management_readiness(&running);
+        assert_eq!(management.value, "Running on 127.0.0.1:42000 (v2.6.0)");
+        assert_eq!(management.tone, ReadinessTone::Success);
+        let inference = gateway_inference_readiness(&running);
+        assert_eq!(inference.value, "Ready on 127.0.0.1:42000/v1");
+        assert_eq!(inference.tone, ReadinessTone::Success);
+
+        let management_only = GatewayStatus {
+            inference_ready: false,
+            ..running.clone()
+        };
+        assert_eq!(
+            gateway_management_readiness(&management_only).tone,
+            ReadinessTone::Success
+        );
+        let unavailable = gateway_inference_readiness(&management_only);
+        assert_eq!(unavailable.value, "Unavailable");
+        assert_eq!(unavailable.tone, ReadinessTone::Danger);
+
+        let cleanup_pending = GatewayStatus {
+            state: GatewayLifecycleState::CleanupPending,
+            port: None,
+            version: None,
+            inference_ready: true,
+            last_error: Some("container removal unconfirmed".to_owned()),
+            ..running.clone()
+        };
+        let cleanup = gateway_management_readiness(&cleanup_pending);
+        assert_eq!(
+            cleanup.value,
+            "Cleanup pending: container removal unconfirmed"
+        );
+        assert_eq!(cleanup.tone, ReadinessTone::Danger);
+
+        let unconfigured = gateway_management_readiness(&GatewayStatus::default());
+        assert_eq!(unconfigured.value, "Not configured");
+        assert_eq!(
+            gateway_inference_readiness(&GatewayStatus::default()).value,
+            "Not configured"
+        );
+    }
+
+    #[test]
+    fn provider_connection_health_summarizes_lifecycle_states() {
+        assert_eq!(provider_connections_readiness(None).value, "Unavailable");
+
+        let loading = provider_connections_readiness(Some(ProviderConnectionHealth::Loading));
+        assert_eq!(loading.tone, ReadinessTone::Progress);
+
+        let empty = provider_connections_readiness(Some(ProviderConnectionHealth::Summary {
+            total: 0,
+            healthy: 0,
+            stale: 0,
+            recovery: 0,
+            in_progress: 0,
+            disconnected: 0,
+        }));
+        assert_eq!(empty.value, "No connections");
+
+        let mixed = provider_connections_readiness(Some(ProviderConnectionHealth::Summary {
+            total: 5,
+            healthy: 1,
+            stale: 1,
+            recovery: 1,
+            in_progress: 1,
+            disconnected: 1,
+        }));
+        assert_eq!(
+            mixed.value,
+            "1 connected, 1 stale, 1 need recovery, 1 in progress, 1 disconnected"
+        );
+        assert_eq!(mixed.tone, ReadinessTone::Danger);
+
+        let healthy = provider_connections_readiness(Some(ProviderConnectionHealth::Summary {
+            total: 1,
+            healthy: 1,
+            stale: 0,
+            recovery: 0,
+            in_progress: 0,
+            disconnected: 0,
+        }));
+        assert_eq!(healthy.value, "1 connected");
+        assert_eq!(healthy.tone, ReadinessTone::Success);
     }
 }

@@ -7,6 +7,10 @@ import type {
     BifrostScopedVirtualKey,
 } from "./contracts.ts"
 import { Secret } from "@openagent/ai"
+import {
+    EGRESS_GUARD_PROXY_USERNAME,
+    validateDestinationHostname,
+} from "../egress-guard.ts"
 import { KNOWN_PROVIDERS } from "./provider-registry.ts"
 
 const isRecord = (
@@ -81,8 +85,61 @@ export const validateProviderBaseURL = (
         throw new Error("Unsafe provider base URL")
     }
 
+    try {
+        validateDestinationHostname(url.hostname)
+    } catch {
+        throw new Error("Unsafe provider base URL")
+    }
+
     return url.href
 }
+export interface EgressProxyConfig {
+    readonly url: string
+    readonly username: string
+    readonly password: string
+}
+
+export const parseEgressProxyUrl = (
+    raw: string,
+): EgressProxyConfig => {
+    let url: URL
+
+    try {
+        url = new URL(raw.trim())
+    } catch {
+        throw new Error("Invalid egress guard proxy URL")
+    }
+
+    if (
+        url.protocol !== "http:" ||
+        url.username !== EGRESS_GUARD_PROXY_USERNAME ||
+        !url.password ||
+        !url.port ||
+        url.search ||
+        url.hash ||
+        url.pathname !== "/"
+    ) {
+        throw new Error("Invalid egress guard proxy URL")
+    }
+
+    let password: string
+    try {
+        password = decodeURIComponent(url.password)
+    } catch {
+        throw new Error("Invalid egress guard proxy URL")
+    }
+
+    if (!/^[A-Za-z0-9._~-]+$/.test(password)) {
+        throw new Error("Invalid egress guard proxy URL")
+    }
+
+    return {
+        url: `http://${url.host}`,
+        username: url.username,
+        password,
+    }
+}
+
 export const validateProviderId = (
     provider: string,
 ): string => {

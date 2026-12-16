@@ -29,6 +29,16 @@ pub enum TypedErrorCode {
     GatewayVersionMismatch,
     GatewayAuthFailed,
     GatewayUnavailable,
+    GatewayArtifactMissing,
+    GatewayArtifactInvalid,
+    GatewayArtifactTampered,
+    GatewayArtifactIncompatible,
+    GatewayOwnershipConflict,
+    GatewayDockerUnavailable,
+    GatewayCredentialError,
+    GatewayPermissionsFailed,
+    GatewayEncryptionKeyMissing,
+    GatewayCleanupPending,
     InvalidExternalUrl,
     BrowserOpenFailed,
 }
@@ -171,6 +181,7 @@ pub enum GatewayLifecycleState {
     Running,
     Restarting,
     Stopped,
+    CleanupPending,
     Error,
 }
 
@@ -182,6 +193,10 @@ pub struct GatewayStatus {
     pub state: GatewayLifecycleState,
     pub port: Option<u16>,
     pub version: Option<String>,
+    #[serde(default)]
+    pub inference_ready: bool,
+    #[serde(default)]
+    pub gateway_id: Option<String>,
     pub restart_count: u32,
     pub last_error: Option<String>,
 }
@@ -193,10 +208,28 @@ impl Default for GatewayStatus {
             state: GatewayLifecycleState::Stopped,
             port: None,
             version: None,
+            inference_ready: false,
+            gateway_id: None,
             restart_count: 0,
             last_error: None,
         }
     }
+}
+
+/// UI-safe health summary of saved provider connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderConnectionHealth {
+    NotLoaded,
+    Loading,
+    Failed(String),
+    Summary {
+        total: usize,
+        healthy: usize,
+        stale: usize,
+        recovery: usize,
+        in_progress: usize,
+        disconnected: usize,
+    },
 }
 
 /// Everything the shell may display about the background host.
@@ -808,8 +841,50 @@ pub fn is_valid_provider_slug(id: &str) -> bool {
         })
 }
 
-/// Validates an HTTPS custom provider base URL matching the sidecar contract:
-/// `https://` scheme, non-empty host, <= 2048 bytes, no credentials/query/fragment/whitespace.
+fn is_public_ipv4(octets: [u8; 4]) -> bool {
+    let [first, second, third, _] = octets;
+    !(first == 0
+        || first == 10
+        || first == 127
+        || (first == 100 && (64..128).contains(&second))
+        || (first == 169 && second == 254)
+        || (first == 172 && (16..32).contains(&second))
+        || (first == 192 && second == 168)
+        || (first == 192 && second == 0 && third == 0)
+        || (first == 192 && second == 0 && third == 2)
+        || (first == 192 && second == 88 && third == 99)
+        || (first == 198 && (second == 18 || second == 19))
+        || (first == 198 && second == 51 && third == 100)
+        || (first == 203 && second == 0 && third == 113)
+        || first >= 224)
+}
+
+fn is_public_ipv6(address: std::net::Ipv6Addr) -> bool {
+    if let Some(mapped) = address.to_ipv4_mapped() {
+        return is_public_ipv4(mapped.octets());
+    }
+    let segments = address.segments();
+    let first = segments[0];
+    if (first & 0xe000) != 0x2000 {
+        return false;
+    }
+    !(address.is_unspecified()
+        || address.is_loopback()
+        || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfe80
+        || (first & 0xffc0) == 0xfec0
+        || (first & 0xff00) == 0xff00
+        || (first == 0x2001 && segments[1] == 0x0db8)
+        || (first == 0x2001 && segments[1] == 0x0002)
+        || (first == 0x2001 && segments[1] == 0)
+        || (first == 0x2002)
+        || (first == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0)
+        || (first == 0x3fff && (segments[1] & 0xf000) == 0))
+}
+
+/// Validates an HTTPS custom provider base URL using a canonical URL parser.
+/// `https://` scheme, <= 2048 bytes, no credentials/query/fragment/whitespace,
+/// a DNS hostname or public IP literal, and no local/private-use hostnames.
 pub fn is_valid_custom_base_url(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -819,16 +894,51 @@ pub fn is_valid_custom_base_url(raw: &str) -> bool {
     {
         return false;
     }
-    let Some(rest) = trimmed.strip_prefix("https://") else {
+    let Ok(parsed) = url::Url::parse(trimmed) else {
         return false;
     };
-    if rest.contains('?') || rest.contains('#') {
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return false;
     }
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    let Some(raw_host) = parsed.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.');
+    if host.is_empty() || host.len() > 253 {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or("");
-    !host.is_empty()
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(address) = literal.parse::<std::net::IpAddr>() {
+        return match address {
+            std::net::IpAddr::V4(ipv4) => is_public_ipv4(ipv4.octets()),
+            std::net::IpAddr::V6(ipv6) => is_public_ipv6(ipv6),
+        };
+    }
+    let lower = host.to_ascii_lowercase();
+    if !lower.contains('.')
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    })
 }

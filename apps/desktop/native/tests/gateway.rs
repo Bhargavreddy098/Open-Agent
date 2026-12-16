@@ -115,6 +115,9 @@ if (mode === "never_ready") {
       if (path === "/api/version") {
         return Response.json(version)
       }
+      if (path === "/v1/models") {
+        return Response.json({ error: { message: "virtual key is required" } }, { status: 401 })
+      }
       if (path === "/api/providers") {
         if (request.headers.get("authorization") !== expectedAuth) {
           return Response.json({ error: { message: "unauthorized" } }, { status: 401 })
@@ -307,6 +310,7 @@ fn supervisor_starts_managed_gateway_and_validates_readiness() {
     assert_eq!(status.state, GatewayLifecycleState::Running);
     assert_eq!(status.port, Some(port));
     assert_eq!(status.version.as_deref(), Some("v2.6.0"));
+    assert!(status.inference_ready);
     assert_eq!(status.restart_count, 0);
     assert_eq!(status.last_error, None);
 
@@ -320,6 +324,7 @@ fn supervisor_starts_managed_gateway_and_validates_readiness() {
     runtime.block_on(supervisor.shutdown()).expect("clean stop");
     assert_eq!(supervisor.status().state, GatewayLifecycleState::Stopped);
     assert_eq!(supervisor.status().port, None);
+    assert!(!supervisor.status().inference_ready);
     assert!(wait_for(Duration::from_secs(5), || port_is_closed(port)));
 }
 
@@ -642,6 +647,13 @@ fn host_runtime_starts_managed_gateway_before_sidecar_and_passes_loopback_env() 
         &FixtureSpec::default(),
     );
     let sidecar = sidecar_config(&bun, &sidecar_entry, directory.path());
+    // A repository/directory .env must never override trusted managed gateway
+    // configuration or reintroduce the retired global virtual key.
+    std::fs::write(
+        directory.path().join(".env"),
+        "BIFROST_VIRTUAL_KEY=retired-global-key\nBIFROST_MANAGEMENT_URL=http://127.0.0.1:1\nBIFROST_BASE_URL=http://169.254.169.254/v1\n",
+    )
+    .expect("write managed .env fixture");
 
     let host = HostRuntime::launch_with_gateway(sidecar, Some(gateway))
         .expect("host runtime launches with managed gateway");
@@ -655,6 +667,7 @@ fn host_runtime_starts_managed_gateway_before_sidecar_and_passes_loopback_env() 
 
     let status = host.status();
     assert_eq!(status.gateway.port, Some(gateway_port));
+    assert!(status.gateway.inference_ready);
     let status_text = format!(
         "{status:?} {}",
         serde_json::to_string(&status).expect("host status json")
@@ -695,11 +708,19 @@ fn host_runtime_starts_managed_gateway_before_sidecar_and_passes_loopback_env() 
         Some(true),
         "sidecar starts only after the managed gateway is ready"
     );
+    assert_eq!(
+        parsed
+            .get("globalVirtualKeyPresent")
+            .and_then(serde_json::Value::as_bool),
+        Some(false),
+        "managed mode must not reintroduce a retired global virtual key from .env"
+    );
 
     let sidecar_port = status.sidecar.port.expect("sidecar port");
     let vault_port = status.vault.port.expect("vault port");
     host.shutdown_blocking();
     assert_eq!(host.status().gateway.state, GatewayLifecycleState::Stopped);
+    assert!(!host.status().gateway.inference_ready);
     assert!(wait_for(Duration::from_secs(5), || port_is_closed(
         sidecar_port
     )));
@@ -735,6 +756,16 @@ fn host_runtime_degrades_when_managed_gateway_is_unavailable() {
         base_backoff: Duration::from_millis(20),
     };
     let sidecar = sidecar_config(&bun, &sidecar_entry, directory.path());
+    std::fs::write(
+        directory.path().join(".env"),
+        "BIFROST_VIRTUAL_KEY=retired-global-key
+BIFROST_MANAGEMENT_URL=http://127.0.0.1:1
+BIFROST_MANAGEMENT_USERNAME=dev
+BIFROST_MANAGEMENT_PASSWORD=dev
+BIFROST_BASE_URL=http://127.0.0.1:1/v1
+",
+    )
+    .expect("write card .env fixture");
 
     let host = HostRuntime::launch_with_gateway(sidecar, Some(gateway))
         .expect("host runtime still launches on gateway failure");
@@ -750,6 +781,7 @@ fn host_runtime_degrades_when_managed_gateway_is_unavailable() {
 
     let status = host.status();
     assert_eq!(status.gateway.state, GatewayLifecycleState::Error);
+    assert!(!status.gateway.inference_ready);
     assert!(
         status
             .gateway
@@ -758,6 +790,20 @@ fn host_runtime_degrades_when_managed_gateway_is_unavailable() {
             .is_some_and(|message| message.contains("GatewayStartupFailed"))
     );
     assert!(host.current_connection().is_ok());
+    let recorded = std::fs::read_to_string(&state_file).expect("sidecar state file");
+    let parsed: serde_json::Value = serde_json::from_str(&recorded).expect("state json");
+    assert!(
+        parsed
+            .get("managementUrl")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+    );
+    assert_eq!(
+        parsed
+            .get("globalVirtualKeyPresent")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
 
     let rendered = format!(
         "{status:?} {}",
@@ -776,5 +822,95 @@ fn host_runtime_degrades_when_managed_gateway_is_unavailable() {
         assert!(wait_for(Duration::from_secs(5), || port_is_closed(
             gateway_port
         )));
+    }
+}
+
+#[test]
+fn managed_mode_defaults_on_and_ignores_inherited_external_credentials() {
+    use openagent_native::platform::gateway::state::InMemoryGatewaySecretStore;
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().expect("temp");
+    let manifest = temp
+        .path()
+        .join("apps")
+        .join("desktop")
+        .join("native")
+        .join("gateway-artifact.json");
+    std::fs::create_dir_all(manifest.parent().unwrap()).expect("manifest dir");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("gateway-artifact.json"),
+        &manifest,
+    )
+    .expect("copy manifest");
+    let exe = temp
+        .path()
+        .join("apps")
+        .join("desktop")
+        .join("native")
+        .join("target")
+        .join("debug")
+        .join("openagent-native.exe");
+    std::fs::create_dir_all(exe.parent().unwrap()).expect("exe dir");
+    let docker = temp.path().join("docker.exe");
+    std::fs::write(&docker, b"fixture").expect("docker fixture");
+    let data_root = temp.path().join("data-root");
+    let docker_text = docker.to_string_lossy().into_owned();
+    let data_root_text = data_root.to_string_lossy().into_owned();
+    let inherited = |name: &str| match name {
+        "OPENAGENT_DATA_DIR" => Some(data_root_text.clone()),
+        "OPENAGENT_DOCKER_PATH" => Some(docker_text.clone()),
+        "BIFROST_MANAGEMENT_URL" => Some("http://localhost:8080".to_owned()),
+        "BIFROST_MANAGEMENT_USERNAME" => Some("dev-user".to_owned()),
+        "BIFROST_MANAGEMENT_PASSWORD" => Some("dev-password".to_owned()),
+        "BIFROST_BASE_URL" => Some("http://localhost:8080/v1".to_owned()),
+        "BIFROST_VIRTUAL_KEY" => Some("retired-global-key".to_owned()),
+        _ => None,
+    };
+    let plan = GatewayStartupPlan::resolve_for(
+        &exe,
+        &inherited,
+        &[],
+        Arc::new(InMemoryGatewaySecretStore::new()),
+    );
+    match plan {
+        GatewayStartupPlan::ManagedContainer(config) => {
+            assert_eq!(config.artifact.version, "v2.6.0");
+            assert!(config.paths.data_dir.starts_with(data_root));
+        }
+        other => panic!("managed mode must win over inherited env: {other:?}"),
+    }
+
+    let external_env = |name: &str| match name {
+        "OPENAGENT_GATEWAY_MODE" => Some("external".to_owned()),
+        other => inherited(other),
+    };
+    assert!(matches!(
+        GatewayStartupPlan::resolve_for(
+            &exe,
+            &external_env,
+            &[],
+            Arc::new(InMemoryGatewaySecretStore::new()),
+        ),
+        GatewayStartupPlan::External
+    ));
+
+    let partial_external = |name: &str| match name {
+        "OPENAGENT_GATEWAY_MODE" => Some("external".to_owned()),
+        "OPENAGENT_DATA_DIR" => Some(data_root_text.clone()),
+        "OPENAGENT_DOCKER_PATH" => Some(docker_text.clone()),
+        "BIFROST_MANAGEMENT_URL" => Some("http://localhost:8080".to_owned()),
+        _ => None,
+    };
+    match GatewayStartupPlan::resolve_for(
+        &exe,
+        &partial_external,
+        &[],
+        Arc::new(InMemoryGatewaySecretStore::new()),
+    ) {
+        GatewayStartupPlan::Unavailable(error) => {
+            assert_eq!(error.code, TypedErrorCode::GatewayNotConfigured);
+        }
+        other => panic!("partial external config must fail closed: {other:?}"),
     }
 }

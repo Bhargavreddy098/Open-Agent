@@ -59,6 +59,7 @@ export const createSseResponseStream = (options: {
   readonly requestSignal: AbortSignal
 }): ReadableStream<Uint8Array> => {
   const abortController = new AbortController()
+  let streamClosed = false
   const handleRequestAbort = () => {
     abortController.abort(options.requestSignal.reason)
   }
@@ -82,30 +83,34 @@ export const createSseResponseStream = (options: {
         )
 
         for await (const event of stream) {
-          if (abortController.signal.aborted) {
+          if (abortController.signal.aborted || streamClosed) {
             break
           }
           controller.enqueue(formatSseFrame(event.type, event))
         }
       } catch (error) {
-        if (!abortController.signal.aborted) {
+        if (!abortController.signal.aborted && !streamClosed) {
           const payload = normalizeSseError(error)
           try {
             controller.enqueue(formatSseFrame("error", payload))
-          } catch (enqueueErr) {
-            console.debug("Could not enqueue SSE error frame:", enqueueErr)
+          } catch (enqueueError: unknown) {
+            void enqueueError
           }
         }
       } finally {
         cleanupSignal()
-        try {
-          controller.close()
-        } catch (closeErr) {
-          console.debug("Stream controller already closed:", closeErr)
+        if (!streamClosed) {
+          streamClosed = true
+          try {
+            controller.close()
+          } catch (closeError: unknown) {
+            void closeError
+          }
         }
       }
     },
     cancel(reason?: unknown) {
+      streamClosed = true
       abortController.abort(reason)
       cleanupSignal()
     },

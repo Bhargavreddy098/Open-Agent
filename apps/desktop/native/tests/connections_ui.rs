@@ -508,6 +508,46 @@ fn custom_provider_form_rejects_a_bad_slug_without_a_request(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn custom_provider_form_rejects_prohibited_base_url_without_a_request(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let actions = ScriptedActions::new();
+    let (handle, view) = open_panel(cx, actions.clone());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |this, cx| this.open_custom_connect(window, cx));
+        window.render_frame(cx);
+        window.click("custom-provider-id", cx);
+        window.input("my-gateway", cx);
+        window.click("custom-provider-name", cx);
+        window.input("My Gateway", cx);
+        window.click("custom-provider-base-url", cx);
+        window.input("https://host.docker.internal:8080", cx);
+        window.click("connection-api-key", cx);
+        window.input("sk-custom-key", cx);
+        window.click("connection-submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(actions.connect_calls.load(Ordering::SeqCst), 0);
+        let error = view.read(cx).state().error.clone().unwrap_or_default();
+        assert!(
+            error.contains("provider origin"),
+            "the base URL validation error is shown: {error}"
+        );
+        assert!(matches!(
+            view.read(cx).mode(),
+            FormMode::ConnectCustom { .. }
+        ));
+    });
+}
+
+#[gpui_kit::test]
 fn custom_provider_form_sends_the_protocol_base_url_and_key(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);

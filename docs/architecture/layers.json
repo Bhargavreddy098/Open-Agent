@@ -150,6 +150,14 @@
         {
           "path": "apps/desktop/native/src/platform/gateway.rs",
           "reason": "Approved managed connection-gateway supervision path for native desktop."
+        },
+        {
+          "path": "apps/desktop/native/src/platform/gateway/container.rs",
+          "reason": "Approved Docker CLI and OS permission adapter for the digest-pinned managed gateway container."
+        },
+        {
+          "path": "apps/desktop/native/tests/gateway_container.rs",
+          "reason": "Live container ownership, lifecycle, and unrelated-container preservation verification."
         }
       ]
     },

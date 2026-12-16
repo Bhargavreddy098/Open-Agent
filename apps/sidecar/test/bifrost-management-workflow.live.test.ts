@@ -50,6 +50,10 @@ describe("Bifrost Live Management Workflow", () => {
                 "BIFROST_TEST_UPSTREAM_API_KEY",
             )
 
+            const egressProxyUrl = requireEnv(
+                "BIFROST_TEST_EGRESS_PROXY_URL",
+            )
+
             const client = new BifrostManagementClient({
                 baseURL,
                 username,
@@ -121,6 +125,7 @@ describe("Bifrost Live Management Workflow", () => {
                     provider: providerId,
                     baseProvider: "openai",
                     baseURL: upstreamURL,
+                    egressProxyUrl,
                 })
 
                 expect(provider.name).toBe(providerId)

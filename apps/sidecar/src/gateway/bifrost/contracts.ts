@@ -23,10 +23,12 @@ export interface BifrostCatalogEntry {
 export interface BifrostCreateProviderInput {
     readonly provider: string
     readonly baseURL?: string
+    readonly egressProxyUrl?: string
 }
 export interface BifrostUpdateProviderInput {
     readonly provider: string
     readonly baseURL: string
+    readonly egressProxyUrl: string
     readonly baseProvider?: BifrostCustomBaseProvider
 }
 export interface BifrostCreateKeyInput {
@@ -48,6 +50,7 @@ export interface BifrostCreateCustomProviderInput {
     readonly provider: string
     readonly baseProvider: BifrostCustomBaseProvider
     readonly baseURL: string
+    readonly egressProxyUrl: string
 }
 export interface BifrostModelSummary {
     readonly id: string

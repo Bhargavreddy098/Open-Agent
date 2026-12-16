@@ -1,8 +1,13 @@
 //! Supervision of the app-owned internal connection gateway.
 //!
-//! The host launches one child process per managed gateway, verifies its
-//! loopback HTTP health, version, and management authentication, and restarts
-//! only the child it spawned. External gateway deployments stay operator-owned.
+//! Managed production deployments run a digest-pinned Bifrost container owned
+//! by `container.rs`; the legacy child-process supervisor remains for tests and
+//! development fixtures. External gateway deployments stay operator-owned.
+
+pub mod artifact;
+pub mod container;
+pub mod http;
+pub mod state;
 
 use std::fmt;
 use std::future::Future;
@@ -14,21 +19,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
 
 use crate::contracts::{
     GatewayLifecycleState, GatewayMode, GatewayStatus, TypedError, TypedErrorCode, sanitize_detail,
 };
+use crate::platform::gateway::container::ContainerGatewayConfig;
+use crate::platform::gateway::http::probe_gateway_ready;
+use crate::platform::gateway::state::OsKeyringGatewaySecretStore;
 use crate::platform::supervisor::compute_backoff_duration;
 
 const ENV_BIFROST_MANAGEMENT_URL: &str = "BIFROST_MANAGEMENT_URL";
 const ENV_BIFROST_MANAGEMENT_USERNAME: &str = "BIFROST_MANAGEMENT_USERNAME";
 const ENV_BIFROST_MANAGEMENT_PASSWORD: &str = "BIFROST_MANAGEMENT_PASSWORD";
 const ENV_BIFROST_BASE_URL: &str = "BIFROST_BASE_URL";
-const MAX_GATEWAY_RESPONSE_BYTES: usize = 64 * 1024;
+const ENV_GATEWAY_MODE: &str = "OPENAGENT_GATEWAY_MODE";
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CHILD_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -164,6 +172,7 @@ impl GatewayLaunchConfig {
 #[derive(Debug)]
 pub enum GatewayStartupPlan {
     Managed(GatewayLaunchConfig),
+    ManagedContainer(Box<ContainerGatewayConfig>),
     External,
     Disabled,
     Unavailable(TypedError),
@@ -175,7 +184,57 @@ impl GatewayStartupPlan {
     /// Slice 1 keeps the no-environment path disabled so the existing external
     /// development flow keeps working until managed artifact resolution lands.
     pub fn resolve_default() -> Self {
-        Self::resolve_from_env(&|name| std::env::var(name).ok())
+        let read_env = |name: &str| std::env::var(name).ok();
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                return Self::Unavailable(TypedError::new(
+                    TypedErrorCode::GatewayStartupFailed,
+                    format!("Failed to resolve the current executable for gateway setup: {error}"),
+                ));
+            }
+        };
+        let search_paths: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|value| std::env::split_paths(&value).collect())
+            .unwrap_or_default();
+        Self::resolve_for(
+            &exe,
+            &read_env,
+            &search_paths,
+            Arc::new(OsKeyringGatewaySecretStore::new()),
+        )
+    }
+
+    /// Resolves the gateway mode with injected environment and executable paths.
+    ///
+    /// Managed deployment is the default and ignores inherited `BIFROST_*`
+    /// development variables. External mode requires explicit opt-in through
+    /// `OPENAGENT_GATEWAY_MODE=external` plus complete management credentials.
+    pub fn resolve_for(
+        exe: &std::path::Path,
+        read_env: &dyn Fn(&str) -> Option<String>,
+        search_paths: &[PathBuf],
+        secret_store: Arc<dyn crate::platform::gateway::state::GatewaySecretStore>,
+    ) -> Self {
+        let mode = read_env(ENV_GATEWAY_MODE)
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        match mode.as_deref() {
+            Some("external") => Self::resolve_from_env(read_env),
+            Some("managed") | None => match ContainerGatewayConfig::resolve_default(
+                exe,
+                read_env,
+                search_paths,
+                secret_store,
+            ) {
+                Ok(config) => Self::ManagedContainer(Box::new(config)),
+                Err(error) => Self::Unavailable(error),
+            },
+            Some(other) => Self::Unavailable(TypedError::new(
+                TypedErrorCode::GatewayNotConfigured,
+                format!("{ENV_GATEWAY_MODE} must be 'managed' or 'external'; received '{other}'"),
+            )),
+        }
     }
 
     pub fn resolve_from_env(read_env: &dyn Fn(&str) -> Option<String>) -> Self {
@@ -225,17 +284,19 @@ struct SupervisorInner {
 
 /// Owns the managed gateway child and its lifecycle snapshot.
 #[derive(Clone)]
-pub struct GatewaySupervisor {
+struct ProcessSupervisor {
     inner: Arc<SupervisorInner>,
 }
 
-impl GatewaySupervisor {
-    pub fn new(config: GatewayLaunchConfig) -> Self {
+impl ProcessSupervisor {
+    fn new(config: GatewayLaunchConfig) -> Self {
         let initial = GatewayStatus {
             mode: GatewayMode::Managed,
             state: GatewayLifecycleState::Stopped,
             port: None,
             version: None,
+            inference_ready: false,
+            gateway_id: None,
             restart_count: 0,
             last_error: None,
         };
@@ -298,7 +359,14 @@ impl GatewaySupervisor {
         })
         .await;
 
-        self.stop_active_child_locked().await;
+        if !self.stop_active_child_locked().await {
+            let error = TypedError::new(
+                TypedErrorCode::GatewayCleanupPending,
+                "Timed out waiting for the managed gateway child to exit during restart",
+            );
+            self.record_error(&error).await;
+            return Err(error);
+        }
         let result = self.spawn_and_verify_locked(generation, true).await;
         if let Err(error) = &result {
             self.record_error(error).await;
@@ -311,8 +379,15 @@ impl GatewaySupervisor {
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
         let _lock = self.inner.lifecycle_lock.lock().await;
 
-        self.stop_active_child_locked().await;
-
+        let confirmed = self.stop_active_child_locked().await;
+        if !confirmed {
+            let error = TypedError::new(
+                TypedErrorCode::GatewayCleanupPending,
+                "Timed out waiting for the managed gateway child to exit",
+            );
+            self.record_error(&error).await;
+            return Err(error);
+        }
         self.update_view(|view| {
             view.status.state = GatewayLifecycleState::Stopped;
             view.status.port = None;
@@ -326,6 +401,9 @@ impl GatewaySupervisor {
     async fn update_view(&self, apply: impl FnOnce(&mut SupervisorView)) -> GatewayStatus {
         let mut guard = self.inner.view.write().await;
         apply(&mut guard);
+        if guard.status.state != GatewayLifecycleState::Running {
+            guard.status.inference_ready = false;
+        }
         if let Some(error) = guard.status.last_error.as_mut() {
             *error = sanitize_detail(error);
         }
@@ -337,8 +415,13 @@ impl GatewaySupervisor {
 
     async fn record_error(&self, error: &TypedError) {
         let message = error.to_string();
+        let state = if error.code == TypedErrorCode::GatewayCleanupPending {
+            GatewayLifecycleState::CleanupPending
+        } else {
+            GatewayLifecycleState::Error
+        };
         self.update_view(|view| {
-            view.status.state = GatewayLifecycleState::Error;
+            view.status.state = state;
             view.status.port = None;
             view.status.version = None;
             view.status.last_error = Some(message);
@@ -346,15 +429,18 @@ impl GatewaySupervisor {
         .await;
     }
 
-    async fn stop_active_child_locked(&self) {
+    async fn stop_active_child_locked(&self) -> bool {
         let handle = {
             let mut guard = self.inner.active_child.lock().await;
             guard.take()
         };
         if let Some(child_handle) = handle {
             let _ = child_handle.stop_tx.send(());
-            let _ = tokio::time::timeout(CHILD_SHUTDOWN_TIMEOUT, child_handle.exited_rx).await;
+            return tokio::time::timeout(CHILD_SHUTDOWN_TIMEOUT, child_handle.exited_rx)
+                .await
+                .is_ok();
         }
+        true
     }
 
     async fn spawn_and_verify_locked(
@@ -453,7 +539,15 @@ impl GatewaySupervisor {
                 }
             }
 
-            match probe_gateway(config).await {
+            match probe_gateway_ready(
+                config.port,
+                &config.management_username,
+                &config.management_password,
+                &config.expected_version,
+                config.health_timeout,
+            )
+            .await
+            {
                 Ok(version) => break version,
                 Err(error)
                     if matches!(
@@ -498,6 +592,7 @@ impl GatewaySupervisor {
             view.status.state = GatewayLifecycleState::Running;
             view.status.port = Some(config.port);
             view.status.version = Some(version);
+            view.status.inference_ready = true;
             view.status.last_error = None;
             if reset_restart_count {
                 view.status.restart_count = 0;
@@ -598,7 +693,7 @@ impl GatewaySupervisor {
                     })
                     .await;
 
-                supervisor.stop_active_child_locked().await;
+                let _ = supervisor.stop_active_child_locked().await;
                 match supervisor
                     .spawn_and_verify_locked(expected_generation, false)
                     .await
@@ -630,264 +725,81 @@ fn redact_line(line: &str, secrets: &[String]) -> String {
     sanitize_detail(&redacted)
 }
 
-fn base64_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let first = chunk[0];
-        let second = chunk.get(1).copied();
-        let third = chunk.get(2).copied();
-        let first_index = (first >> 2) as usize;
-        if let Some(symbol) = ALPHABET.get(first_index) {
-            encoded.push(*symbol as char);
-        }
-        let second_index = (((first & 0x03) << 4) | (second.unwrap_or(0) >> 4)) as usize;
-        if let Some(symbol) = ALPHABET.get(second_index) {
-            encoded.push(*symbol as char);
-        }
-        if let Some(second) = second {
-            let third_index = (((second & 0x0f) << 2) | (third.unwrap_or(0) >> 6)) as usize;
-            if let Some(symbol) = ALPHABET.get(third_index) {
-                encoded.push(*symbol as char);
-            }
-        } else {
-            encoded.push('=');
-        }
-        if let Some(third) = third {
-            let fourth_index = (third & 0x3f) as usize;
-            if let Some(symbol) = ALPHABET.get(fourth_index) {
-                encoded.push(*symbol as char);
-            }
-        } else {
-            encoded.push('=');
-        }
-    }
-    encoded
+#[derive(Clone)]
+enum GatewaySupervisorInner {
+    Process(ProcessSupervisor),
+    Container(Arc<container::ContainerSupervisor>),
 }
 
-struct GatewayHttpResponse {
-    status: u16,
-    body: String,
+/// Public facade over the process and container managed gateway supervisors.
+#[derive(Clone)]
+pub struct GatewaySupervisor {
+    inner: GatewaySupervisorInner,
 }
 
-async fn http_get(
-    port: u16,
-    path: &str,
-    authorization: Option<&str>,
-    timeout_duration: Duration,
-) -> Result<GatewayHttpResponse, TypedError> {
-    let address = format!("127.0.0.1:{port}");
-    let authorization_header = authorization
-        .map(|value| format!("Authorization: {value}\r\n"))
-        .unwrap_or_default();
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\n{authorization_header}Accept: application/json\r\nConnection: close\r\n\r\n"
-    );
-
-    let raw_response = tokio::time::timeout(timeout_duration, async {
-        let mut stream = TcpStream::connect(&address).await.map_err(|error| {
-            TypedError::new(
-                TypedErrorCode::GatewayUnavailable,
-                format!("Failed to connect to managed gateway at {address}: {error}"),
-            )
-        })?;
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|error| {
-                TypedError::new(
-                    TypedErrorCode::GatewayUnavailable,
-                    format!("Failed to send managed gateway probe for {path}: {error}"),
-                )
-            })?;
-
-        let mut buffer = Vec::with_capacity(2048);
-        let mut chunk = [0_u8; 4096];
-        loop {
-            let read = stream.read(&mut chunk).await.map_err(|error| {
-                TypedError::new(
-                    TypedErrorCode::GatewayUnavailable,
-                    format!("Failed to read managed gateway probe for {path}: {error}"),
-                )
-            })?;
-            if read == 0 {
-                break;
-            }
-            if buffer.len().saturating_add(read) > MAX_GATEWAY_RESPONSE_BYTES {
-                return Err(TypedError::new(
-                    TypedErrorCode::GatewayUnavailable,
-                    "Managed gateway response exceeded the probe size limit",
-                ));
-            }
-            buffer.extend_from_slice(chunk.get(..read).unwrap_or(&[]));
+impl GatewaySupervisor {
+    pub fn new(config: GatewayLaunchConfig) -> Self {
+        Self {
+            inner: GatewaySupervisorInner::Process(ProcessSupervisor::new(config)),
         }
-        Ok::<Vec<u8>, TypedError>(buffer)
-    })
-    .await
-    .map_err(|_| {
-        TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            format!("Timed out waiting for managed gateway probe {path}"),
-        )
-    })??;
-
-    let response_text = String::from_utf8(raw_response).map_err(|error| {
-        TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            format!("Managed gateway returned non-UTF8 response: {error}"),
-        )
-    })?;
-    let (head, body) = response_text
-        .split_once("\r\n\r\n")
-        .or_else(|| response_text.split_once("\n\n"))
-        .ok_or_else(|| {
-            TypedError::new(
-                TypedErrorCode::GatewayUnavailable,
-                "Malformed HTTP response from managed gateway",
-            )
-        })?;
-    let status_line = head.lines().next().unwrap_or("");
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| {
-            TypedError::new(
-                TypedErrorCode::GatewayUnavailable,
-                "Managed gateway response was missing an HTTP status code",
-            )
-        })?;
-
-    Ok(GatewayHttpResponse {
-        status,
-        body: body.trim().to_owned(),
-    })
-}
-
-fn parse_gateway_version(body: &str) -> Result<String, TypedError> {
-    let parsed: serde_json::Value = serde_json::from_str(body).map_err(|error| {
-        TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            format!("Managed gateway returned invalid version JSON: {error}"),
-        )
-    })?;
-    let version = match &parsed {
-        serde_json::Value::String(value) => Some(value.trim()),
-        serde_json::Value::Object(map) => map
-            .get("version")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim),
-        _ => None,
-    }
-    .filter(|value| !value.is_empty())
-    .ok_or_else(|| {
-        TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            "Managed gateway returned an invalid version payload",
-        )
-    })?;
-    Ok(version.to_owned())
-}
-
-async fn probe_gateway(config: &GatewayLaunchConfig) -> Result<String, TypedError> {
-    let health = http_get(config.port, "/health", None, config.health_timeout).await?;
-    if health.status != 200 {
-        return Err(TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            format!(
-                "Managed gateway health probe returned HTTP {}",
-                health.status
-            ),
-        ));
-    }
-    let health_payload: serde_json::Value =
-        serde_json::from_str(&health.body).map_err(|error| {
-            TypedError::new(
-                TypedErrorCode::GatewayUnavailable,
-                format!("Managed gateway returned invalid health JSON: {error}"),
-            )
-        })?;
-    if health_payload
-        .get("status")
-        .and_then(serde_json::Value::as_str)
-        != Some("ok")
-    {
-        return Err(TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            "Managed gateway health probe did not report ok",
-        ));
     }
 
-    let version_response =
-        http_get(config.port, "/api/version", None, config.health_timeout).await?;
-    if version_response.status != 200 {
-        return Err(TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            format!(
-                "Managed gateway version probe returned HTTP {}",
-                version_response.status
-            ),
-        ));
-    }
-    let version = parse_gateway_version(&version_response.body)?;
-    if version != config.expected_version {
-        return Err(TypedError::new(
-            TypedErrorCode::GatewayVersionMismatch,
-            format!(
-                "Managed gateway reported version '{version}', expected '{}'",
-                config.expected_version
-            ),
-        ));
+    pub fn new_container(config: ContainerGatewayConfig) -> Self {
+        Self {
+            inner: GatewaySupervisorInner::Container(Arc::new(
+                container::ContainerSupervisor::new(config),
+            )),
+        }
     }
 
-    let credentials = format!(
-        "{}:{}",
-        config.management_username.expose(),
-        config.management_password.expose()
-    );
-    let authorization = format!("Basic {}", base64_encode(credentials.as_bytes()));
-    let providers = http_get(
-        config.port,
-        "/api/providers",
-        Some(&authorization),
-        config.health_timeout,
-    )
-    .await?;
-    match providers.status {
-        200 => Ok(version),
-        401 | 403 => Err(TypedError::new(
-            TypedErrorCode::GatewayAuthFailed,
-            "Managed gateway rejected the configured management credentials",
-        )),
-        status => Err(TypedError::new(
-            TypedErrorCode::GatewayUnavailable,
-            format!("Managed gateway management probe returned HTTP {status}"),
-        )),
+    pub fn subscribe(&self) -> watch::Receiver<GatewayStatus> {
+        match &self.inner {
+            GatewaySupervisorInner::Process(supervisor) => supervisor.subscribe(),
+            GatewaySupervisorInner::Container(supervisor) => supervisor.subscribe(),
+        }
+    }
+
+    pub fn status(&self) -> GatewayStatus {
+        match &self.inner {
+            GatewaySupervisorInner::Process(supervisor) => supervisor.status(),
+            GatewaySupervisorInner::Container(supervisor) => supervisor.status(),
+        }
+    }
+
+    pub async fn start(&self) -> Result<(), TypedError> {
+        match &self.inner {
+            GatewaySupervisorInner::Process(supervisor) => supervisor.start().await,
+            GatewaySupervisorInner::Container(supervisor) => supervisor.start().await,
+        }
+    }
+
+    pub async fn restart(&self) -> Result<(), TypedError> {
+        match &self.inner {
+            GatewaySupervisorInner::Process(supervisor) => supervisor.restart().await,
+            GatewaySupervisorInner::Container(supervisor) => supervisor.restart().await,
+        }
+    }
+
+    pub async fn shutdown(&self) -> Result<(), TypedError> {
+        match &self.inner {
+            GatewaySupervisorInner::Process(supervisor) => supervisor.shutdown().await,
+            GatewaySupervisorInner::Container(supervisor) => supervisor.shutdown().await,
+        }
+    }
+
+    pub async fn sidecar_env(&self) -> Result<Vec<(String, String)>, TypedError> {
+        match &self.inner {
+            GatewaySupervisorInner::Process(supervisor) => {
+                Ok(supervisor.inner.config.sidecar_env())
+            }
+            GatewaySupervisorInner::Container(supervisor) => supervisor.sidecar_env().await,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{base64_encode, parse_gateway_version, redact_line};
-
-    #[test]
-    fn base64_encodes_basic_credentials() {
-        assert_eq!(base64_encode(b"admin:secret"), "YWRtaW46c2VjcmV0");
-        assert_eq!(base64_encode(b"a"), "YQ==");
-        assert_eq!(base64_encode(b"ab"), "YWI=");
-    }
-
-    #[test]
-    fn parses_supported_version_payload_shapes() {
-        assert_eq!(
-            parse_gateway_version(r#""v2.6.0""#).expect("string version"),
-            "v2.6.0"
-        );
-        assert_eq!(
-            parse_gateway_version(r#"{"version":"v2.6.0"}"#).expect("object version"),
-            "v2.6.0"
-        );
-    }
+    use super::redact_line;
 
     #[test]
     fn redacts_known_secret_values() {

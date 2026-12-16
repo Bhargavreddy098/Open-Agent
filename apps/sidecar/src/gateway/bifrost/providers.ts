@@ -8,6 +8,7 @@ import {
     validateProviderBaseURL,
     validateCustomProviderId,
     validateCustomBaseProvider,
+    parseEgressProxyUrl,
 } from "./schemas.ts"
 
 const buildNetworkConfig = (baseURL: string) => ({
@@ -22,6 +23,45 @@ const buildNetworkConfig = (baseURL: string) => ({
     max_conns_per_host: 10000,
 })
 
+const validateRequestPathOverrides = (raw: unknown): Record<string, string> | undefined => {
+    if (raw === undefined || raw === null) {
+        return undefined
+    }
+    if (typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("Invalid provider request path overrides")
+    }
+    const overrides: Record<string, string> = {}
+    for (const [requestType, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value !== "string") {
+            throw new Error("Invalid provider request path override")
+        }
+        const trimmed = value.trim()
+        if (
+            trimmed.length === 0 ||
+            /[\u0000-\u001f\u007f\\]/.test(trimmed) ||
+            trimmed.startsWith("//") ||
+            /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+        ) {
+            throw new Error("Unsafe provider request path override")
+        }
+        overrides[requestType] = trimmed.startsWith("/") ? trimmed : `/${trimmed}`
+    }
+    return overrides
+}
+
+const buildProxyConfig = (egressProxyUrl: string) => {
+    if (typeof egressProxyUrl !== "string" || egressProxyUrl.trim().length === 0) {
+        throw new Error("Egress guard proxy is required for a user-supplied provider endpoint")
+    }
+    const proxy = parseEgressProxyUrl(egressProxyUrl)
+    return {
+        type: "http",
+        url: proxy.url,
+        username: proxy.username,
+        password: proxy.password,
+    }
+}
+
 export const buildCreateProviderPayload = (
     input: BifrostCreateProviderInput,
 ): Readonly<Record<string, unknown>> => {
@@ -31,15 +71,21 @@ export const buildCreateProviderPayload = (
         return { provider }
     }
 
+    if (input.egressProxyUrl === undefined) {
+        throw new Error("Egress guard proxy is required for a custom provider base URL")
+    }
+
     return {
         provider,
         network_config: buildNetworkConfig(input.baseURL),
+        proxy_config: buildProxyConfig(input.egressProxyUrl),
     }
 }
 
 export const buildUpdateProviderPayload = (
     existing: Record<string, unknown>,
     baseURL: string,
+    egressProxyUrl: string,
     baseProvider?: "openai" | "anthropic",
 ): Readonly<Record<string, unknown>> => {
     const existingNetwork =
@@ -63,6 +109,7 @@ export const buildUpdateProviderPayload = (
             ...existingNetwork,
             ...buildNetworkConfig(baseURL),
         },
+        proxy_config: buildProxyConfig(egressProxyUrl),
     }
 
     if (baseProvider !== undefined) {
@@ -80,10 +127,16 @@ export const buildUpdateProviderPayload = (
                 ? (existingCustom.allowed_requests as Record<string, unknown>)
                 : {}
 
+        const pathOverrides = validateRequestPathOverrides(
+            existingCustom.request_path_overrides,
+        )
+        const { request_path_overrides: _overrides, ...customWithoutOverrides } = existingCustom
+
         payload.custom_provider_config = {
-            ...existingCustom,
+            ...customWithoutOverrides,
             base_provider_type: validateCustomBaseProvider(baseProvider),
             is_key_less: false,
+            ...(pathOverrides !== undefined ? { request_path_overrides: pathOverrides } : {}),
             allowed_requests: {
                 ...existingAllowed,
                 list_models: true,
@@ -107,6 +160,8 @@ export const buildCreateCustomProviderPayload = (
         input.baseProvider,
     )
 
+    const proxyConfig = buildProxyConfig(input.egressProxyUrl)
+
     return {
         provider,
 
@@ -123,5 +178,6 @@ export const buildCreateCustomProviderPayload = (
         },
 
         network_config: buildNetworkConfig(input.baseURL),
+        proxy_config: proxyConfig,
     }
 }

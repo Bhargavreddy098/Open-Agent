@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window};
+use gpui_kit::{App, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window};
 
+use crate::contracts::ProviderConnectionHealth;
 use crate::features::providers::connections_view::{
     AliasUpdated, AvailableModelsUpdated, CatalogRefreshRequested, ConnectedProvidersUpdated,
     ConnectionsView, ModelSelected,
@@ -144,6 +145,11 @@ impl ProviderPanel {
     /// The connections child, for tests that drive it directly.
     pub fn connections(&self) -> &Entity<ConnectionsView> {
         &self.connections
+    }
+
+    /// Secret-free health summary for the workspace Runtime section.
+    pub fn connection_health(&self, cx: &App) -> ProviderConnectionHealth {
+        self.connections.read(cx).state().health()
     }
 }
 

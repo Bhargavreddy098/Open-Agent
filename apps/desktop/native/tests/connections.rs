@@ -5,7 +5,8 @@
 //! spawned.
 
 use openagent_native::contracts::{
-    ConnectionInput, ProviderConnection, ProviderConnectionsResponse, SidecarConnection, TypedError,
+    ConnectionInput, ProviderConnection, ProviderConnectionsResponse, SidecarConnection,
+    TypedError, is_valid_custom_base_url,
 };
 use openagent_native::transport::{
     ConnectionProvider, TransportErrorCode, connect_provider, delete_connection,
@@ -315,6 +316,62 @@ fn a_connection_conflict_maps_to_a_typed_http_error() {
         assert_eq!(error.status, Some(409));
         assert!(error.message.contains("CONNECTION_CONFLICT"));
     });
+}
+
+#[test]
+fn custom_base_url_accepts_provider_origins_and_path_prefixes() {
+    for valid in [
+        "https://api.tokenrouter.com",
+        "https://api.tokenrouter.com/",
+        "https://api.tokenrouter.com/v1",
+        "https://gateway.example.com/openai",
+        "https://gateway.example.com/proxy/v2/",
+        "https://8.8.8.8",
+        "https://[2606:4700:4700::1111]",
+    ] {
+        assert!(is_valid_custom_base_url(valid), "expected valid: {valid}");
+    }
+}
+
+#[test]
+fn custom_base_url_rejects_prohibited_components_and_destinations() {
+    for invalid in [
+        "",
+        "not-a-url",
+        "http://api.tokenrouter.com",
+        "ftp://api.tokenrouter.com",
+        "https://user:password@api.tokenrouter.com",
+        "https://api.tokenrouter.com?token=secret",
+        "https://api.tokenrouter.com#fragment",
+        "https://api.tokenrouter.com:badport",
+        "https://",
+        "https://.example.com",
+        "https://exa_mple.com",
+        "https://localhost",
+        "https://api.localhost",
+        "https://host.docker.internal",
+        "https://metadata.google.internal",
+        "https://printer.local",
+        "https://intranet",
+        "https://127.0.0.1",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://192.168.1.1",
+        "https://169.254.169.254",
+        "https://100.100.100.200",
+        "https://0.0.0.0",
+        "https://[::1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://[fd00:ec2::254]",
+        "https://[fe80::1]",
+        "https://[2001:db8::1]",
+        "https://api.tokenrouter.com /v1",
+    ] {
+        assert!(
+            !is_valid_custom_base_url(invalid),
+            "expected invalid: {invalid}"
+        );
+    }
 }
 
 #[test]

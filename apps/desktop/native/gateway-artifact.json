@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "mode": "container",
+  "version": "v2.6.0",
+  "image": {
+    "repository": "maximhq/bifrost",
+    "tag": "v2.6.0",
+    "digest": "sha256:5968d007ba4f74ee01bc4ceb071decb9927a0b7bb43dbb9072208f75e2d522e3",
+    "reference": "maximhq/bifrost@sha256:5968d007ba4f74ee01bc4ceb071decb9927a0b7bb43dbb9072208f75e2d522e3",
+    "platform": {
+      "os": "linux",
+      "architecture": "amd64"
+    },
+    "user": "1000:0",
+    "exposedPort": 8080,
+    "dataVolume": "/app/data",
+    "entrypoint": [
+      "/app/docker-entrypoint.sh"
+    ],
+    "command": [
+      "/app/main"
+    ]
+  },
+  "source": {
+    "repository": "https://github.com/maximhq/bifrost",
+    "tag": "transports/v2.6.0",
+    "commit": "172617bb045c6f43d697843c115e64f0155ed143"
+  },
+  "compatibility": {
+    "minDockerVersion": "20.10.0",
+    "platforms": [
+      "windows-x64"
+    ]
+  },
+  "data": {
+    "directory": "gateway/data"
+  }
+}

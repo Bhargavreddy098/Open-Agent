@@ -16,6 +16,7 @@ use crate::contracts::{
     SidecarConnection, SidecarLifecycleState, TypedError, TypedErrorCode, VaultState, VaultStatus,
     sanitize_detail,
 };
+use crate::platform::gateway::container::ContainerGatewayConfig;
 use crate::platform::gateway::{GatewayLaunchConfig, GatewayStartupPlan, GatewaySupervisor};
 use crate::platform::keychain::{OsKeyringSecretStore, SecretStore};
 use crate::platform::supervisor::{SidecarLaunchConfig, SidecarSupervisor};
@@ -25,7 +26,7 @@ use crate::platform::vault::VaultServer;
 const CHILD_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long a graceful exit waits for the managed gateway to exit.
-const GATEWAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const GATEWAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// How long a graceful exit waits for the vault listener to close.
 const VAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -61,6 +62,17 @@ impl HostRuntime {
         Self::launch_with_startup_plan(config, plan)
     }
 
+    /// Starts the host with an explicit managed container gateway (tests/live).
+    pub fn launch_with_container_gateway(
+        config: SidecarLaunchConfig,
+        gateway: ContainerGatewayConfig,
+    ) -> Result<Arc<Self>, TypedError> {
+        Self::launch_with_startup_plan(
+            config,
+            GatewayStartupPlan::ManagedContainer(Box::new(gateway)),
+        )
+    }
+
     /// Launches with the launch plan discovered from the running executable.
     pub fn launch_default() -> Result<Arc<Self>, TypedError> {
         Self::launch_with_startup_plan(
@@ -89,8 +101,18 @@ impl HostRuntime {
         let supervisor = Arc::new(SidecarSupervisor::new(config));
         let (gateway, initial_gateway) = match gateway_plan {
             GatewayStartupPlan::Managed(config) => {
-                supervisor.attach_gateway_env(config.sidecar_env());
+                supervisor.attach_gateway_env(Vec::new(), true);
                 let gateway = Arc::new(GatewaySupervisor::new(config));
+                let status = GatewayStatus {
+                    mode: GatewayMode::Managed,
+                    state: GatewayLifecycleState::Starting,
+                    ..Default::default()
+                };
+                (Some(gateway), status)
+            }
+            GatewayStartupPlan::ManagedContainer(config) => {
+                supervisor.attach_gateway_env(Vec::new(), true);
+                let gateway = Arc::new(GatewaySupervisor::new_container(*config));
                 let status = GatewayStatus {
                     mode: GatewayMode::Managed,
                     state: GatewayLifecycleState::Starting,
@@ -107,15 +129,18 @@ impl HostRuntime {
                 },
             ),
             GatewayStartupPlan::Disabled => (None, GatewayStatus::default()),
-            GatewayStartupPlan::Unavailable(error) => (
-                None,
-                GatewayStatus {
-                    mode: GatewayMode::Managed,
-                    state: GatewayLifecycleState::Error,
-                    last_error: Some(error.to_string()),
-                    ..Default::default()
-                },
-            ),
+            GatewayStartupPlan::Unavailable(error) => {
+                supervisor.attach_gateway_env(Vec::new(), true);
+                (
+                    None,
+                    GatewayStatus {
+                        mode: GatewayMode::Managed,
+                        state: GatewayLifecycleState::Error,
+                        last_error: Some(error.to_string()),
+                        ..Default::default()
+                    },
+                )
+            }
         };
 
         let host = Arc::new(Self {
@@ -232,15 +257,24 @@ impl HostRuntime {
                     tokio::time::timeout(GATEWAY_SHUTDOWN_TIMEOUT, gateway.shutdown()).await
                 });
                 let mut status = gateway.status();
-                status.state = GatewayLifecycleState::Stopped;
-                status.port = None;
-                status.version = None;
                 match outcome {
-                    Ok(Ok(())) => status.last_error = None,
-                    Ok(Err(error)) => status.last_error = Some(error.message),
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        if status.last_error.is_none() {
+                            status.last_error = Some(error.message);
+                        }
+                        if status.state == GatewayLifecycleState::Stopped {
+                            status.state = GatewayLifecycleState::CleanupPending;
+                        }
+                    }
                     Err(_) => {
-                        status.last_error =
-                            Some("Timed out waiting for the managed gateway to exit".to_owned());
+                        if status.state != GatewayLifecycleState::Stopped {
+                            status.state = GatewayLifecycleState::CleanupPending;
+                        }
+                        status.last_error = Some(
+                            "Timed out waiting for the managed gateway shutdown to complete"
+                                .to_owned(),
+                        );
                     }
                 }
                 if let Some(error) = status.last_error.as_mut() {
@@ -315,10 +349,18 @@ impl HostRuntime {
             }
         }
 
-        if let Some(gateway) = self.gateway.clone()
-            && let Err(error) = gateway.start().await
-        {
-            eprintln!("[host] managed gateway failed to start: {error}");
+        if let Some(gateway) = self.gateway.clone() {
+            match gateway.start().await {
+                Ok(()) => match gateway.sidecar_env().await {
+                    Ok(env) => self.supervisor.attach_gateway_env(env, true),
+                    Err(error) => {
+                        eprintln!("[host] managed gateway environment unavailable: {error}");
+                    }
+                },
+                Err(error) => {
+                    eprintln!("[host] managed gateway failed to start: {error}");
+                }
+            }
         }
 
         if let Err(error) = self.supervisor.start().await {

@@ -327,6 +327,7 @@ struct SupervisorInner {
     config: SidecarLaunchConfig,
     vault: StdMutex<Option<Arc<VaultServer>>>,
     gateway_env: StdMutex<Vec<(String, String)>>,
+    disable_env_file: StdMutex<bool>,
     lifecycle_lock: Mutex<()>,
     active_child: Mutex<Option<ActiveChildHandle>>,
     view: RwLock<SupervisorView>,
@@ -349,6 +350,7 @@ impl SidecarSupervisor {
                 config,
                 vault: StdMutex::new(None),
                 gateway_env: StdMutex::new(Vec::new()),
+                disable_env_file: StdMutex::new(false),
                 lifecycle_lock: Mutex::new(()),
                 active_child: Mutex::new(None),
                 view: RwLock::new(SupervisorView {
@@ -371,9 +373,12 @@ impl SidecarSupervisor {
 
     /// Supplies the managed gateway loopback endpoint and scoped management
     /// credentials to every sidecar child. Empty when the gateway is external.
-    pub fn attach_gateway_env(&self, env: Vec<(String, String)>) {
+    pub fn attach_gateway_env(&self, env: Vec<(String, String)>, disable_env_file: bool) {
         if let Ok(mut slot) = self.inner.gateway_env.lock() {
             *slot = env;
+        }
+        if let Ok(mut slot) = self.inner.disable_env_file.lock() {
+            *slot = disable_env_file;
         }
     }
 
@@ -507,9 +512,24 @@ impl SidecarSupervisor {
         reset_restart_count: bool,
     ) -> Result<SidecarConnection, TypedError> {
         let token = generate_session_token()?;
+        let mut args = self.inner.config.args.clone();
+        let disable_env_file = self
+            .inner
+            .disable_env_file
+            .lock()
+            .ok()
+            .map(|value| *value)
+            .unwrap_or(false);
+        if disable_env_file {
+            if let Some(index) = args.iter().position(|argument| argument == "run") {
+                args.insert(index + 1, "--no-env-file".to_owned());
+            } else {
+                args.insert(0, "--no-env-file".to_owned());
+            }
+        }
         let mut command = Command::new(&self.inner.config.program);
         command
-            .args(&self.inner.config.args)
+            .args(&args)
             .env("OPENAGENT_SIDECAR_TOKEN", &token)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -529,11 +549,18 @@ impl SidecarSupervisor {
             .ok()
             .map(|env| env.clone())
             .unwrap_or_default();
-        if !gateway_env.is_empty() {
-            command.env_remove("BIFROST_VIRTUAL_KEY");
-            for (key, value) in gateway_env {
-                command.env(key, value);
+        let managed_gateway = disable_env_file || !gateway_env.is_empty();
+        if managed_gateway {
+            for (key, _) in std::env::vars_os() {
+                if let Some(name) = key.to_str()
+                    && (name.starts_with("BIFROST_") || name == "OPENAGENT_GATEWAY_ID")
+                {
+                    command.env_remove(&key);
+                }
             }
+        }
+        for (key, value) in gateway_env {
+            command.env(key, value);
         }
 
         if std::env::var(ENV_ENABLE_FIXTURE_TOOL).ok().as_deref() == Some("1") {

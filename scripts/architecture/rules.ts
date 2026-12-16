@@ -1165,7 +1165,7 @@ function evaluateNativeDesktopRules(
                 line: i + 1,
                 edge: { fromLayer: 'native-desktop', toLayerOrClass: 'process-spawn', specifier: 'Command::new', kind: 'rust-symbol' },
                 message: 'Unallowlisted child-process spawn in native desktop Rust source',
-                remediation: 'Restrict Command::new to allowlisted platform/supervisor.rs, platform/gateway.rs, and platform/browser.rs.',
+                remediation: 'Restrict Command::new to allowlisted platform/supervisor.rs, platform/gateway.rs, platform/gateway/container.rs, platform/browser.rs, and the live gateway container test.',
               }),
             )
           }

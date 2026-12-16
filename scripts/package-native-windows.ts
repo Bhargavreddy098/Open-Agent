@@ -18,6 +18,7 @@ import { join, relative, resolve } from "node:path"
  *
  *   <out>/openagent-native.exe     release executable with the embedded icon
  *   <out>/sidecar/main.js          single-file Bun bundle of apps/sidecar
+ *   <out>/gateway/artifact.json    pinned managed Bifrost image manifest
  *   <out>/LAUNCH.txt               prerequisites and launch instructions
  *   <out>/manifest.json            revision, tool versions and file hashes
  *
@@ -35,6 +36,8 @@ const ROOT = process.cwd()
 const NATIVE_DIR = join(ROOT, "apps", "desktop", "native")
 const SIDECAR_ENTRY = join(ROOT, "apps", "sidecar", "src", "main.ts")
 const RELEASE_EXE = join(NATIVE_DIR, "target", "release", "openagent-native.exe")
+const GATEWAY_ARTIFACT_SOURCE = join(NATIVE_DIR, "gateway-artifact.json")
+const GATEWAY_ARTIFACT_ENTRY = "gateway/artifact.json"
 const DEFAULT_OUT = join(ROOT, "dist", "native-windows")
 
 const parseArgs = (argv: ReadonlyArray<string>): PackageOptions => {
@@ -78,6 +81,40 @@ const capture = (command: ReadonlyArray<string>, cwd: string): string => {
 const sha256 = (path: string): string =>
   createHash("sha256").update(readFileSync(path)).digest("hex")
 
+const validateGatewayArtifact = (path: string): void => {
+  if (!existsSync(path)) {
+    throw new Error(`Missing managed gateway artifact manifest: ${GATEWAY_ARTIFACT_SOURCE}`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"))
+  } catch {
+    throw new Error("Managed gateway artifact manifest is not valid JSON")
+  }
+  const manifest = parsed as Record<string, unknown>
+  const image = manifest.image as Record<string, unknown> | undefined
+  const compatibility = manifest.compatibility as Record<string, unknown> | undefined
+  const platforms = compatibility?.platforms
+  const digest = image?.digest
+  const reference = image?.reference
+  const repository = image?.repository
+  const version = manifest.version
+  const pinned =
+    manifest.schemaVersion === 1 &&
+    manifest.mode === "container" &&
+    typeof version === "string" &&
+    version.startsWith("v") &&
+    typeof repository === "string" &&
+    typeof digest === "string" &&
+    /^sha256:[a-f0-9]{64}$/.test(digest) &&
+    reference === `${repository}@${digest}` &&
+    Array.isArray(platforms) &&
+    platforms.includes("windows-x64")
+  if (!pinned) {
+    throw new Error("Managed gateway artifact manifest is missing a pinned digest or platform")
+  }
+}
+
 const launchText = `OpenAgent (native GPUI Kit shell) — Windows launch notes
 ==========================================================
 
@@ -89,6 +126,7 @@ What is in this folder
     openagent-native.exe   the GPUI Kit desktop shell; the app icon and version
                            resource are embedded in the executable
     sidecar/main.js        the Bun sidecar bundled into one file
+    gateway/artifact.json  pinned managed Bifrost container digest and provenance
     manifest.json          revision, tool versions and file hashes
     LAUNCH.txt             this file
 
@@ -98,7 +136,10 @@ Prerequisites
 2. Bun 1.4.x on PATH, or set OPENAGENT_BUN_PATH to bun.exe.
    The app does not embed a JavaScript runtime; without Bun the window
    still opens and Settings > Runtime shows the missing-prerequisite error.
-3. No WebView2, no Tauri, no .NET runtime is used or required.
+3. Docker Desktop or Kiri with Linux container support for the managed
+   Bifrost gateway, or set OPENAGENT_DOCKER_PATH to docker.exe. The pinned
+   gateway image is pulled by immutable digest when it is absent locally.
+4. No WebView2, no Tauri, no .NET runtime is used or required.
 
 Launch
 ------
@@ -112,6 +153,7 @@ Optional environment
     OPENAGENT_DATA_DIR=<dir>       overrides %LOCALAPPDATA% for preferences
     OPENAGENT_BUN_PATH=<bun.exe>   explicit Bun executable
     OPENAGENT_SIDECAR_ENTRY=<file> explicit sidecar entry (default: sidecar/main.js)
+    OPENAGENT_GATEWAY_MODE=external explicit opt-in for an operator-run Bifrost gateway
     OPENAGENT_VAULT_TOKEN / OPENAGENT_SIDECAR_TOKEN are generated per launch.
 
 Where things live
@@ -161,6 +203,7 @@ const main = (): void => {
 
   rmSync(options.outDir, { recursive: true, force: true })
   mkdirSync(join(options.outDir, "sidecar"), { recursive: true })
+  mkdirSync(join(options.outDir, "gateway"), { recursive: true })
 
   const stagedExe = join(options.outDir, "openagent-native.exe")
   copyFileSync(RELEASE_EXE, stagedExe)
@@ -170,9 +213,17 @@ const main = (): void => {
     ROOT,
   )
 
+  validateGatewayArtifact(GATEWAY_ARTIFACT_SOURCE)
+  copyFileSync(GATEWAY_ARTIFACT_SOURCE, join(options.outDir, GATEWAY_ARTIFACT_ENTRY))
+
   writeFileSync(join(options.outDir, "LAUNCH.txt"), launchText, "utf8")
 
-  const files = ["openagent-native.exe", "sidecar/main.js", "LAUNCH.txt"].map((entry) => {
+  const files = [
+    "openagent-native.exe",
+    "sidecar/main.js",
+    GATEWAY_ARTIFACT_ENTRY,
+    "LAUNCH.txt",
+  ].map((entry) => {
     const full = join(options.outDir, entry)
     return {
       path: entry,

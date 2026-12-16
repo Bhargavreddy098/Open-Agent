@@ -143,9 +143,10 @@ export const parseRecord = (value: unknown): ProviderConnectionRecord => {
     "updatedAt",
     "pending",
     "stale",
+    "gatewayId",
   ])
 
-  const { id, status, modelIds, createdAt, updatedAt, pending, stale } = value
+  const { id, status, modelIds, createdAt, updatedAt, pending, stale, gatewayId } = value
   const identity = parseProviderIdentity(value)
 
   assertValid(value.kind === identity.kind && typeof id === "string" && /^[a-f0-9-]{36}$/.test(id))
@@ -163,6 +164,10 @@ export const parseRecord = (value: unknown): ProviderConnectionRecord => {
     assertAllowedObject(pending, CREDENTIAL_REF_FIELDS)
   }
   assertValid(stale === undefined || typeof stale === "boolean")
+  assertValid(
+    gatewayId === undefined ||
+      (typeof gatewayId === "string" && /^[a-f0-9]{32}$/.test(gatewayId)),
+  )
 
   return {
     ...identity,
@@ -173,6 +178,7 @@ export const parseRecord = (value: unknown): ProviderConnectionRecord => {
     updatedAt,
     modelIds: validateModelPermissions(modelIds, true),
     ...(stale ? { stale } : {}),
+    ...(gatewayId !== undefined ? { gatewayId } : {}),
     ...(pending ? { pending: parseCredentialRef(pending) } : {}),
   }
 }

@@ -300,6 +300,12 @@ fn about_dialog_opens_and_escape_dismisses_it(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("nav-settings", cx);
         window.render_frame(cx);
+        window.scroll(
+            "runtime-host",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+            cx,
+        );
+        window.render_frame(cx);
         window.click("about", cx);
     })
     .unwrap();
@@ -373,7 +379,9 @@ fn status_exposes_an_accessible_name(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_runtime_panel_fits_minimum_window_and_shows_host_error(cx: &mut TestAppContext) {
+fn settings_runtime_panel_shows_distinct_readiness_and_diagnostics_at_minimum_window(
+    cx: &mut TestAppContext,
+) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
@@ -402,16 +410,83 @@ fn settings_runtime_panel_fits_minimum_window_and_shows_host_error(cx: &mut Test
         let runtime = window.find("runtime-status");
         assert_eq!(runtime.role(), Some(gpui_kit::Role::Status));
         let label = runtime.label().expect("runtime status label");
+        assert!(label.contains("Host Failed: Bun runtime not found on PATH"));
+        assert!(label.contains("Vault bridge Stopped"));
         assert!(label.contains("Sidecar Failed: Bun runtime not found on PATH"));
+        assert!(label.contains("Gateway management Not configured"));
+        assert!(label.contains("Gateway inference Not configured"));
+        assert!(label.contains("Provider connections Unavailable"));
+
+        assert_eq!(
+            window.find("runtime-host").label(),
+            Some("Host Failed: Bun runtime not found on PATH")
+        );
+        assert_eq!(
+            window.find("runtime-vault").label(),
+            Some("Vault bridge Stopped")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-management").label(),
+            Some("Gateway management Not configured")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-inference").label(),
+            Some("Gateway inference Not configured")
+        );
+        assert_eq!(
+            window.find("runtime-provider-connections").label(),
+            Some("Provider connections Unavailable")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-id").label(),
+            Some("Gateway ID Not assigned")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-port").label(),
+            Some("Port Not bound")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-version").label(),
+            Some("Version Unknown")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-restarts").label(),
+            Some("Gateway restarts 0")
+        );
+        assert_eq!(
+            window.find("runtime-gateway-last-error").label(),
+            Some("Gateway last error None")
+        );
+        assert_eq!(
+            window.find("runtime-sidecar-last-error").label(),
+            Some("Sidecar last error Bun runtime not found on PATH")
+        );
 
         let viewport = window.viewport_size();
-        for id in ["runtime-status", "restart-sidecar", "about"] {
+        for id in [
+            "runtime-status",
+            "runtime-gateway-management",
+            "runtime-gateway-inference",
+            "runtime-provider-connections",
+        ] {
             let bounds = window.find(id).bounds();
             assert!(
-                bounds.right() <= viewport.width && bounds.bottom() <= viewport.height,
-                "{id} should stay inside the 720x520 settings viewport"
+                bounds.right() <= viewport.width,
+                "{id} should stay inside the 720x520 settings width"
             );
         }
+
+        window.scroll(
+            "runtime-host",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.))),
+            cx,
+        );
+        window.render_frame(cx);
+        let about = window.find("about").bounds();
+        assert!(
+            about.top() >= px(0.) && about.bottom() <= viewport.height,
+            "scrolling the settings content reaches the About action"
+        );
     })
     .unwrap();
 }

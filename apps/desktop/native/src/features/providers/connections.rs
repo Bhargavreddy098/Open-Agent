@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use crate::contracts::{ConnectionInput, DiscoveredModelCatalog, ProviderConnection};
+use crate::contracts::{
+    ConnectionInput, DiscoveredModelCatalog, ProviderConnection, ProviderConnectionHealth,
+};
 use crate::platform::host::HostRuntime;
 use crate::transport::{self, TransportError};
 
@@ -192,6 +194,44 @@ impl ConnectionsState {
             _ => &[],
         }
     }
+
+    /// Summarizes the saved connections for status surfaces without exposing credentials.
+    pub fn health(&self) -> ProviderConnectionHealth {
+        let rows = match &self.load {
+            ConnectionsLoad::Idle => return ProviderConnectionHealth::NotLoaded,
+            ConnectionsLoad::Loading => return ProviderConnectionHealth::Loading,
+            ConnectionsLoad::Failed(error) => {
+                return ProviderConnectionHealth::Failed(error.clone());
+            }
+            ConnectionsLoad::Loaded(rows) => rows,
+        };
+        let mut healthy = 0_usize;
+        let mut stale = 0_usize;
+        let mut recovery = 0_usize;
+        let mut in_progress = 0_usize;
+        let mut disconnected = 0_usize;
+        for connection in rows {
+            if connection.cleanup_pending || connection.status == "recovery-required" {
+                recovery += 1;
+            } else if connection.status == "connected" && connection.stale {
+                stale += 1;
+            } else if connection.status == "connected" {
+                healthy += 1;
+            } else if connection.status == "disconnected" {
+                disconnected += 1;
+            } else {
+                in_progress += 1;
+            }
+        }
+        ProviderConnectionHealth::Summary {
+            total: rows.len(),
+            healthy,
+            stale,
+            recovery,
+            in_progress,
+            disconnected,
+        }
+    }
 }
 
 /// Renders a transport failure as one short, secret-free sentence.
@@ -230,5 +270,63 @@ pub fn describe_connection_error(error: &TransportError) -> String {
             "The connection dropped before the result was confirmed. Reload providers before retrying."
                 .to_owned()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connection(
+        id: &str,
+        status: &str,
+        stale: bool,
+        cleanup_pending: bool,
+    ) -> ProviderConnection {
+        ProviderConnection {
+            id: id.to_owned(),
+            provider_id: id.to_owned(),
+            display_name: id.to_owned(),
+            kind: "custom".to_owned(),
+            status: status.to_owned(),
+            model_ids: vec!["model".to_owned()],
+            stale,
+            cleanup_pending,
+        }
+    }
+
+    #[test]
+    fn health_classifies_connection_lifecycle_without_credentials() {
+        let mut state = ConnectionsState::default();
+        assert_eq!(state.health(), ProviderConnectionHealth::NotLoaded);
+
+        state.load = ConnectionsLoad::Loading;
+        assert_eq!(state.health(), ProviderConnectionHealth::Loading);
+
+        state.load = ConnectionsLoad::Failed("offline".to_owned());
+        assert_eq!(
+            state.health(),
+            ProviderConnectionHealth::Failed("offline".to_owned())
+        );
+
+        state.load = ConnectionsLoad::Loaded(vec![
+            connection("healthy", "connected", false, false),
+            connection("stale", "connected", true, false),
+            connection("recover", "disconnected", false, true),
+            connection("recovery", "recovery-required", false, false),
+            connection("connecting", "connecting", false, false),
+            connection("off", "disconnected", false, false),
+        ]);
+        assert_eq!(
+            state.health(),
+            ProviderConnectionHealth::Summary {
+                total: 6,
+                healthy: 1,
+                stale: 1,
+                recovery: 2,
+                in_progress: 1,
+                disconnected: 1,
+            }
+        );
     }
 }

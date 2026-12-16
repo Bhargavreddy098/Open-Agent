@@ -140,7 +140,7 @@ impl ConnectionsView {
         let custom_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("Display name (e.g. My Gateway)"));
         let custom_base_url =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com/v1"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.tokenrouter.com"));
         let alias_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Custom display name"));
         Self {
@@ -421,7 +421,8 @@ impl ConnectionsView {
                 }
                 if !is_valid_custom_base_url(&base_url) {
                     self.state.error = Some(
-                        "Enter a valid https:// base URL without query or credentials.".to_owned(),
+                        "Enter a valid https:// provider origin without query, credentials or local addresses."
+                            .to_owned(),
                     );
                     cx.notify();
                     return;
@@ -452,7 +453,8 @@ impl ConnectionsView {
                 let base_url = self.custom_base_url.read(cx).value().trim().to_owned();
                 if !base_url.is_empty() && !is_valid_custom_base_url(&base_url) {
                     self.state.error = Some(
-                        "Enter a valid https:// base URL without query or credentials.".to_owned(),
+                        "Enter a valid https:// provider origin without query, credentials or local addresses."
+                            .to_owned(),
                     );
                     cx.notify();
                     return;
@@ -1108,11 +1110,19 @@ impl ConnectionsView {
                     ),
                 )
                 .child(
-                    v_flex().gap_1().child(field_label("Base URL")).child(
-                        Input::new(&self.custom_base_url)
-                            .id("custom-provider-base-url")
-                            .aria_label("Base URL"),
-                    ),
+                    v_flex()
+                        .gap_1()
+                        .child(field_label("Base URL (provider origin)"))
+                        .child(
+                            Input::new(&self.custom_base_url)
+                                .id("custom-provider-base-url")
+                                .aria_label("Base URL (provider origin)"),
+                        )
+                        .child(
+                            div().text_xs().child(
+                                "Use the provider origin, for example https://api.tokenrouter.com. Do not append /v1 unless your provider documents it.",
+                            ),
+                        ),
                 )
                 .child(
                     v_flex().gap_1().child(field_label("API key")).child(
@@ -1135,11 +1145,16 @@ impl ConnectionsView {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(field_label("Base URL (optional)"))
+                        .child(field_label("Base URL (provider origin, optional)"))
                         .child(
                             Input::new(&self.custom_base_url)
                                 .id("connection-base-url")
-                                .aria_label("Base URL (optional)"),
+                                .aria_label("Base URL (provider origin, optional)"),
+                        )
+                        .child(
+                            div().text_xs().child(
+                                "Leave empty to use the provider default. Overrides use the provider origin, not /v1.",
+                            ),
                         ),
                 )
                 .into_any_element()

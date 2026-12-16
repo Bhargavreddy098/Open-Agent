@@ -11,6 +11,7 @@ import { handleConnectionRoutes } from "./connection-routes.ts"
 import { loadProviderCatalog, managementClient } from "./gateway/catalog-service.ts"
 import { ProviderConnectionService } from "./gateway/connection-service.ts"
 import { SqliteConnectionStore } from "./gateway/connection-store.ts"
+import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard.ts"
 import { sendError, sendJson, type SidecarErrorResponse } from "./http.ts"
 import { handleLifecycleRoutes } from "./lifecycle-routes.ts"
 import { LifecycleStore } from "./lifecycle-store.ts"
@@ -399,14 +400,31 @@ export const startSidecarServer = async (
 
   let store: SqliteConnectionStore | undefined
   let connections: ProviderConnectionService | undefined
+  let egressGuard: EgressGuardHandle | undefined
   try {
-    const gateway = managementClient(options.gatewayManagementEnv ?? process.env, options.fetchImpl)
+    const gatewayEnv = options.gatewayManagementEnv ?? process.env
+    const gateway = managementClient(gatewayEnv, options.fetchImpl)
     if (gateway) {
       const vault = resolveSecretVault(options)
+      const gatewayIdentity = gatewayEnv.OPENAGENT_GATEWAY_ID?.trim() || undefined
+      if (gatewayIdentity !== undefined && !/^[a-f0-9]{32}$/.test(gatewayIdentity)) {
+        throw new Error("Invalid managed gateway identity")
+      }
+      egressGuard = await startEgressGuard()
+      const proxyHost = gatewayIdentity ? "host.docker.internal" : "127.0.0.1"
+      const egressProxyUrl = egressGuard.proxyUrl(proxyHost)
       store = new SqliteConnectionStore(databasePath)
-      connections = new ProviderConnectionService(store, gateway, vault)
+      connections = new ProviderConnectionService(
+        store,
+        gateway,
+        vault,
+        gatewayIdentity ? { kind: "managed", id: gatewayIdentity } : { kind: "external" },
+        egressProxyUrl,
+      )
     }
   } catch {
+    await egressGuard?.close()
+    egressGuard = undefined
     console.error("Provider management or secure storage unavailable")
   }
 
@@ -463,6 +481,7 @@ export const startSidecarServer = async (
       } finally {
         try {
           await server.stop(true)
+          await egressGuard?.close()
           store?.close()
           lifecycle.close()
         } finally {
