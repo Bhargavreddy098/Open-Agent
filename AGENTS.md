@@ -40,6 +40,26 @@ Every agent implementing or modifying any feature in `apps/desktop/native`, `app
 ### 4. Preserve Constitutional & Architecture Gates
 - Keep all existing boundaries active: `scripts/lint.ts`, `scripts/skills/check.ts`, `scripts/architecture/check.ts`, the `apps/desktop/native` GPUI Kit isolation rules (`DEP-DENY-10/11/12`), the native web-file ban, and zero raw secret retention.
 
+## Mandatory Backend Skill Activation Matrix (`packages/ai`, `apps/sidecar`, `integrations/freehand`, `scripts/`)
+
+**Strict Style Enforcement:** Every coding agent implementing, refactoring, or reviewing backend code MUST load the task-appropriate skills below **before editing** and write code strictly in the style, architecture, and security boundaries defined in those skills and the `Mandatory Human-Style Coding Standard` above. Load only the skills relevant to the current task.
+
+| Task Area | Load These Skills First (`.agents/skills/<name>/SKILL.md`) |
+|---|---|
+| **AI SDK development (`packages/ai`)** | `openagent-ts-architecture`, `openagent-effect-ai-sdk`, `typescript-strict`, `typescript-publish-types`, `api-and-interface-design`, `source-driven-development`; plus `packages/ai/node_modules/effect/AGENTS.md` |
+| **Sidecar HTTP/SSE development** | `openagent-ts-architecture`, `openagent-bun-runtime`, `api-and-interface-design`, `typescript-strict` |
+| **Bifrost management & inference** | `openagent-bifrost-gateway`, `openagent-ts-architecture`, `openagent-backend-security`, `source-driven-development` |
+| **Provider connections & model discovery** | `openagent-bifrost-gateway`, `openagent-sqlite-durability`, `openagent-backend-security`, `openagent-bun-runtime` |
+| **SQLite persistence (`bun:sqlite`)** | `openagent-sqlite-durability`, `openagent-ts-architecture`, `deprecation-and-migration` |
+| **Credential & authorization boundaries** | `openagent-backend-security`, `security-and-hardening`, `openagent-ts-architecture` |
+| **Freehand worker & ACP** | `openagent-freehand-acp`, `openagent-backend-security`, `openagent-bun-runtime`, `source-driven-development` |
+| **Sandbox & workspace execution** | `openagent-backend-security`, `openagent-bun-runtime`, `security-and-hardening` |
+| **Backend testing** | `openagent-backend-verification`, `test-driven-development`, `debugging-and-error-recovery` |
+| **Security review** | `openagent-backend-security`, `security-and-hardening`, `code-review-and-quality` |
+| **Performance optimization** | `performance-optimization`, `openagent-sqlite-durability`, `openagent-bun-runtime`, `observability-and-instrumentation` |
+| **Production release** | `openagent-backend-verification`, `shipping-and-launch`, `observability-and-instrumentation`, `code-review-and-quality`, `code-simplification`, `incremental-implementation` |
+| **Effect v3 → v4 verification** | `effect-v3-to-v4` (when checking legacy Effect v3 APIs against installed `effect@4.2.1`) |
+
 ## Modular Architecture (Constitution Core VIII)
 
 - **Responsibility over file count**: Modules are defined by responsibility, ownership, public interface, and dependency direction — not by file size or arbitrary line-count limits. Splitting a large file into many smaller files without establishing those boundaries MUST NOT be presented or accepted as an architectural improvement.

@@ -11,7 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 export interface SkillViolation {
   ruleId: string
@@ -23,6 +23,7 @@ export interface SkillViolation {
 export interface SkillCheckReport {
   exitCode: 0 | 1
   checkedSkills: number
+  checkedCustomSkills: number
   checkedGuides: number
   checkedLicenses: number
   checkedInstructions: number
@@ -51,6 +52,16 @@ interface ManifestSkill {
   folderHash: string
 }
 
+interface ManifestCustomSkill {
+  name: string
+  origin: string
+  owner: string
+  license: string
+  skillPath: string
+  requiredReferences: string[]
+  folderHash: string
+}
+
 interface ManifestFileHash {
   path: string
   sha256Lf: string
@@ -65,6 +76,7 @@ interface SkillsManifest {
   schemaVersion?: number
   hashAlgorithm?: string
   requiredSkills?: ManifestSkill[]
+  customSkills?: ManifestCustomSkill[]
   requiredGuides?: ManifestFileHash[]
   licenseFiles?: ManifestFileHash[]
   instructionFiles?: ManifestInstructionCheck[]
@@ -136,9 +148,128 @@ function readTextSmart(filePath: string): string {
   return buf.toString('utf8')
 }
 
+interface ParsedFrontmatter {
+  name?: string
+  description?: string
+  license?: string
+}
+
+function parseYamlFrontmatter(markdown: string): ParsedFrontmatter | null {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown)
+  if (!match || match[1] === undefined) {
+    return null
+  }
+  const block = match[1]
+  const lines = block.split(/\r?\n/)
+  const out: ParsedFrontmatter = {}
+  let currentKey: keyof ParsedFrontmatter | null = null
+  const multilineLines: string[] = []
+
+  const flushMultiline = (): void => {
+    if (currentKey && multilineLines.length > 0) {
+      out[currentKey] = multilineLines.join(' ').trim()
+    }
+    currentKey = null
+    multilineLines.length = 0
+  }
+
+  for (const line of lines) {
+    const keyMatch = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    if (keyMatch && !line.startsWith(' ') && !line.startsWith('\t')) {
+      flushMultiline()
+      const key = keyMatch[1]
+      const rawValue = (keyMatch[2] ?? '').trim()
+      if (key === 'name' || key === 'description' || key === 'license') {
+        if (rawValue === '>' || rawValue === '|' || rawValue === '>-' || rawValue === '|-') {
+          currentKey = key
+        } else if (rawValue.length > 0) {
+          out[key] = rawValue.replace(/^["']|["']$/g, '')
+        }
+      }
+      continue
+    }
+    if (currentKey && (line.startsWith('  ') || line.startsWith('\t'))) {
+      multilineLines.push(line.trim())
+    }
+  }
+  flushMultiline()
+  return out
+}
+
+function stripFencedCodeBlocks(markdown: string): string {
+  return markdown.replace(/```[\s\S]*?```/g, '')
+}
+
+function checkRelativeMarkdownLinks(
+  filePath: string,
+  repoRelPath: string,
+  violations: SkillViolation[],
+): void {
+  const raw = readTextSmart(filePath)
+  const prose = stripFencedCodeBlocks(raw)
+  const linkPattern = /\[[^\]]+\]\(([^)]+)\)/g
+  let match: RegExpExecArray | null = linkPattern.exec(prose)
+  while (match !== null) {
+    const rawTarget = (match[1] ?? '').trim()
+    const targetNoTitle = rawTarget.split(/\s+/)[0] ?? ''
+    if (
+      targetNoTitle.length > 0 &&
+      !targetNoTitle.startsWith('http://') &&
+      !targetNoTitle.startsWith('https://') &&
+      !targetNoTitle.startsWith('mailto:') &&
+      !targetNoTitle.startsWith('#')
+    ) {
+      const cleanRel = targetNoTitle.split('#')[0] ?? ''
+      if (cleanRel.length > 0) {
+        const resolved = resolve(dirname(filePath), cleanRel)
+        if (!existsSync(resolved)) {
+          violations.push({
+            ruleId: 'SKILL-BROKEN-LINK',
+            file: repoRelPath,
+            message: `Broken relative markdown link "${rawTarget}" in ${repoRelPath}`,
+            remediation: `Fix or restore target "${cleanRel}" referenced by ${repoRelPath}.`,
+          })
+        }
+      }
+    }
+    match = linkPattern.exec(prose)
+  }
+}
+
+function checkCustomSkillGovernance(
+  markdownPath: string,
+  repoRelPath: string,
+  violations: SkillViolation[],
+): void {
+  const prose = stripFencedCodeBlocks(readTextSmart(markdownPath))
+  const lines = prose.split(/\r?\n/)
+  const forbiddenDirectives: Array<{ pattern: RegExp; label: string }> = [
+    { pattern: /\bpnpm\s+add\b/i, label: 'pnpm add' },
+    { pattern: /\bnpm\s+install\b/i, label: 'npm install' },
+    { pattern: /\byarn\s+add\b/i, label: 'yarn add' },
+  ]
+  for (const line of lines) {
+    const lower = line.toLowerCase()
+    if (lower.includes('never') || lower.includes('forbidden') || lower.includes('do not')) {
+      continue
+    }
+    for (const check of forbiddenDirectives) {
+      if (check.pattern.test(line)) {
+        violations.push({
+          ruleId: 'SKILL-GOVERNANCE-CONFLICT',
+          file: repoRelPath,
+          message: `Custom skill ${repoRelPath} recommends forbidden package manager command "${check.label}"`,
+          remediation: 'Use bun and existing locked dependencies per OpenAgent AGENTS.md.',
+        })
+      }
+    }
+  }
+}
+
 export function checkSkills(root: string): SkillCheckReport {
   const violations: SkillViolation[] = []
   let checkedSkills = 0
+  let checkedCustomSkills = 0
   let checkedGuides = 0
   let checkedLicenses = 0
   let checkedInstructions = 0
@@ -149,9 +280,17 @@ export function checkSkills(root: string): SkillCheckReport {
       ruleId: 'SKILL-LOCK-MISSING',
       file: 'skills-lock.json',
       message: 'skills-lock.json is missing',
-      remediation: 'Restore skills-lock.json with pinned Rust and GPUI Kit skill entries.',
+      remediation: 'Restore skills-lock.json with pinned skill entries.',
     })
-    return { exitCode: 1, checkedSkills, checkedGuides, checkedLicenses, checkedInstructions, violations }
+    return {
+      exitCode: 1,
+      checkedSkills,
+      checkedCustomSkills,
+      checkedGuides,
+      checkedLicenses,
+      checkedInstructions,
+      violations,
+    }
   }
 
   const lock = readJsonFile<SkillsLock>(lockPath)
@@ -162,7 +301,15 @@ export function checkSkills(root: string): SkillCheckReport {
       message: 'skills-lock.json must be valid JSON with version === 2 and a skills object',
       remediation: 'Fix skills-lock.json schema to version 2.',
     })
-    return { exitCode: 1, checkedSkills, checkedGuides, checkedLicenses, checkedInstructions, violations }
+    return {
+      exitCode: 1,
+      checkedSkills,
+      checkedCustomSkills,
+      checkedGuides,
+      checkedLicenses,
+      checkedInstructions,
+      violations,
+    }
   }
 
   const manifestPath = join(root, '.agents', 'skills', 'skills-manifest.json')
@@ -173,7 +320,15 @@ export function checkSkills(root: string): SkillCheckReport {
       message: '.agents/skills/skills-manifest.json is missing',
       remediation: 'Restore .agents/skills/skills-manifest.json.',
     })
-    return { exitCode: 1, checkedSkills, checkedGuides, checkedLicenses, checkedInstructions, violations }
+    return {
+      exitCode: 1,
+      checkedSkills,
+      checkedCustomSkills,
+      checkedGuides,
+      checkedLicenses,
+      checkedInstructions,
+      violations,
+    }
   }
 
   const manifest = readJsonFile<SkillsManifest>(manifestPath)
@@ -182,6 +337,7 @@ export function checkSkills(root: string): SkillCheckReport {
     manifest.schemaVersion !== 1 ||
     manifest.hashAlgorithm !== 'sha256-lf' ||
     !Array.isArray(manifest.requiredSkills) ||
+    (manifest.customSkills !== undefined && !Array.isArray(manifest.customSkills)) ||
     !Array.isArray(manifest.requiredGuides) ||
     !Array.isArray(manifest.licenseFiles) ||
     !Array.isArray(manifest.instructionFiles)
@@ -192,11 +348,42 @@ export function checkSkills(root: string): SkillCheckReport {
       message: 'skills-manifest.json is invalid or missing required arrays',
       remediation: 'Restore valid schemaVersion 1 structure in .agents/skills/skills-manifest.json.',
     })
-    return { exitCode: 1, checkedSkills, checkedGuides, checkedLicenses, checkedInstructions, violations }
+    return {
+      exitCode: 1,
+      checkedSkills,
+      checkedCustomSkills,
+      checkedGuides,
+      checkedLicenses,
+      checkedInstructions,
+      violations,
+    }
   }
+
+  const seenSkillNames = new Set<string>()
+  const requiredSources = new Set<string>()
 
   for (const skill of manifest.requiredSkills) {
     checkedSkills += 1
+    if (seenSkillNames.has(skill.name)) {
+      violations.push({
+        ruleId: 'SKILL-DUPLICATE-NAME',
+        file: '.agents/skills/skills-manifest.json',
+        message: `Duplicate skill name "${skill.name}" in skills-manifest.json`,
+        remediation: `Ensure "${skill.name}" appears only once.`,
+      })
+    }
+    seenSkillNames.add(skill.name)
+    requiredSources.add(skill.source)
+
+    if (!skill.license || skill.license.trim().length === 0) {
+      violations.push({
+        ruleId: 'SKILL-LICENSE-MISSING',
+        file: '.agents/skills/skills-manifest.json',
+        message: `Upstream skill "${skill.name}" is missing license metadata`,
+        remediation: `Record the upstream SPDX license for "${skill.name}".`,
+      })
+    }
+
     const lockEntry = lock.skills[skill.name]
     const skillDir = join(root, '.agents', 'skills', skill.name)
     const skillMdPath = join(skillDir, 'SKILL.md')
@@ -237,6 +424,16 @@ export function checkSkills(root: string): SkillCheckReport {
       continue
     }
 
+    const frontmatter = parseYamlFrontmatter(readTextSmart(skillMdPath))
+    if (!frontmatter || frontmatter.name !== skill.name || !frontmatter.description) {
+      violations.push({
+        ruleId: 'SKILL-FRONTMATTER-INVALID',
+        file: `.agents/skills/${skill.name}/SKILL.md`,
+        message: `Skill "${skill.name}" has missing or mismatched YAML frontmatter (name/description)`,
+        remediation: `Ensure SKILL.md starts with YAML frontmatter declaring name: ${skill.name} and description.`,
+      })
+    }
+
     const actualFolderHash = computeSkillFolderHash(skillDir)
     if (actualFolderHash !== skill.folderHash) {
       violations.push({
@@ -244,6 +441,112 @@ export function checkSkills(root: string): SkillCheckReport {
         file: `.agents/skills/${skill.name}`,
         message: `Skill "${skill.name}" folder hash mismatch (expected ${skill.folderHash}, got ${actualFolderHash})`,
         remediation: `Restore unmodified skill "${skill.name}" from ${skill.source}@${skill.commit}.`,
+      })
+    }
+  }
+
+  for (const skill of manifest.customSkills ?? []) {
+    checkedCustomSkills += 1
+    if (seenSkillNames.has(skill.name)) {
+      violations.push({
+        ruleId: 'SKILL-DUPLICATE-NAME',
+        file: '.agents/skills/skills-manifest.json',
+        message: `Custom skill "${skill.name}" collides with another skill entry`,
+        remediation: `Give "${skill.name}" a unique local name.`,
+      })
+    }
+    seenSkillNames.add(skill.name)
+
+    if (skill.origin !== 'local') {
+      violations.push({
+        ruleId: 'SKILL-CUSTOM-ORIGIN-INVALID',
+        file: '.agents/skills/skills-manifest.json',
+        message: `Custom skill "${skill.name}" must declare origin "local"`,
+        remediation: `Set origin: "local" for "${skill.name}".`,
+      })
+    }
+
+    if (lock.skills[skill.name] !== undefined) {
+      violations.push({
+        ruleId: 'SKILL-CUSTOM-IN-LOCK',
+        file: 'skills-lock.json',
+        message: `Local custom skill "${skill.name}" must not be registered as an upstream entry in skills-lock.json`,
+        remediation: `Remove "${skill.name}" from skills-lock.json and govern it solely under customSkills.`,
+      })
+    }
+
+    const expectedSkillPath = `.agents/skills/${skill.name}/SKILL.md`
+    if (skill.skillPath !== expectedSkillPath) {
+      violations.push({
+        ruleId: 'SKILL-PROVENANCE-MISMATCH',
+        file: '.agents/skills/skills-manifest.json',
+        message: `Custom skill "${skill.name}" skillPath must be "${expectedSkillPath}"`,
+        remediation: `Set skillPath to "${expectedSkillPath}".`,
+      })
+    }
+
+    const skillDir = join(root, '.agents', 'skills', skill.name)
+    const skillMdPath = join(skillDir, 'SKILL.md')
+    if (!existsSync(skillMdPath)) {
+      violations.push({
+        ruleId: 'SKILL-DIR-MISSING',
+        file: expectedSkillPath,
+        message: `Custom skill directory or SKILL.md is missing for "${skill.name}"`,
+        remediation: `Restore ${expectedSkillPath}.`,
+      })
+      continue
+    }
+
+    const frontmatter = parseYamlFrontmatter(readTextSmart(skillMdPath))
+    if (
+      !frontmatter ||
+      frontmatter.name !== skill.name ||
+      !frontmatter.description ||
+      frontmatter.license !== skill.license
+    ) {
+      violations.push({
+        ruleId: 'SKILL-FRONTMATTER-INVALID',
+        file: expectedSkillPath,
+        message: `Custom skill "${skill.name}" has invalid YAML frontmatter (expected name "${skill.name}", non-empty description, license "${skill.license}")`,
+        remediation: `Fix YAML frontmatter in ${expectedSkillPath}.`,
+      })
+    }
+
+    checkRelativeMarkdownLinks(skillMdPath, expectedSkillPath, violations)
+    checkCustomSkillGovernance(skillMdPath, expectedSkillPath, violations)
+
+    for (const refPath of skill.requiredReferences) {
+      const normalizedPrefix = `.agents/skills/${skill.name}/`
+      if (!refPath.startsWith(normalizedPrefix)) {
+        violations.push({
+          ruleId: 'SKILL-REF-MISSING',
+          file: '.agents/skills/skills-manifest.json',
+          message: `Required reference "${refPath}" must stay inside "${normalizedPrefix}"`,
+          remediation: `Move supporting reference under "${normalizedPrefix}".`,
+        })
+        continue
+      }
+      const absRef = join(root, refPath)
+      if (!existsSync(absRef)) {
+        violations.push({
+          ruleId: 'SKILL-REF-MISSING',
+          file: refPath,
+          message: `Required supporting reference file is missing: ${refPath}`,
+          remediation: `Restore ${refPath}.`,
+        })
+        continue
+      }
+      checkRelativeMarkdownLinks(absRef, refPath, violations)
+      checkCustomSkillGovernance(absRef, refPath, violations)
+    }
+
+    const actualFolderHash = computeSkillFolderHash(skillDir)
+    if (actualFolderHash !== skill.folderHash) {
+      violations.push({
+        ruleId: 'SKILL-HASH-MISMATCH',
+        file: `.agents/skills/${skill.name}`,
+        message: `Custom skill "${skill.name}" folder hash mismatch (expected ${skill.folderHash}, got ${actualFolderHash})`,
+        remediation: `Update folderHash in skills-manifest.json after verifying edits to "${skill.name}".`,
       })
     }
   }
@@ -294,6 +597,21 @@ export function checkSkills(root: string): SkillCheckReport {
     }
   }
 
+  const noticesPath = join(root, '.agents', 'skills', 'THIRD_PARTY_NOTICES.md')
+  if (existsSync(noticesPath)) {
+    const noticesText = readTextSmart(noticesPath)
+    for (const source of requiredSources) {
+      if (!noticesText.includes(source)) {
+        violations.push({
+          ruleId: 'SKILL-NOTICE-UNATTRIBUTED',
+          file: '.agents/skills/THIRD_PARTY_NOTICES.md',
+          message: `THIRD_PARTY_NOTICES.md does not attribute upstream source "${source}"`,
+          remediation: `Document "${source}" license and commit in .agents/skills/THIRD_PARTY_NOTICES.md.`,
+        })
+      }
+    }
+  }
+
   for (const doc of manifest.instructionFiles) {
     checkedInstructions += 1
     const abs = join(root, doc.path)
@@ -302,7 +620,7 @@ export function checkSkills(root: string): SkillCheckReport {
         ruleId: 'SKILL-INSTRUCTION-MISSING',
         file: doc.path,
         message: `Required agent instruction file is missing: ${doc.path}`,
-        remediation: `Restore ${doc.path} with GPUI Kit normative guide enforcement.`,
+        remediation: `Restore ${doc.path} with required normative skill references.`,
       })
       continue
     }
@@ -322,6 +640,7 @@ export function checkSkills(root: string): SkillCheckReport {
   return {
     exitCode: violations.length > 0 ? 1 : 0,
     checkedSkills,
+    checkedCustomSkills,
     checkedGuides,
     checkedLicenses,
     checkedInstructions,
@@ -336,7 +655,7 @@ function formatReport(report: SkillCheckReport): string {
     lines.push(`  remediation: ${v.remediation}`)
   }
   lines.push(
-    `skills-check: skills=${report.checkedSkills} guides=${report.checkedGuides} licenses=${report.checkedLicenses} instructions=${report.checkedInstructions} violations=${report.violations.length} exitCode=${report.exitCode}`,
+    `skills-check: skills=${report.checkedSkills} customSkills=${report.checkedCustomSkills} guides=${report.checkedGuides} licenses=${report.checkedLicenses} instructions=${report.checkedInstructions} violations=${report.violations.length} exitCode=${report.exitCode}`,
   )
   return lines.join('\n')
 }
