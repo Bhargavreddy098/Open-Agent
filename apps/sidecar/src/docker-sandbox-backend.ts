@@ -1778,6 +1778,11 @@ const isDefinitiveMissingContainerInspect = (result: DockerCliResult): boolean =
   isNormalCliExit(result) && result.exitCode !== 0
   && /\bno such (?:container|object)\b/i.test(result.stderr || result.stdout)
 
-const cliFailure = (result: DockerCliResult): string =>
-  result.spawnError || result.stderr || result.stdout ||
-  (result.timedOut ? "Docker command timed out" : result.aborted ? "Docker command aborted" : `Docker exited with code ${result.exitCode}`)
+const cliFailure = (result: DockerCliResult): string => {
+  if (result.spawnError) return result.spawnError
+  if (result.stderr) return result.stderr
+  if (result.stdout) return result.stdout
+  if (result.timedOut) return "Docker command timed out"
+  if (result.aborted) return "Docker command aborted"
+  return `Docker exited with code ${result.exitCode}`
+}

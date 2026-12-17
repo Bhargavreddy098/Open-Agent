@@ -1,0 +1,944 @@
+//! Typed payloads shared by the native host, its platform adapters, and the UI.
+//!
+//! This module is a leaf: it depends on serialization only, never on the
+//! platform adapters or on a feature view. Secrets never appear here — the
+//! session token stays inside the host runtime, and every status message is
+//! passed through [`sanitize_detail`] before it is stored or rendered.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// Machine-readable failure category shared by every host operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypedErrorCode {
+    NotRunning,
+    StartupFailed,
+    HealthCheckFailed,
+    RestartFailed,
+    MaxRestartsExceeded,
+    LockPoisoned,
+    ProcessSpawnFailed,
+    BunMissing,
+    InvalidHandshake,
+    ShutdownFailed,
+    KeychainError,
+    VaultStartupFailed,
+    GatewayNotConfigured,
+    GatewayStartupFailed,
+    GatewayVersionMismatch,
+    GatewayAuthFailed,
+    GatewayUnavailable,
+    GatewayArtifactMissing,
+    GatewayArtifactInvalid,
+    GatewayArtifactTampered,
+    GatewayArtifactIncompatible,
+    GatewayOwnershipConflict,
+    GatewayDockerUnavailable,
+    GatewayCredentialError,
+    GatewayPermissionsFailed,
+    GatewayEncryptionKeyMissing,
+    GatewayCleanupPending,
+    InvalidExternalUrl,
+    BrowserOpenFailed,
+}
+
+/// Failure with a stable code and a human-readable, secret-free message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedError {
+    pub code: TypedErrorCode,
+    pub message: String,
+}
+
+impl TypedError {
+    pub fn new(code: TypedErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: sanitize_detail(&message.into()),
+        }
+    }
+}
+
+impl fmt::Display for TypedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for TypedError {}
+
+/// Authenticated loopback endpoint of the running Bun sidecar.
+///
+/// `Debug` is implemented by hand so logging a connection never reveals the
+/// bearer session token.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarConnection {
+    pub base_url: String,
+    pub token: String,
+}
+
+impl fmt::Debug for SidecarConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SidecarConnection")
+            .field("base_url", &self.base_url)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    "unset"
+                } else {
+                    "set"
+                },
+            )
+            .finish()
+    }
+}
+
+/// Supplies the current authenticated sidecar connection.
+///
+/// Kept in `contracts` so `platform` can implement it and `transport` can
+/// consume it without introducing a cross-layer dependency between them.
+pub trait ConnectionProvider: Send + Sync {
+    fn current_connection(&self) -> Result<SidecarConnection, TypedError>;
+}
+
+/// Lifecycle of the supervised Bun child process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidecarLifecycleState {
+    Starting,
+    Running,
+    Restarting,
+    Stopped,
+    Error,
+}
+
+/// UI-safe projection of the supervisor. Deliberately excludes the token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarStatus {
+    pub state: SidecarLifecycleState,
+    pub port: Option<u16>,
+    pub restart_count: u32,
+    pub last_error: Option<String>,
+}
+
+impl Default for SidecarStatus {
+    fn default() -> Self {
+        Self {
+            state: SidecarLifecycleState::Stopped,
+            port: None,
+            restart_count: 0,
+            last_error: None,
+        }
+    }
+}
+
+/// State of the loopback credential vault bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultState {
+    Starting,
+    Ready,
+    Stopped,
+    Error,
+}
+
+/// UI-safe projection of the vault bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStatus {
+    pub state: VaultState,
+    pub port: Option<u16>,
+    pub last_error: Option<String>,
+}
+
+impl Default for VaultStatus {
+    fn default() -> Self {
+        Self {
+            state: VaultState::Stopped,
+            port: None,
+            last_error: None,
+        }
+    }
+}
+
+/// Ownership mode of the internal connection gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayMode {
+    Managed,
+    External,
+    Unconfigured,
+}
+
+/// Lifecycle of the host-owned managed connection gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayLifecycleState {
+    Starting,
+    Running,
+    Restarting,
+    Stopped,
+    CleanupPending,
+    Error,
+}
+
+/// UI-safe projection of the connection gateway. Deliberately excludes credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayStatus {
+    pub mode: GatewayMode,
+    pub state: GatewayLifecycleState,
+    pub port: Option<u16>,
+    pub version: Option<String>,
+    #[serde(default)]
+    pub inference_ready: bool,
+    #[serde(default)]
+    pub gateway_id: Option<String>,
+    pub restart_count: u32,
+    pub last_error: Option<String>,
+}
+
+impl Default for GatewayStatus {
+    fn default() -> Self {
+        Self {
+            mode: GatewayMode::Unconfigured,
+            state: GatewayLifecycleState::Stopped,
+            port: None,
+            version: None,
+            inference_ready: false,
+            gateway_id: None,
+            restart_count: 0,
+            last_error: None,
+        }
+    }
+}
+
+/// UI-safe health summary of saved provider connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderConnectionHealth {
+    NotLoaded,
+    Loading,
+    Failed(String),
+    Summary {
+        total: usize,
+        healthy: usize,
+        stale: usize,
+        recovery: usize,
+        in_progress: usize,
+        disconnected: usize,
+    },
+}
+
+/// Everything the shell may display about the background host.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStatus {
+    pub sidecar: SidecarStatus,
+    pub vault: VaultStatus,
+    #[serde(default)]
+    pub gateway: GatewayStatus,
+}
+
+/// Single stdout JSON line the sidecar writes once its listener is bound.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReadyHandshake {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+}
+
+/// Body of the authenticated `GET /health` probe.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: String,
+    pub port: u16,
+    pub uptime_ms: u64,
+}
+
+/// Validates a single stdout JSON handshake line emitted by the Bun sidecar.
+pub fn validate_ready_handshake(line: &str) -> Result<ReadyHandshake, TypedError> {
+    let parsed: ReadyHandshake = serde_json::from_str(line.trim()).map_err(|error| {
+        TypedError::new(
+            TypedErrorCode::InvalidHandshake,
+            format!("Invalid sidecar ready handshake JSON: {error}"),
+        )
+    })?;
+
+    if parsed.kind != "ready" {
+        return Err(TypedError::new(
+            TypedErrorCode::InvalidHandshake,
+            format!(
+                "Unexpected handshake type '{}'; expected 'ready'",
+                parsed.kind
+            ),
+        ));
+    }
+
+    if parsed.host != "127.0.0.1" {
+        return Err(TypedError::new(
+            TypedErrorCode::InvalidHandshake,
+            format!(
+                "Sidecar handshake host '{}' violates loopback-only constraint",
+                parsed.host
+            ),
+        ));
+    }
+
+    if parsed.port == 0 {
+        return Err(TypedError::new(
+            TypedErrorCode::InvalidHandshake,
+            "Sidecar handshake reported invalid port 0",
+        ));
+    }
+
+    Ok(parsed)
+}
+
+/// One entry of `GET /v1/providers/catalog`.
+///
+/// Field names match the sidecar's camelCase JSON so the payload deserializes
+/// directly; the transport validates every field before the UI sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCatalogEntry {
+    pub id: String,
+    pub display_name: String,
+    pub kind: String,
+    pub configured: bool,
+}
+
+/// Body of the authenticated `GET /v1/providers/catalog` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCatalogResponse {
+    pub providers: Vec<ProviderCatalogEntry>,
+}
+
+/// Error envelope the sidecar returns for a non-2xx response.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SidecarErrorResponse {
+    pub error: SidecarErrorDetail,
+}
+
+/// Inner error object: stable code plus a human-readable message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SidecarErrorDetail {
+    pub code: String,
+    pub message: String,
+}
+
+/// One provider connection as the sidecar exposes it.
+///
+/// Mirrors `PublicProviderConnection`: no credential, no key name, no token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConnection {
+    pub id: String,
+    pub provider_id: String,
+    pub display_name: String,
+    pub kind: String,
+    pub status: String,
+    pub model_ids: Vec<String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub cleanup_pending: bool,
+}
+
+/// Body of `GET /v1/provider-connections`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProviderConnectionsResponse {
+    pub connections: Vec<ProviderConnection>,
+}
+
+/// One model in a provider's discovered catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub provider: String,
+    pub kind: String,
+}
+
+/// Body of `GET /v1/provider-connections/{id}/models` and its refresh route.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredModelCatalog {
+    pub provider_id: String,
+    pub models: Vec<DiscoveredModel>,
+    pub source: String,
+    #[serde(default)]
+    pub stale: bool,
+    pub fetched_at: u64,
+}
+
+/// Request body for `POST /v1/provider-connections`.
+///
+/// The API key is borrowed for the request only; it is never stored in a
+/// contract value that outlives the call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionInput {
+    pub provider_id: String,
+    pub display_name: String,
+    pub api_key: String,
+    #[serde(rename = "baseURL", skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_base_provider: Option<String>,
+}
+
+/// Request body for `POST /v1/provider-connections/{id}/rotate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateKeyInput {
+    pub api_key: String,
+}
+
+/// Error payload carried by an SSE `error` frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarSseError {
+    pub kind: String,
+    pub message: String,
+    pub is_retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+// Chat and Agent stream contracts
+
+/// Request body for `POST /v1/chat/stream` and `POST /v1/agent/run`.
+///
+/// Chat sends `prompt` for a first message and `messages` for history; Agent
+/// always sends `messages` plus optional limits and tool names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStreamRequest {
+    pub connection_id: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<ChatHistoryMessage>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_duration_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+}
+
+/// A single message in the conversation history sent to the sidecar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHistoryMessage {
+    pub role: ChatRole,
+    pub content: String,
+}
+
+/// Speaker of a chat message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+/// Result of `POST /v1/agent/runs/{id}/cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunCancelResult {
+    pub run_id: String,
+    pub cancelled: bool,
+    pub status: String,
+    #[serde(default)]
+    pub already_terminal: bool,
+}
+
+/// Token usage from the sidecar finish events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+}
+
+impl TokenUsage {
+    /// Total tokens, falling back to input + output when the sidecar omits it.
+    pub fn total(&self) -> Option<u64> {
+        self.total_tokens
+            .or_else(|| match (self.input_tokens, self.output_tokens) {
+                (Some(input), Some(output)) => Some(input + output),
+                _ => None,
+            })
+    }
+
+    /// One-line label for the transcript footer, if anything was reported.
+    pub fn label(&self) -> Option<String> {
+        if let Some(total) = self.total() {
+            return Some(format!("{total} tokens"));
+        }
+        match (self.input_tokens, self.output_tokens) {
+            (None, None) => None,
+            (input, output) => {
+                let mut parts = Vec::new();
+                if let Some(input) = input {
+                    parts.push(format!("{input} in"));
+                }
+                if let Some(output) = output {
+                    parts.push(format!("{output} out"));
+                }
+                Some(parts.join(" / "))
+            }
+        }
+    }
+}
+
+/// Finish reason detail carried by `finish`, `turn-finish`, and `run-finish`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishDetail {
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Terminal status of an agent run, as reported by `run-finish`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRunTerminalStatus {
+    Completed,
+    MaxTurns,
+    Timeout,
+    Cancelled,
+    Error,
+}
+
+impl AgentRunTerminalStatus {
+    /// Parses a `run-finish` status, defaulting to `Error` for an unknown value.
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "completed" => Self::Completed,
+            "max_turns" => Self::MaxTurns,
+            "timeout" => Self::Timeout,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Error,
+        }
+    }
+
+    /// User-facing label for a run that ended in this status.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "Completed",
+            Self::MaxTurns => "Max turns reached",
+            Self::Timeout => "Timed out",
+            Self::Cancelled => "Cancelled",
+            Self::Error => "Agent run failed",
+        }
+    }
+}
+
+/// Run status while streaming, or a terminal status once finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRunStatus {
+    Starting,
+    RunningModel,
+    RunningTools,
+    Completed,
+    MaxTurns,
+    Timeout,
+    Cancelled,
+    Error,
+}
+
+impl AgentRunStatus {
+    /// The terminal status this state represents, if any.
+    pub fn terminal(self) -> Option<AgentRunTerminalStatus> {
+        match self {
+            Self::Starting | Self::RunningModel | Self::RunningTools => None,
+            Self::Completed => Some(AgentRunTerminalStatus::Completed),
+            Self::MaxTurns => Some(AgentRunTerminalStatus::MaxTurns),
+            Self::Timeout => Some(AgentRunTerminalStatus::Timeout),
+            Self::Cancelled => Some(AgentRunTerminalStatus::Cancelled),
+            Self::Error => Some(AgentRunTerminalStatus::Error),
+        }
+    }
+
+    /// True once the run can no longer change.
+    pub fn is_terminal(self) -> bool {
+        self.terminal().is_some()
+    }
+
+    /// Short label for the transcript footer.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting",
+            Self::RunningModel => "Thinking",
+            Self::RunningTools => "Running tools",
+            Self::Completed => "Completed",
+            Self::MaxTurns => "Max turns",
+            Self::Timeout => "Timed out",
+            Self::Cancelled => "Cancelled",
+            Self::Error => "Failed",
+        }
+    }
+}
+
+/// Status of one tool call in the transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    Running,
+    Complete,
+    Error,
+}
+
+impl ToolCallStatus {
+    /// Short label for a tool row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Complete => "complete",
+            Self::Error => "failed",
+        }
+    }
+}
+
+/// One tool invocation shown in the transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolCallEntry {
+    pub id: String,
+    pub turn: u32,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_executed: Option<bool>,
+    pub status: ToolCallStatus,
+    pub started_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<u64>,
+}
+
+impl AgentToolCallEntry {
+    /// True while the tool has neither succeeded nor failed.
+    pub fn is_in_flight(&self) -> bool {
+        self.status == ToolCallStatus::Running
+    }
+}
+
+/// Agent run metadata attached to an assistant message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub status: AgentRunStatus,
+    pub turn: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_duration_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish: Option<FinishDetail>,
+}
+
+impl AgentRunMetadata {
+    /// A fresh metadata value for the first turn of a run.
+    pub fn starting() -> Self {
+        Self {
+            run_id: None,
+            status: AgentRunStatus::Starting,
+            turn: 0,
+            max_turns: None,
+            max_duration_ms: None,
+            started_at: None,
+            duration_ms: None,
+            finish: None,
+        }
+    }
+
+    /// Marks a non-terminal run as errored; a terminal run is left untouched.
+    pub fn mark_errored(mut self) -> Self {
+        if !self.status.is_terminal() {
+            self.status = AgentRunStatus::Error;
+        }
+        self
+    }
+}
+
+/// Removes bearer-token-shaped runs from any text that may reach the UI or a log.
+///
+/// Session tokens are 64 lowercase hex characters; redacting every long hex run
+/// keeps a leaked token out of a status line even if an adapter embeds one by
+/// accident.
+pub fn sanitize_detail(message: &str) -> String {
+    const MIN_SECRET_RUN: usize = 32;
+
+    let mut sanitized = String::with_capacity(message.len());
+    let mut hex_run = String::new();
+
+    for character in message.chars() {
+        if character.is_ascii_hexdigit() {
+            hex_run.push(character);
+            continue;
+        }
+        push_redacted(&mut sanitized, &mut hex_run, MIN_SECRET_RUN);
+        sanitized.push(character);
+    }
+    push_redacted(&mut sanitized, &mut hex_run, MIN_SECRET_RUN);
+
+    sanitized
+}
+
+fn push_redacted(sanitized: &mut String, hex_run: &mut String, min_secret_run: usize) {
+    if hex_run.len() >= min_secret_run {
+        sanitized.push_str("[redacted]");
+    } else {
+        sanitized.push_str(hex_run);
+    }
+    hex_run.clear();
+}
+
+/// Assistant message metadata: which provider/model answered, and the request
+/// identity so a late event can be matched to its message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantMessageMetadata {
+    pub provider_id: String,
+    pub model_id: String,
+    pub request_id: String,
+    pub started_at: u64,
+}
+
+/// One message in the transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: ChatRole,
+    pub content: String,
+    #[serde(default)]
+    pub is_streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<SidecarSseError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<AssistantMessageMetadata>,
+    #[serde(default)]
+    pub tool_calls: Vec<AgentToolCallEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_run: Option<AgentRunMetadata>,
+}
+
+impl ChatMessage {
+    /// A user message.
+    pub fn user(id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            role: ChatRole::User,
+            content: content.into(),
+            is_streaming: false,
+            error: None,
+            metadata: None,
+            tool_calls: Vec::new(),
+            agent_run: None,
+        }
+    }
+
+    /// A streaming assistant placeholder that will receive deltas.
+    pub fn assistant_streaming(
+        id: impl Into<String>,
+        metadata: AssistantMessageMetadata,
+        agent_run: Option<AgentRunMetadata>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            role: ChatRole::Assistant,
+            content: String::new(),
+            is_streaming: true,
+            error: None,
+            metadata: Some(metadata),
+            tool_calls: Vec::new(),
+            agent_run,
+        }
+    }
+
+    /// Tool calls still waiting for a result.
+    pub fn in_flight_tools(&self) -> Vec<&AgentToolCallEntry> {
+        self.tool_calls
+            .iter()
+            .filter(|tool| tool.is_in_flight())
+            .collect()
+    }
+}
+
+/// One selectable model belonging to an active provider connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOption {
+    pub connection_id: String,
+    pub provider_name: String,
+    pub model_id: String,
+}
+
+/// Built-in provider IDs accepted by `POST /v1/provider-connections` using
+/// a single API key (mirrored from `apps/sidecar/src/gateway/connection-schemas.ts`).
+pub const SIMPLE_API_KEY_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "gemini",
+    "deepseek",
+    "groq",
+    "mistral",
+    "openrouter",
+    "xai",
+    "cerebras",
+    "cohere",
+    "perplexity",
+    "fireworks",
+    "huggingface",
+    "minimax",
+];
+
+/// Returns `true` when an unconfigured catalog provider supports direct API-key
+/// setup without additional gateway/plugin configuration.
+pub fn supports_api_key_connect(entry: &ProviderCatalogEntry) -> bool {
+    entry.kind == "custom" || SIMPLE_API_KEY_PROVIDER_IDS.contains(&entry.id.as_str())
+}
+
+/// Validates a custom provider identifier (`^[a-z0-9_-]{1,64}$`, excluding
+/// known built-in IDs if reserving built-in names isn't intended).
+pub fn is_valid_provider_slug(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '_'
+                || character == '-'
+        })
+}
+
+fn is_public_ipv4(octets: [u8; 4]) -> bool {
+    let [first, second, third, _] = octets;
+    !(first == 0
+        || first == 10
+        || first == 127
+        || (first == 100 && (64..128).contains(&second))
+        || (first == 169 && second == 254)
+        || (first == 172 && (16..32).contains(&second))
+        || (first == 192 && second == 168)
+        || (first == 192 && second == 0 && third == 0)
+        || (first == 192 && second == 0 && third == 2)
+        || (first == 192 && second == 88 && third == 99)
+        || (first == 198 && (second == 18 || second == 19))
+        || (first == 198 && second == 51 && third == 100)
+        || (first == 203 && second == 0 && third == 113)
+        || first >= 224)
+}
+
+fn is_public_ipv6(address: std::net::Ipv6Addr) -> bool {
+    if let Some(mapped) = address.to_ipv4_mapped() {
+        return is_public_ipv4(mapped.octets());
+    }
+    let segments = address.segments();
+    let first = segments[0];
+    if (first & 0xe000) != 0x2000 {
+        return false;
+    }
+    !(address.is_unspecified()
+        || address.is_loopback()
+        || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfe80
+        || (first & 0xffc0) == 0xfec0
+        || (first & 0xff00) == 0xff00
+        || (first == 0x2001 && segments[1] == 0x0db8)
+        || (first == 0x2001 && segments[1] == 0x0002)
+        || (first == 0x2001 && segments[1] == 0)
+        || (first == 0x2002)
+        || (first == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0)
+        || (first == 0x3fff && (segments[1] & 0xf000) == 0))
+}
+
+/// Validates an HTTPS custom provider base URL using a canonical URL parser.
+/// `https://` scheme, <= 2048 bytes, no credentials/query/fragment/whitespace,
+/// a DNS hostname or public IP literal, and no local/private-use hostnames.
+pub fn is_valid_custom_base_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(raw_host) = parsed.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.');
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(address) = literal.parse::<std::net::IpAddr>() {
+        return match address {
+            std::net::IpAddr::V4(ipv4) => is_public_ipv4(ipv4.octets()),
+            std::net::IpAddr::V6(ipv6) => is_public_ipv6(ipv6),
+        };
+    }
+    let lower = host.to_ascii_lowercase();
+    if !lower.contains('.')
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    })
+}

@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "maxRecordBytes": 98304,
+  "maxChunkBytes": 65536,
+  "maxQueuedChunks": 4,
+  "stallTimeoutMs": 4000,
+  "validFrames": {
+    "ready": {
+      "version": 1,
+      "kind": "ready",
+      "port": 41234,
+      "pid": 12345,
+      "processGroup": 12345,
+      "wslBootId": "00000000-0000-4000-8000-000000000001"
+    },
+    "open": {
+      "version": 1,
+      "kind": "open",
+      "requestId": 1,
+      "method": "POST",
+      "target": "/chat/completions",
+      "headers": {
+        "host": "127.0.0.1:41234",
+        "content-type": "application/json",
+        "authorization": "Bearer syn-grant-token"
+      }
+    },
+    "reqData": {
+      "version": 1,
+      "kind": "data",
+      "requestId": 1,
+      "chunkBase64": "eyJtb2RlbCI6ImdwdC02LjEtc29sIn0="
+    },
+    "reqEnd": {
+      "version": 1,
+      "kind": "end",
+      "requestId": 1
+    },
+    "head": {
+      "version": 1,
+      "kind": "head",
+      "requestId": 1,
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8"
+      }
+    },
+    "respData": {
+      "version": 1,
+      "kind": "data",
+      "requestId": 1,
+      "chunkBase64": "ZGF0YTogW0RPTkVdCgo="
+    },
+    "respEnd": {
+      "version": 1,
+      "kind": "end",
+      "requestId": 1
+    },
+    "respError": {
+      "version": 1,
+      "kind": "error",
+      "requestId": 1,
+      "status": 502,
+      "code": "RELAY_ERROR"
+    },
+    "cancel": {
+      "version": 1,
+      "kind": "cancel",
+      "requestId": 1,
+      "reason": "peer_disconnect"
+    }
+  },
+  "invalidFrames": {
+    "badVersion": {
+      "version": 2,
+      "kind": "open",
+      "requestId": 1,
+      "method": "POST",
+      "target": "/chat/completions",
+      "headers": {}
+    },
+    "badRequestIdZero": {
+      "version": 1,
+      "kind": "open",
+      "requestId": 0,
+      "method": "POST",
+      "target": "/chat/completions",
+      "headers": {}
+    },
+    "unknownKind": {
+      "version": 1,
+      "kind": "tunnel",
+      "requestId": 1
+    }
+  }
+}

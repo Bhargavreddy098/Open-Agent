@@ -18,19 +18,11 @@
       "optional": false
     },
     {
-      "id": "presentation",
-      "displayName": "Presentation",
-      "members": ["apps/desktop"],
-      "sourceRoots": ["apps/desktop/src", "apps/desktop/test"],
-      "manifestPaths": ["apps/desktop/package.json"],
-      "optional": false
-    },
-    {
-      "id": "native-shell",
-      "displayName": "Native Shell",
-      "members": ["apps/desktop/src-tauri"],
-      "sourceRoots": ["apps/desktop/src-tauri/src"],
-      "manifestPaths": ["apps/desktop/src-tauri/Cargo.toml"],
+      "id": "native-desktop",
+      "displayName": "Native Desktop (GPUI Kit)",
+      "members": ["apps/desktop/native"],
+      "sourceRoots": ["apps/desktop/native/src"],
+      "manifestPaths": ["apps/desktop/native/Cargo.toml"],
       "optional": false
     }
   ],
@@ -55,30 +47,12 @@
       "exceptions": []
     },
     {
-      "id": "DEP-ALLOW-03",
-      "from": "presentation",
-      "targets": ["react", "react-dom", "@astryxdesign/*", "@tauri-apps/api", "@stylexjs/stylex", "self"],
+      "id": "DEP-ALLOW-06",
+      "from": "native-desktop",
+      "targets": ["gpui-kit", "rust-crates", "local-rust-modules"],
       "kind": "allow",
-      "rationale": "apps/desktop is render-only: React, Astryx, Tauri API, build-time StyleX, and its own sources (Constitution IV, Frontend I-III).",
+      "rationale": "The native desktop app uses gpui-kit as its sole UI crate and standard Rust modules; transitive gpui-kit internals are not banned.",
       "enforcement": "manifest",
-      "exceptions": []
-    },
-    {
-      "id": "DEP-ALLOW-04",
-      "from": "presentation",
-      "targets": ["sidecar-http-sse", "tauri-ipc"],
-      "kind": "allow",
-      "rationale": "The only two channels out of presentation are authenticated HTTP/SSE via transport/sidecar-client.ts and typed IPC via transport/tauri-ipc.ts (FR-015, Constitution I).",
-      "enforcement": "fetch-origin",
-      "exceptions": []
-    },
-    {
-      "id": "DEP-ALLOW-05",
-      "from": "native-shell",
-      "targets": ["rust-crates", "local-rust-modules"],
-      "kind": "allow",
-      "rationale": "The Tauri shell executes Rust crates and local Rust modules only; no TypeScript execution (FR-016, Constitution V).",
-      "enforcement": "ipc-inventory",
       "exceptions": []
     },
     {
@@ -86,14 +60,14 @@
       "from": "ai",
       "targets": ["react", "react-dom", "@tauri-apps/*", "dom-globals"],
       "kind": "deny",
-      "rationale": "The AI SDK must never import React, DOM-only APIs, or Tauri bindings (Constitution II, FR-006).",
+      "rationale": "The AI SDK must never import React, DOM-only APIs, or desktop UI bindings (Constitution II, FR-006).",
       "enforcement": "import-edge",
       "exceptions": []
     },
     {
       "id": "DEP-DENY-02",
       "from": "ai",
-      "targets": ["sidecar", "presentation", "native-shell", "apps/*"],
+      "targets": ["sidecar", "native-desktop", "apps/*"],
       "kind": "deny",
       "rationale": "The AI SDK depends on no application layer or resolved path under apps/ (Constitution II, FR-006).",
       "enforcement": "import-edge",
@@ -102,56 +76,11 @@
     {
       "id": "DEP-DENY-03",
       "from": "sidecar",
-      "targets": ["presentation", "native-shell", "react", "react-dom", "@astryxdesign/*", "@tauri-apps/*"],
+      "targets": ["native-desktop", "react", "react-dom"],
       "kind": "deny",
-      "rationale": "The execution runtime never imports presentation or native-shell code or UI libraries (FR-014, Constitution I).",
+      "rationale": "The execution runtime never imports the native desktop layer or UI libraries (FR-014, Constitution I).",
       "enforcement": "import-edge",
       "exceptions": []
-    },
-    {
-      "id": "DEP-DENY-04",
-      "from": "presentation",
-      "targets": ["@openagent/ai", "@openagent/sidecar", "apps/sidecar/src", "packages/ai/src"],
-      "kind": "deny",
-      "rationale": "Presentation must not import the AI SDK, sidecar source, or SDK source; it talks to the sidecar only over HTTP/SSE (FR-014, SC-004).",
-      "enforcement": "import-edge",
-      "exceptions": []
-    },
-    {
-      "id": "DEP-DENY-05",
-      "from": "presentation",
-      "targets": ["node:fs", "node:child_process", "node:net", "node:http", "bun:*", "Bun.spawn", "child_process"],
-      "kind": "deny",
-      "rationale": "Presentation has zero direct filesystem/shell/process access (FR-014, SC-004).",
-      "enforcement": "import-edge",
-      "exceptions": []
-    },
-    {
-      "id": "DEP-DENY-06",
-      "from": "presentation",
-      "targets": ["off-transport-fetch", "off-transport-invoke", "second-transport"],
-      "kind": "deny",
-      "rationale": "All network and IPC calls originate in the two designated transport modules; a second channel is rejected (FR-015, DEP-ALLOW-04).",
-      "enforcement": "ast-call",
-      "exceptions": []
-    },
-    {
-      "id": "DEP-DENY-07",
-      "from": "native-shell",
-      "targets": ["provider-http-clients", "container-apis", "agent-tool-sandbox-logic"],
-      "kind": "deny",
-      "rationale": "No agent, provider, tool, or sandbox logic may live in Rust; child-process spawning is allowlisted by file (supervisor.rs, browser.rs) (FR-016).",
-      "enforcement": "ipc-inventory",
-      "exceptions": [
-        {
-          "path": "apps/desktop/src-tauri/src/supervisor.rs",
-          "reason": "Approved sidecar supervision path: spawns and monitors the TypeScript sidecar."
-        },
-        {
-          "path": "apps/desktop/src-tauri/src/browser.rs",
-          "reason": "Approved HTTPS-only external URL launch path."
-        }
-      ]
     },
     {
       "id": "DEP-DENY-08",
@@ -167,7 +96,86 @@
       "from": "sidecar",
       "targets": ["@openagent/ai/internal"],
       "kind": "deny",
-      "rationale": "The unsupported ./internal entry is advanced-unstable and must not be imported by application layers; presentation is additionally covered by the advanced-unstable consumer rule (FR-007, ADR 0003).",
+      "rationale": "The unsupported ./internal entry is advanced-unstable and must not be imported by the application layer (FR-007, ADR 0003).",
+      "enforcement": "import-edge",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-10",
+      "from": "native-desktop",
+      "targets": [
+        "gpui-component",
+        "gpui",
+        "gpui-base",
+        "tauri",
+        "tauri-build",
+        "wry",
+        "tao",
+        "webview2-com",
+        "iced",
+        "egui",
+        "eframe",
+        "slint",
+        "dioxus",
+        "leptos",
+        "yew",
+        "gtk",
+        "gtk4",
+        "fltk",
+        "@openagent/ai",
+        "apps/sidecar",
+        "packages/ai"
+      ],
+      "kind": "deny",
+      "rationale": "apps/desktop/native must depend on gpui-kit alone for UI (never standalone gpui-component, Tauri/WebView2, competing UI crates, or AI SDK/sidecar source).",
+      "enforcement": "manifest",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-11",
+      "from": "native-desktop",
+      "targets": ["reqwest", "hyper", "bollard", "agent-tool-sandbox-logic"],
+      "kind": "deny",
+      "rationale": "Provider HTTP clients, container APIs, and unallowlisted child-process spawning stay out of the native desktop UI crate (except allowlisted sidecar/browser platform adapters).",
+      "enforcement": "ipc-inventory",
+      "exceptions": [
+        {
+          "path": "apps/desktop/native/src/platform/supervisor.rs",
+          "reason": "Approved sidecar supervision path for native desktop."
+        },
+        {
+          "path": "apps/desktop/native/src/platform/browser.rs",
+          "reason": "Approved HTTPS-only external URL launch path for native desktop."
+        },
+        {
+          "path": "apps/desktop/native/src/platform/gateway.rs",
+          "reason": "Approved managed connection-gateway supervision path for native desktop."
+        },
+        {
+          "path": "apps/desktop/native/src/platform/gateway/container.rs",
+          "reason": "Approved Docker CLI and OS permission adapter for the digest-pinned managed gateway container."
+        },
+        {
+          "path": "apps/desktop/native/tests/gateway_container.rs",
+          "reason": "Live container ownership, lifecycle, and unrelated-container preservation verification."
+        }
+      ]
+    },
+    {
+      "id": "DEP-DENY-12",
+      "from": "native-desktop",
+      "targets": ["web-frontend-files"],
+      "kind": "deny",
+      "rationale": "Keep web frontend files out of apps/desktop/native and prevent restoration of retired React, Vite and Tauri entry points alongside the crate.",
+      "enforcement": "ast-call",
+      "exceptions": []
+    },
+    {
+      "id": "DEP-DENY-13",
+      "from": "*",
+      "targets": ["apps/desktop/native"],
+      "kind": "deny",
+      "rationale": "packages/ai, apps/sidecar, and every other layer must never import from apps/desktop/native.",
       "enforcement": "import-edge",
       "exceptions": []
     }

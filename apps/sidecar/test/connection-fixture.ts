@@ -5,8 +5,13 @@ import { ProviderConnectionService } from "../src/gateway/connection-service.ts"
 import { SqliteConnectionStore } from "../src/gateway/connection-store.ts"
 
 export const input = { providerId: "openai", displayName: "My OpenAI", apiKey: "private-upstream" }
+export const testEgressProxyUrl = "http://openagent:fixture-token@host.docker.internal:4100"
 
-export function fixture(path = ":memory:") {
+export function fixture(
+  path = ":memory:",
+  gatewayIdentity?: string,
+  egressProxyUrl = testEgressProxyUrl,
+) {
   const keys = new Map<string, { id: string; name: string; enabled: boolean }>()
   const virtual = new Map<string, Record<string, unknown>>()
   const providers = new Map<string, Record<string, unknown>>()
@@ -20,6 +25,7 @@ export function fixture(path = ":memory:") {
     if (method === "DELETE") {
       if (state.failDelete) return new Response(null, { status: 500 })
       if (route.includes("virtual-keys")) virtual.delete(id)
+      else if (route.startsWith("/api/providers/") && !route.includes("/keys")) providers.delete(id)
       else keys.delete(id)
       return new Response(null, { status: 204 })
     }
@@ -28,6 +34,12 @@ export function fixture(path = ":memory:") {
       const config = await request.json() as { provider: string }
       const provider = { ...config, name: config.provider }
       providers.set(provider.name, provider)
+      return json(provider)
+    }
+    if (method === "PUT" && route.startsWith("/api/providers/") && providers.has(id)) {
+      const body = await request.json() as Record<string, unknown>
+      const provider = { ...body, name: id }
+      providers.set(id, provider)
       return json(provider)
     }
     if (id === "keys") {
@@ -61,6 +73,12 @@ export function fixture(path = ":memory:") {
   const gateway = new BifrostManagementClient({ baseURL: "http://localhost", username: "fixture",
     password: Secret.make("private-management"), fetchImpl: Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
       respond(new Request(String(url), init)), { preconnect() {} }) })
-  const service = new ProviderConnectionService(store, gateway, vault)
+  const service = new ProviderConnectionService(
+    store,
+    gateway,
+    vault,
+    gatewayIdentity ? { kind: "managed", id: gatewayIdentity } : { kind: "external" },
+    egressProxyUrl,
+  )
   return { service, store, vault, gateway, keys, virtual, state, providers, respond }
 }

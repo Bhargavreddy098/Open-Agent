@@ -1,37 +1,32 @@
-import { handleConnectionRoutes } from "./connection-routes.ts"
-import { ProviderConnectionService } from "./gateway/connection-service.ts"
-import { SqliteConnectionStore } from "./gateway/connection-store.ts"
-import { resolveSecretVault, type SidecarSecretVault } from "./secret-vault.ts"
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { randomBytes, timingSafeEqual } from "node:crypto"
 import { join } from "node:path"
-import { LifecycleStore } from "./lifecycle-store.ts"
-import { handleLifecycleRoutes } from "./lifecycle-routes.ts"
+import { AI, type AIClient } from "@openagent/ai"
 import { handleAgentRoutes } from "./agent-routes.ts"
 import { AgentRunManager } from "./agent-runtime.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent-tools.ts"
 import type { AgentRuntimeLimits } from "./agent-types.ts"
-import { timingSafeEqual } from "node:crypto"
-import { AI, type AIClient } from "@openagent/ai"
+import { handleConnectionRoutes } from "./connection-routes.ts"
+import { loadProviderCatalog, managementClient } from "./gateway/catalog-service.ts"
+import { ProviderConnectionService } from "./gateway/connection-service.ts"
+import { SqliteConnectionStore } from "./gateway/connection-store.ts"
+import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard.ts"
+import { sendError, sendJson, type SidecarErrorResponse } from "./http.ts"
+import { handleLifecycleRoutes } from "./lifecycle-routes.ts"
+import { LifecycleStore } from "./lifecycle-store.ts"
 import {
-  SidecarRequestError,
   resolveSidecarModel,
+  SidecarRequestError,
   type ModelResolverOptions,
 } from "./model-resolver.ts"
 import { handleProviderRoutes } from "./provider-routes.ts"
-import { loadProviderCatalog, managementClient } from "./gateway/catalog-service.ts"
+import { resolveSecretVault, type SidecarSecretVault } from "./secret-vault.ts"
 import { createSseResponseStream } from "./sse.ts"
 import { resolveSidecarDataDir } from "./storage.ts"
 import { parseChatStreamPayload, toSdkInputFields } from "./validation.ts"
 
-export interface SidecarErrorResponse {
-  readonly error: {
-    readonly code: string
-    readonly message: string
-    readonly details?: unknown
-  }
-}
+export type { SidecarErrorResponse }
 
 export interface HealthResponse {
   readonly status: "ok"
@@ -114,32 +109,16 @@ const verifyBearerToken = (authHeader: string | null, expectedToken: string): bo
   return timingSafeEqual(providedBuf, expectedBuf)
 }
 
-const buildCorsHeaders = (origin: string | null): Record<string, string> =>
-  origin !== null
-    ? {
-        "Access-Control-Allow-Origin": origin,
-        "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
-        Vary: "Origin",
-      }
-    : {}
-
-const jsonErrorResponse = (
-  status: number,
-  code: string,
-  message: string,
-  corsHeaders: Record<string, string>,
-): Response => {
-  const payload: SidecarErrorResponse = {
-    error: { code, message },
+const buildCorsHeaders = (origin: string | null): Record<string, string> => {
+  if (origin === null) {
+    return {}
   }
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      ...corsHeaders,
-    },
-  })
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
+    Vary: "Origin",
+  }
 }
 
 const buildAgentToolRegistry = (options: {
@@ -157,9 +136,50 @@ const buildAgentToolRegistry = (options: {
   return registry
 }
 
+const handleChatStreamRoute = async (
+  request: Request,
+  corsHeaders: Record<string, string>,
+  client: AIClient,
+  resolverOptions: ModelResolverOptions,
+): Promise<Response> => {
+  let rawText: string
+  try {
+    rawText = await request.text()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to read request body"
+    return sendError(400, "INVALID_REQUEST", message, corsHeaders)
+  }
+
+  try {
+    const payload = parseChatStreamPayload(rawText)
+    const model = await resolveSidecarModel(payload, resolverOptions)
+    const sdkInput = toSdkInputFields(payload)
+    const sseStream = createSseResponseStream({
+      client,
+      model,
+      input: sdkInput,
+      requestSignal: request.signal,
+    })
+
+    return new Response(sseStream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        ...corsHeaders,
+      },
+    })
+  } catch (error) {
+    if (error instanceof SidecarRequestError) {
+      return sendError(error.status, error.code, error.message, corsHeaders)
+    }
+    const message = error instanceof Error ? error.message : "Unexpected sidecar error"
+    return sendError(500, "INTERNAL_ERROR", message, corsHeaders)
+  }
+}
+
 /**
- * Builds the pure Request -> Response handler enforcing zero-trust Origin/Bearer checks,
- * GET /health, and POST /v1/chat/stream.
+ * Builds the Request -> Response handler enforcing Origin/Bearer auth and routing to domain handlers.
  */
 export const createSidecarApp = (
   options: SidecarAppOptions,
@@ -181,6 +201,7 @@ export const createSidecarApp = (
         ? { enableFixtureTools: options.enableFixtureTools }
         : {}),
     })
+
   const agentRunManager =
     options.agentRunManager ??
     new AgentRunManager({
@@ -198,89 +219,47 @@ export const createSidecarApp = (
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get("origin")
     if (origin !== null && !isAllowedOrigin(origin)) {
-      return jsonErrorResponse(403, "FORBIDDEN_ORIGIN", "Origin is not allowed", {})
+      return sendError(403, "FORBIDDEN_ORIGIN", "Origin is not allowed", {})
     }
 
     const corsHeaders = buildCorsHeaders(origin)
     if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: corsHeaders,
-      })
+      return new Response(null, { status: 204, headers: corsHeaders })
     }
 
     if (!verifyBearerToken(request.headers.get("authorization"), options.token)) {
-      return jsonErrorResponse(
-        401,
-        "UNAUTHORIZED",
-        "Missing or invalid session token",
-        corsHeaders,
-      )
+      return sendError(401, "UNAUTHORIZED", "Missing or invalid session token", corsHeaders)
     }
 
     const url = new URL(request.url)
 
     if (request.method === "GET" && url.pathname === "/health") {
-      const body: HealthResponse = {
+      const healthBody: HealthResponse = {
         status: "ok",
         port: options.getPort?.() ?? 0,
         uptimeMs: Math.max(0, Date.now() - startedAt),
       }
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          ...corsHeaders,
-        },
-      })
+      return sendJson(200, healthBody, corsHeaders)
     }
 
     if (request.method === "POST" && url.pathname === "/v1/chat/stream") {
-      let rawText: string
-      try {
-        rawText = await request.text()
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : "Failed to read request body"
-        return jsonErrorResponse(400, "INVALID_REQUEST", message, corsHeaders)
-      }
-
-      try {
-        const payload = parseChatStreamPayload(rawText)
-        const model = await resolveSidecarModel(payload, resolverOptions)
-        const sdkInput = toSdkInputFields(payload)
-        const sseStream = createSseResponseStream({
-          client,
-          model,
-          input: sdkInput,
-          requestSignal: request.signal,
-        })
-
-        return new Response(sseStream, {
-          status: 200,
-          headers: {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache",
-            ...corsHeaders,
-          },
-        })
-      } catch (error: unknown) {
-        if (error instanceof SidecarRequestError) {
-          return jsonErrorResponse(error.status, error.code, error.message, corsHeaders)
-        }
-        const message = error instanceof Error ? error.message : "Unexpected sidecar error"
-        return jsonErrorResponse(500, "INTERNAL_ERROR", message, corsHeaders)
-      }
+      return handleChatStreamRoute(request, corsHeaders, client, resolverOptions)
     }
 
     if (options.lifecycle && options.approvalFingerprintKey) {
       try {
         const lifecycleResponse = await handleLifecycleRoutes(
-          request, url, corsHeaders, options.lifecycle, agentRunManager, options.approvalFingerprintKey,
+          request,
+          url,
+          corsHeaders,
+          options.lifecycle,
+          agentRunManager,
+          options.approvalFingerprintKey,
         )
         if (lifecycleResponse) return lifecycleResponse
-      } catch {
-        return jsonErrorResponse(500, "LIFECYCLE_ERROR", "Lifecycle operation failed", corsHeaders)
+      } catch (err) {
+        console.error("Lifecycle route error:", err)
+        return sendError(500, "LIFECYCLE_ERROR", "Lifecycle operation failed", corsHeaders)
       }
     }
 
@@ -297,35 +276,97 @@ export const createSidecarApp = (
     }
 
     const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
-      ...resolverOptions,
       loadProviderCatalog: () =>
         loadProviderCatalog(options.gatewayManagementEnv ?? process.env, options.fetchImpl),
-    }, options.fetchImpl)
+    })
     if (providerResponse !== null) {
       return providerResponse
     }
 
-    return jsonErrorResponse(404, "NOT_FOUND", `Route ${request.method} ${url.pathname} not found`, corsHeaders)
+    return sendError(
+      404,
+      "NOT_FOUND",
+      `Route ${request.method} ${url.pathname} not found`,
+      corsHeaders,
+    )
   }
 }
 
-const windowsSystemDirectory = (): string => join(process.env.SystemRoot ?? "C:\\Windows", "System32")
+const windowsSystemDirectory = (): string => {
+  return join(process.env.SystemRoot ?? "C:\\Windows", "System32")
+}
 
-function protectLifecycleDirectory(directory: string): void {
-  if (!lstatSync(directory).isDirectory()) throw new Error("Invalid lifecycle directory")
+const protectLifecycleDirectory = (directory: string): void => {
+  if (!lstatSync(directory).isDirectory()) {
+    throw new Error("Invalid lifecycle directory")
+  }
   if (process.platform !== "win32") {
     chmodSync(directory, 0o700)
     return
   }
-  const systemDirectory = windowsSystemDirectory()
-  const identity = execFileSync(join(systemDirectory, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
-    encoding: "utf8", windowsHide: true,
+
+  const systemDir = windowsSystemDirectory()
+  const identity = execFileSync(join(systemDir, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+    windowsHide: true,
   })
   const sid = /,"(S-1-(?:\d+-)*\d+)"/.exec(identity)?.[1]
-  if (!sid) throw new Error("Unable to identify the lifecycle storage owner")
-  execFileSync(join(systemDirectory, "icacls.exe"), [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`], {
-    windowsHide: true, stdio: "pipe",
-  })
+  if (!sid) {
+    throw new Error("Unable to identify the lifecycle storage owner")
+  }
+
+  execFileSync(
+    join(systemDir, "icacls.exe"),
+    [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`],
+    { windowsHide: true, stdio: "pipe" },
+  )
+}
+
+const createFileIfMissing = (path: string, content: string | Buffer): void => {
+  try {
+    writeFileSync(path, content, { flag: "wx", mode: 0o600 })
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") {
+      throw error
+    }
+  }
+}
+
+const ensureLifecycleStorage = (
+  options: SidecarServerOptions,
+): { databasePath: string; approvalFingerprintKey: Buffer } => {
+  const directory = join(resolveSidecarDataDir(options), "lifecycle")
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  protectLifecycleDirectory(directory)
+
+  const keyPath = join(directory, "approval-key")
+  createFileIfMissing(keyPath, randomBytes(32))
+
+  const databasePath = join(directory, "lifecycle.sqlite")
+  const storageFiles = [keyPath, databasePath, `${databasePath}-wal`, `${databasePath}-shm`]
+  for (const filePath of storageFiles) {
+    const stats = lstatSync(filePath, { throwIfNoEntry: false })
+    if (!stats) continue
+    if (!stats.isFile() || stats.nlink !== 1) {
+      throw new Error("Invalid lifecycle database file")
+    }
+    if (process.platform === "win32") {
+      execFileSync(join(windowsSystemDirectory(), "icacls.exe"), [filePath, "/reset"], {
+        windowsHide: true,
+        stdio: "pipe",
+      })
+    } else {
+      chmodSync(filePath, 0o600)
+    }
+  }
+
+  const approvalFingerprintKey = readFileSync(keyPath)
+  if (approvalFingerprintKey.length !== 32) {
+    throw new Error("Invalid approval key")
+  }
+
+  createFileIfMissing(databasePath, "")
+  return { databasePath, approvalFingerprintKey }
 }
 
 /**
@@ -337,42 +378,19 @@ export const startSidecarServer = async (
   let boundPort = 0
   const ownsClient = options.client === undefined
   const client = options.client ?? AI.make()
+
   const agentToolRegistry = buildAgentToolRegistry({
     ...(options.agentTools !== undefined ? { agentTools: options.agentTools } : {}),
     ...(options.enableFixtureTools !== undefined
       ? { enableFixtureTools: options.enableFixtureTools }
       : {}),
   })
-  const directory = join(resolveSidecarDataDir(options), "lifecycle")
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  protectLifecycleDirectory(directory)
-  const keyPath = join(directory, "approval-key")
-  try {
-    writeFileSync(keyPath, randomBytes(32), { flag: "wx", mode: 0o600 })
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error
-  }
-  const databasePath = join(directory, "lifecycle.sqlite")
-  for (const path of [keyPath, databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
-    const stats = lstatSync(path, { throwIfNoEntry: false })
-    if (!stats) continue
-    if (!stats.isFile() || stats.nlink !== 1) throw new Error("Invalid lifecycle database file")
-    if (process.platform === "win32") {
-      execFileSync(join(windowsSystemDirectory(), "icacls.exe"), [path, "/reset"], { windowsHide: true, stdio: "pipe" })
-    } else {
-      chmodSync(path, 0o600)
-    }
-  }
-  const approvalFingerprintKey = readFileSync(keyPath)
-  if (approvalFingerprintKey.length !== 32) throw new Error("Invalid approval key")
-  try {
-    writeFileSync(databasePath, "", { flag: "wx", mode: 0o600 })
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error
-  }
+
+  const { databasePath, approvalFingerprintKey } = ensureLifecycleStorage(options)
   const lifecycle = new LifecycleStore(databasePath)
   lifecycle.reconcile()
   lifecycle.expireApprovals()
+
   const agentRunManager = new AgentRunManager({
     lifecycle,
     client,
@@ -382,16 +400,34 @@ export const startSidecarServer = async (
 
   let store: SqliteConnectionStore | undefined
   let connections: ProviderConnectionService | undefined
+  let egressGuard: EgressGuardHandle | undefined
   try {
-    const gateway = managementClient(options.gatewayManagementEnv ?? process.env, options.fetchImpl)
+    const gatewayEnv = options.gatewayManagementEnv ?? process.env
+    const gateway = managementClient(gatewayEnv, options.fetchImpl)
     if (gateway) {
       const vault = resolveSecretVault(options)
+      const gatewayIdentity = gatewayEnv.OPENAGENT_GATEWAY_ID?.trim() || undefined
+      if (gatewayIdentity !== undefined && !/^[a-f0-9]{32}$/.test(gatewayIdentity)) {
+        throw new Error("Invalid managed gateway identity")
+      }
+      egressGuard = await startEgressGuard()
+      const proxyHost = gatewayIdentity ? "host.docker.internal" : "127.0.0.1"
+      const egressProxyUrl = egressGuard.proxyUrl(proxyHost)
       store = new SqliteConnectionStore(databasePath)
-      connections = new ProviderConnectionService(store, gateway, vault)
+      connections = new ProviderConnectionService(
+        store,
+        gateway,
+        vault,
+        gatewayIdentity ? { kind: "managed", id: gatewayIdentity } : { kind: "external" },
+        egressProxyUrl,
+      )
     }
   } catch {
+    await egressGuard?.close()
+    egressGuard = undefined
     console.error("Provider management or secure storage unavailable")
   }
+
   const handler = createSidecarApp({
     ...(connections ? { connections } : {}),
     lifecycle,
@@ -412,8 +448,13 @@ export const startSidecarServer = async (
     hostname: options.host ?? "127.0.0.1",
     port: options.port ?? 0,
     fetch(request, nativeServer) {
-      if (request.url.includes("/v1/provider-connections")) nativeServer.timeout(request, 0)
-      if (request.method === "GET" && /^\/v1\/sessions\/[^/]+\/events$/.test(new URL(request.url).pathname)) {
+      if (request.url.includes("/v1/provider-connections")) {
+        nativeServer.timeout(request, 0)
+      }
+      if (
+        request.method === "GET" &&
+        /^\/v1\/sessions\/[^/]+\/events$/.test(new URL(request.url).pathname)
+      ) {
         nativeServer.timeout(request, 0)
       }
       return handler(request)
@@ -427,22 +468,26 @@ export const startSidecarServer = async (
       console.error("Lifecycle approval expiration sweep failed")
     }
   }, 1_000)
+
   boundPort = server.port ?? 0
 
   return {
     host: "127.0.0.1",
     port: boundPort,
-    close: async (): Promise<void> => {
+    close: async () => {
       clearInterval(expirationTimer)
       try {
         await agentRunManager.disposeAll()
       } finally {
         try {
           await server.stop(true)
+          await egressGuard?.close()
           store?.close()
           lifecycle.close()
         } finally {
-          if (ownsClient) await client.dispose()
+          if (ownsClient) {
+            await client.dispose()
+          }
         }
       }
     },

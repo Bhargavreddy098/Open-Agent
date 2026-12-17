@@ -97,13 +97,6 @@ export interface HttpRoute {
   errorCodes: string[]
 }
 
-export interface IpcCommand {
-  name: string
-  direction: 'invoke'
-  purpose: string
-  allowedPayload: string[]
-}
-
 export interface ContractInventory {
   schemaVersion: number
   packageEntries: PackageEntry[]
@@ -111,7 +104,6 @@ export interface ContractInventory {
   sseEvents: string[]
   terminalStatuses: string[]
   errorCodes: string[]
-  ipcCommands: IpcCommand[]
 }
 
 export interface LoadedConfig {
@@ -130,7 +122,7 @@ export interface ConfigLoadResult {
   skippedTargets: SkippedTarget[]
 }
 
-export const REQUIRED_LAYER_IDS = ['ai', 'sidecar', 'presentation', 'native-shell'] as const
+export const REQUIRED_LAYER_IDS = ['ai', 'sidecar', 'native-desktop'] as const
 
 // ---------------------------------------------------------------- helpers
 
@@ -196,13 +188,21 @@ function validateLayers(
   const ids = new Set(layers.map((l) => l.id))
   for (const required of REQUIRED_LAYER_IDS) {
     if (!ids.has(required)) {
-      violations.push(makeViolation({ ruleId: 'ARCH-CONFIG-LAYER', file: 'docs/architecture/layers.json', message: `Missing required layer id: ${required}`, remediation: 'Declare exactly the four layers: ai, sidecar, presentation, native-shell.' }))
+      violations.push(makeViolation({ ruleId: 'ARCH-CONFIG-LAYER', file: 'docs/architecture/layers.json', message: `Missing required layer id: ${required}`, remediation: 'Declare exactly the three layers: ai, sidecar, native-desktop.' }))
     }
   }
+  const optionalMembers = (raw.optionalMembers as string[]) ?? []
+  const optionalMemberSet = new Set(optionalMembers)
   for (const layer of layers) {
     for (const member of layer.members) {
       if (member.startsWith('declared:')) continue
       if (!existsSync(join(root, member))) {
+        if (layer.optional) {
+          if (!optionalMemberSet.has(member)) {
+            skippedTargets.push({ path: member, reason: `optional layer ${layer.id} absent (declared optional, not created)` })
+          }
+          continue
+        }
         violations.push(makeViolation({ ruleId: 'ARCH-MISSING-MEMBER', file: 'docs/architecture/layers.json', message: `Declared member path absent: ${member} (layer ${layer.id})`, remediation: 'Create the member or remove it from the layer; optional members must be listed in optionalMembers.' }))
       }
     }
@@ -218,7 +218,6 @@ function validateLayers(
       }
     }
   }
-  const optionalMembers = (raw.optionalMembers as string[]) ?? []
   for (const optional of optionalMembers) {
     if (!existsSync(join(root, optional))) {
       skippedTargets.push({ path: optional, reason: 'optional member absent (declared optional, not created)' })
@@ -301,6 +300,7 @@ export function loadConfig(root: string): ConfigLoadResult {
   for (const layer of layers.layers) {
     for (const member of layer.members) {
       if (member.startsWith('declared:')) continue
+      if (layer.optional && !existsSync(join(root, member))) continue
       layerByMember.set(member, layer.id)
     }
   }
@@ -311,14 +311,16 @@ export function loadConfig(root: string): ConfigLoadResult {
     }
   }
 
-  const sourceRoots = layers.layers.flatMap((l) => l.sourceRoots.map((r) => ({ root: normalizeRoot(r), layerId: l.id })))
+  const sourceRoots = layers.layers
+    .filter((l) => !l.optional || l.members.some((m) => !m.startsWith('declared:') && existsSync(join(root, m))))
+    .flatMap((l) => l.sourceRoots.map((r) => ({ root: normalizeRoot(r), layerId: l.id })))
 
   return {
     config: {
       root,
       layers,
       ownership: ownership ?? { schemaVersion: 1, categories: [], requiredCategoryIds: [] },
-      contracts: contracts ?? { schemaVersion: 1, packageEntries: [], routes: [], sseEvents: [], terminalStatuses: [], errorCodes: [], ipcCommands: [] },
+      contracts: contracts ?? { schemaVersion: 1, packageEntries: [], routes: [], sseEvents: [], terminalStatuses: [], errorCodes: [] },
       workspaces: workspaceMembers,
       layerByMember,
       sourceRoots,

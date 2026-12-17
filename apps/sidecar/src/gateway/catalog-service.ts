@@ -1,5 +1,4 @@
 import { Secret } from "@openagent/ai"
-
 import { BifrostManagementClient, listProviderCatalog } from "./bifrost/index.ts"
 import type { ProviderCatalogResponse } from "./contracts.ts"
 
@@ -21,7 +20,6 @@ export const managementClient = (
     password: Secret.make(password),
     ...(fetchImpl !== undefined ? { fetchImpl } : {}),
   })
-
 }
 
 export const loadProviderCatalog = async (
@@ -29,9 +27,11 @@ export const loadProviderCatalog = async (
   fetchImpl?: typeof globalThis.fetch,
 ): Promise<ProviderCatalogResponse | null> => {
   const client = managementClient(env, fetchImpl)
-  if (!client) return null
-  const catalog = await listProviderCatalog(client)
+  if (!client) {
+    return null
+  }
 
+  const catalog = await listProviderCatalog(client)
   return {
     providers: catalog.map((provider) => ({
       id: provider.id,

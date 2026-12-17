@@ -1,0 +1,166 @@
+{
+  "capturedAtUtc": "2026-12-16T02:53:11Z",
+  "candidateManifest": {
+    "name": "openagent-native",
+    "platform": "windows-x64",
+    "revision": "05c2c7a4f197ea5ec2fe8029b51dd24e91e00943d8130702a01f85ee093eb5ef",
+    "workingTreeDirty": true,
+    "stagedAtUtc": "2026-12-16T02:52:07.531Z",
+    "tools": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "bun": "1.4.4"
+    },
+    "prerequisites": {
+      "bun": "1.4.x on PATH or OPENAGENT_BUN_PATH",
+      "webview2": "not required"
+    },
+    "files": [
+      {
+        "path": "openagent-native.exe",
+        "bytes": 29893120,
+        "sha256": "f820db7fd1f312052559ff00675b3b04b826cdd2c5a21ae8ec60f2a4fc6654d4"
+      },
+      {
+        "path": "sidecar/main.js",
+        "bytes": 715201,
+        "sha256": "2f1001ae4137ff6b005e07964239d335bd1fee48476cb286a164600b9674502e"
+      },
+      {
+        "path": "LAUNCH.txt",
+        "bytes": 2434,
+        "sha256": "0d1ec951d16c1153b0bdc09606e8c5488b132ec891ba3e8d594f755169bbeab1"
+      }
+    ]
+  },
+  "launchDirectory": "C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-phase-8-2b3s8ge1\\candidate",
+  "launchDirectoryIsOutsideRepo": true,
+  "steps": {
+    "releaseBinary": {
+      "bytes": 29893120,
+      "imports": [
+        "kernel32.dll",
+        "advapi32.dll",
+        "ws2_32.dll",
+        "ntdll.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "gdiplus.dll",
+        "user32.dll",
+        "gdi32.dll",
+        "ole32.dll",
+        "dwmapi.dll",
+        "comctl32.dll",
+        "dwrite.dll",
+        "imm32.dll",
+        "shell32.dll",
+        "api-ms-win-shcore-scaling-l1-1-1.dll",
+        "combase.dll",
+        "winmm.dll",
+        "icuuc.dll",
+        "uiautomationcore.dll",
+        "oleaut32.dll",
+        "dxgi.dll",
+        "d3d11.dll",
+        "dcomp.dll",
+        "api-ms-win-core-winrt-l1-1-0.dll",
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+        "bcryptprimitives.dll",
+        "bcrypt.dll",
+        "ADVAPI32.dll",
+        "userenv.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll"
+      ],
+      "webviewImports": [],
+      "stageFiles": [
+        "LAUNCH.txt",
+        "manifest.json",
+        "openagent-native.exe",
+        "sidecar\\main.js"
+      ],
+      "versionInfo": "OpenAgent|OpenAgent desktop shell (GPUI Kit)|openagent-native.exe",
+      "icon": "32x32"
+    },
+    "mockGatewayPort": "53082",
+    "freshProfile": {
+      "windowOpened": true,
+      "settingsInvoked": "INVOKED",
+      "sidecarRunning": true,
+      "runtimeStatus": "Vault bridge Ready on 127.0.0.1:53083. Sidecar Running on 127.0.0.1:53084.",
+      "appearanceInvoked": "INVOKED",
+      "zoomInvoked": "INVOKED",
+      "preferencesAfterChange": {
+        "appearance": "dark",
+        "textScalePercent": 150,
+        "reduceMotion": "system",
+        "providerAliases": {}
+      },
+      "orphanSidecars": [],
+      "sidecarExitSeconds": 0.8
+    },
+    "seedExistingProfile": {
+      "ok": true,
+      "commands": 14
+    },
+    "existingProfile": {
+      "windowOpened": true,
+      "settingsInvoked": "INVOKED",
+      "sidecarRunning": true,
+      "runtimeStatus": "Vault bridge Ready on 127.0.0.1:53105. Sidecar Running on 127.0.0.1:53106.",
+      "preferencesLoaded": {},
+      "connectionRestored": true,
+      "chatInvoked": "INVOKED",
+      "modelPickerEnabled": true,
+      "modelPickerInvoked": "INVOKED",
+      "modelSelected": "INVOKED",
+      "typingResult": "TYPED",
+      "composerValue": "VALUE=Hello from the release build",
+      "sendInvoked": "INVOKED",
+      "replySettled": true,
+      "statusesAfterSend": [
+        "2 message(s) sent",
+        "18 tokens"
+      ],
+      "transcriptStatus": [
+        "2 message(s) sent",
+        "18 tokens"
+      ],
+      "orphanSidecars": [],
+      "sidecarExitSeconds": 0.4
+    },
+    "gatewayRequests": [
+      {
+        "ts": 1797389617125,
+        "route": "/v1/chat/completions",
+        "model": "anthropic/anthropic-chat-model",
+        "hasTools": false,
+        "hasToolResult": false,
+        "promptPreviewLen": 28
+      }
+    ],
+    "rollback": {
+      "preservedCopy": "C:\\Users\\bharg\\AppData\\Local\\Temp\\openagent-phase-8-2b3s8ge1\\rollback",
+      "brokenCandidateHasSidecar": false,
+      "brokenCandidateWindowOpened": true,
+      "brokenCandidateFailure": "Vault bridge Stopped. Sidecar Failed: Unable to locate the Bun sidecar entry (sidecar/src/main.ts or sidecar/main.js); set OPENAGENT_SIDECAR_ENTRY to override.",
+      "brokenCandidateOrphans": [],
+      "restoredWindowOpened": true,
+      "restoredRunning": true,
+      "restoredPreferences": {},
+      "restoredConnection": true,
+      "restoredOrphans": []
+    },
+    "webview": {
+      "processesBefore": 6,
+      "processesAfter": 6,
+      "importsContainingWebview": [],
+      "loaderDllInStage": []
+    }
+  },
+  "failures": []
+}

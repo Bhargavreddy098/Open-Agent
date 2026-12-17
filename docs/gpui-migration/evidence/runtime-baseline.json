@@ -1,0 +1,77 @@
+﻿{
+    "capturedAtUtc":  "2026-12-14T18:08:57Z",
+    "executable":  "apps/desktop/src-tauri/target/debug/openagent-desktop.exe",
+    "isolatedDataDir":  "\u003ctemp\u003e",
+    "mockBifrostLoopback":  "http://127.0.0.1:\u003cephemeral\u003e",
+    "steps":  {
+                  "startup":  {
+                                  "windowMs":  813,
+                                  "sidecarReadyMs":  3719,
+                                  "initialUiaNodeCount":  45,
+                                  "sidecarSpawned":  true
+                              },
+                  "settingsAndSidebar":  {
+                                             "settingsUiaNodeCount":  49,
+                                             "status":  "pass"
+                                         },
+                  "providerConnect":  "pass",
+                  "composerModelPickerUia":  {
+                                                 "expandCollapse":  "pass",
+                                                 "patterns":  "ExpandCollapsePattern,ScrollItemPattern"
+                                             },
+                  "chatFirstResponse":  {
+                                            "status":  "pass",
+                                            "tokens":  18,
+                                            "elapsedMs":  528
+                                        },
+                  "longTranscript":  {
+                                         "chunks":  120,
+                                         "status":  "pass",
+                                         "elapsedMs":  942
+                                     },
+                  "agentToolRun":  "pass",
+                  "orphansAfterFirstExit":  0,
+                  "restartPersistence":  "pass (connection+keychain persisted; re-selected via ComposerModelPicker ExpandCollapsePattern)",
+                  "keyRotationAndDisconnect":  {
+                                                   "status":  "pass",
+                                                   "orphansAfterSecondExit":  0
+                                               }
+              },
+    "sanitizedBifrostRequests":  [
+                                     {
+                                         "hasTools":  false,
+                                         "promptPreviewLen":  13,
+                                         "model":  "phase0-custom/phase0-custom-chat-model",
+                                         "hasToolResult":  false,
+                                         "route":  "/v1/chat/completions"
+                                     },
+                                     {
+                                         "hasTools":  false,
+                                         "promptPreviewLen":  15,
+                                         "model":  "phase0-custom/phase0-custom-chat-model",
+                                         "hasToolResult":  false,
+                                         "route":  "/v1/chat/completions"
+                                     },
+                                     {
+                                         "hasTools":  true,
+                                         "promptPreviewLen":  9,
+                                         "model":  "phase0-custom/phase0-custom-chat-model",
+                                         "hasToolResult":  false,
+                                         "route":  "/v1/chat/completions"
+                                     },
+                                     {
+                                         "hasTools":  true,
+                                         "promptPreviewLen":  80,
+                                         "model":  "phase0-custom/phase0-custom-chat-model",
+                                         "hasToolResult":  true,
+                                         "route":  "/v1/chat/completions"
+                                     },
+                                     {
+                                         "hasTools":  false,
+                                         "promptPreviewLen":  18,
+                                         "model":  "phase0-custom/phase0-custom-chat-model",
+                                         "hasToolResult":  false,
+                                         "route":  "/v1/chat/completions"
+                                     }
+                                 ]
+}

@@ -22,9 +22,6 @@ export class SecretVaultError extends Error {
   }
 }
 
-/**
- * Deterministic in-memory vault used for isolated sidecar unit/integration tests.
- */
 export class InMemorySecretVault implements SidecarSecretVault {
   private readonly store = new Map<string, VaultSecretPayload>()
 
@@ -54,89 +51,86 @@ export class HttpSecretVault implements SidecarSecretVault {
     readonly token: string
     readonly fetchImpl?: typeof globalThis.fetch
   }) {
-    if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(options.baseUrl)) throw new Error("Invalid vault endpoint")
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(options.baseUrl)) {
+      throw new Error("Invalid vault endpoint")
+    }
     this.baseUrl = options.baseUrl.replace(/\/+$/, "")
     this.token = options.token
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
   }
 
-  async getSecret(providerId: string): Promise<VaultSecretPayload | null> {
+  private async requestVault(
+    method: "GET" | "PUT" | "DELETE",
+    providerId: string,
+    errorCode: string,
+    fallbackMessage: string,
+    body?: VaultSecretPayload,
+  ): Promise<Response> {
     try {
-      const response = await this.fetchImpl(`${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`, {
-        method: "GET",
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${this.token}`,
+      }
+      const requestInit: RequestInit = {
+        method,
         redirect: "error",
         signal: AbortSignal.timeout(10000),
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-        },
-      })
-      if (!response.ok) {
-        throw new SecretVaultError("VAULT_READ_FAILED", `Vault GET failed with HTTP ${response.status}`)
+        headers,
       }
-      const data = (await response.json()) as { readonly secret?: VaultSecretPayload | null }
-      return data.secret ?? null
-    } catch (error: unknown) {
+
+      if (body !== undefined) {
+        headers["Content-Type"] = "application/json"
+        requestInit.body = JSON.stringify(body)
+      }
+
+      const response = await this.fetchImpl(
+        `${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`,
+        requestInit,
+      )
+
+      if (!response.ok) {
+        throw new SecretVaultError(errorCode, `Vault ${method} failed with HTTP ${response.status}`)
+      }
+      return response
+    } catch (error) {
       if (error instanceof SecretVaultError) {
         throw error
       }
       throw new SecretVaultError(
-        "VAULT_READ_FAILED",
-        error instanceof Error ? error.message : "Failed reading secret from Rust vault",
+        errorCode,
+        error instanceof Error ? error.message : fallbackMessage,
         { cause: error },
       )
     }
+  }
+
+  async getSecret(providerId: string): Promise<VaultSecretPayload | null> {
+    const response = await this.requestVault(
+      "GET",
+      providerId,
+      "VAULT_READ_FAILED",
+      "Failed reading secret from Rust vault",
+    )
+    const data = (await response.json()) as { readonly secret?: VaultSecretPayload | null }
+    return data.secret ?? null
   }
 
   async setSecret(providerId: string, secret: VaultSecretPayload): Promise<void> {
-    try {
-      const response = await this.fetchImpl(`${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`, {
-        method: "PUT",
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(secret),
-      })
-      if (!response.ok) {
-        throw new SecretVaultError("VAULT_WRITE_FAILED", `Vault PUT failed with HTTP ${response.status}`)
-      }
-    } catch (error: unknown) {
-      if (error instanceof SecretVaultError) {
-        throw error
-      }
-      throw new SecretVaultError(
-        "VAULT_WRITE_FAILED",
-        error instanceof Error ? error.message : "Failed storing secret in Rust vault",
-        { cause: error },
-      )
-    }
+    await this.requestVault(
+      "PUT",
+      providerId,
+      "VAULT_WRITE_FAILED",
+      "Failed storing secret in Rust vault",
+      secret,
+    )
   }
 
   async deleteSecret(providerId: string): Promise<void> {
-    try {
-      const response = await this.fetchImpl(`${this.baseUrl}/secrets/${encodeURIComponent(providerId)}`, {
-        method: "DELETE",
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-        },
-      })
-      if (!response.ok) {
-        throw new SecretVaultError("VAULT_DELETE_FAILED", `Vault DELETE failed with HTTP ${response.status}`)
-      }
-    } catch (error: unknown) {
-      if (error instanceof SecretVaultError) {
-        throw error
-      }
-      throw new SecretVaultError(
-        "VAULT_DELETE_FAILED",
-        error instanceof Error ? error.message : "Failed deleting secret from Rust vault",
-        { cause: error },
-      )
-    }
+    await this.requestVault(
+      "DELETE",
+      providerId,
+      "VAULT_DELETE_FAILED",
+      "Failed deleting secret from Rust vault",
+    )
   }
 }
 
@@ -148,15 +142,23 @@ export const resolveSecretVault = (options?: {
   if (options?.vault !== undefined) {
     return options.vault
   }
+
   const env = options?.env ?? process.env
   const vaultUrl = env.OPENAGENT_VAULT_URL
   const vaultToken = env.OPENAGENT_VAULT_TOKEN
-  if (typeof vaultUrl === "string" && vaultUrl.length > 0 && typeof vaultToken === "string" && vaultToken.length > 0) {
+
+  if (
+    typeof vaultUrl === "string" &&
+    vaultUrl.length > 0 &&
+    typeof vaultToken === "string" &&
+    vaultToken.length > 0
+  ) {
     return new HttpSecretVault({
       baseUrl: vaultUrl,
       token: vaultToken,
       ...(options?.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     })
   }
+
   throw new SecretVaultError("VAULT_UNAVAILABLE", "Secure storage unavailable")
 }

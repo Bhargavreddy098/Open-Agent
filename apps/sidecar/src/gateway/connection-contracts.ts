@@ -32,13 +32,20 @@ export interface ProviderConnectionRecord extends PublicProviderConnection, Cred
   readonly updatedAt: number
   readonly baseURL?: string
   readonly customBaseProvider?: "openai" | "anthropic"
+  /** Gateway identity that owns the connection-scoped credential. */
+  readonly gatewayId?: string
   /** Uncommitted replacement or retired credentials awaiting cleanup. */
   readonly pending?: CredentialRef
 }
+
+export type GatewayScope =
+  | { readonly kind: "managed"; readonly id: string }
+  | { readonly kind: "external" }
 
 export interface ConnectionStore {
   get(id: string): ProviderConnectionRecord | undefined
   list(): ReadonlyArray<ProviderConnectionRecord>
   insert(record: ProviderConnectionRecord): void
   update(record: ProviderConnectionRecord): void
+  delete(id: string): void
 }

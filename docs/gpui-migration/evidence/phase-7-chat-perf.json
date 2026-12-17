@@ -1,0 +1,39 @@
+{
+  "capturedAtUtc": "2026-12-15T17:01:11Z",
+  "steps": {
+    "mockBifrostPort": "54629",
+    "runtimeStatus": "Vault bridge Ready on 127.0.0.1:54630. Sidecar Running on 127.0.0.1:54631.",
+    "connected": true,
+    "modelOptions": [
+      "Anthropic / anthropic-chat-model"
+    ]
+  },
+  "measurements": {
+    "firstResponseMs": 144.5,
+    "longTranscriptMs": 773.5
+  },
+  "screenshots": [
+    "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-chat.png",
+    "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\phase-7-chat-long.png"
+  ],
+  "failures": [],
+  "orphanSidecarPids": [],
+  "gatewayRequests": [
+    {
+      "ts": 1797354073906,
+      "route": "/v1/chat/completions",
+      "model": "anthropic/anthropic-chat-model",
+      "hasTools": false,
+      "hasToolResult": false,
+      "promptPreviewLen": 5
+    },
+    {
+      "ts": 1797354074663,
+      "route": "/v1/chat/completions",
+      "model": "anthropic/anthropic-chat-model",
+      "hasTools": false,
+      "hasToolResult": false,
+      "promptPreviewLen": 15
+    }
+  ]
+}

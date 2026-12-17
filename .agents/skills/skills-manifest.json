@@ -1,0 +1,779 @@
+{
+  "schemaVersion": 1,
+  "hashAlgorithm": "sha256-lf",
+  "requiredSkills": [
+    {
+      "name": "gpui-kit",
+      "source": "longbridge/gpui-kit",
+      "commit": "14c0b0b06bdd8683bde2e230c56970321a7ba518",
+      "skillPath": "skills/gpui-kit/SKILL.md",
+      "license": "Apache-2.0 AND CC-BY-4.0",
+      "folderHash": "9547e045693d375f0aca6e35796f35d48cac2355ad96a420d5ec2e203ff22a95"
+    },
+    {
+      "name": "gpui-kit-design-guides",
+      "source": "longbridge/gpui-kit",
+      "commit": "14c0b0b06bdd8683bde2e230c56970321a7ba518",
+      "skillPath": "skills/gpui-kit-design-guides/SKILL.md",
+      "license": "Apache-2.0 AND CC-BY-4.0",
+      "folderHash": "2c1e75bcbaee18aea9908aed7799c5c6eb00b37127b7cec2d9f99bbffe3df3ea"
+    },
+    {
+      "name": "rust-api-design",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-api-design/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "6ece5604cb925c93bc1d69d8d5ac05e2b16fa8aa68b25e34d85c1a8f4a3d1a2a"
+    },
+    {
+      "name": "rust-by-example",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-by-example/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "06de0bfca1ed3d2802253edfff539332d71a978736d712ed02850a52d27f595f"
+    },
+    {
+      "name": "rust-cargo-build",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-cargo-build/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "c30252c258d220efe3e2dedfde788b446e7e3f589e816bbd88278384d5f00de3"
+    },
+    {
+      "name": "rust-cli",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-cli/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "786c97a258b85cdf8c2d7fd7c8bd12a81114ba3089abbb54c644956456b5ec80"
+    },
+    {
+      "name": "rust-code-review",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-code-review/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "ed59eaaf2fa73c9b0e0ce25d6cd2275feda9f1a25321d0896ecf01cbbeb73322"
+    },
+    {
+      "name": "rust-concurrency",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-concurrency/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "237ec1b8b137849a97354aea25ffb365f87f1724aa40110ece008da388e5f942"
+    },
+    {
+      "name": "rust-crate-discovery",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-crate-discovery/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "b67092ac757f91e94c15ac72e96a9eadba20120d5227fa1d64d95f9370bf2220"
+    },
+    {
+      "name": "rust-database",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-database/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "03d5887bd0dad92fc24770e806cf863df52ec0ab4f73b17ab4e9b9f482e84118"
+    },
+    {
+      "name": "rust-dependencies",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-dependencies/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "5eaee7e00eb91865163e7de4cce84bd0415888ddf11d18b5547af3a6f54eccf2"
+    },
+    {
+      "name": "rust-documentation",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-documentation/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "54dce26fcb34494d6d5d20c99492540ce45ae1131cb746142538fbcba61534c6"
+    },
+    {
+      "name": "rust-embedded",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-embedded/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "336f334d3f61d195a7dfbde9f329b316e53c89a221382bfa2a7883f0d0b69d80"
+    },
+    {
+      "name": "rust-http-client",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-http-client/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "77c6e2a02663e8d66b9664ab6c69f4a4399a0d0d0ef7709cbc183fe98c418351"
+    },
+    {
+      "name": "rust-java-migration",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-java-migration/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "b446ce8a0939e79a6bba87ecf713843a58b0fb0f52cbf18ffc9289000d1fb768"
+    },
+    {
+      "name": "rust-java-migration-testing",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-java-migration-testing/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "44ae5a1964205f1ea5337621b5a89b9f0d4dd0ff78582046e135ab92b30c8080"
+    },
+    {
+      "name": "rust-lombok-macros",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-lombok-macros/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "2becfdb45bae3b5373a33bb0db38291e74532d0e1b77c26cfa121ac44bb329a7"
+    },
+    {
+      "name": "rust-macros",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-macros/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "cea7f2db1cc0886f70448ed8882b305d4a337fcddc32727950806bd9f4f4cdea"
+    },
+    {
+      "name": "rust-module-layout",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-module-layout/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "fd35efc715446d925090fa2868e7f4ff91056f8969a6d21ac30072067a3b16ac"
+    },
+    {
+      "name": "rust-observability",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-observability/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "41f9806123177591a593d676cb9d730bf5cf2e8b3dd043fe1a1d2c126335f584"
+    },
+    {
+      "name": "rust-performance",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-performance/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "b9e18608000ce21628670936bd1859525de78a2697ff21adbda1d6a9ebc9608c"
+    },
+    {
+      "name": "rust-semver",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-semver/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "9a2f388d2d7153ea6eee49027e1cdfebff27f0a65de72a285231f755b71de9d7"
+    },
+    {
+      "name": "rust-stable",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-stable/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "adc47500ef5a486d81fa1c7c430523d15c15971b339e5e000a23a0f93657711c"
+    },
+    {
+      "name": "rust-stdlib",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-stdlib/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "6e200503634085be4aad1cc36820dcd6993c8fa5a1efead8b5844742587d188c"
+    },
+    {
+      "name": "rust-style-clippy",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-style-clippy/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "d95cd1f221c5a9dd3506447a30434830d9a3505b8e97e0dd9a0144bc1bdd8667"
+    },
+    {
+      "name": "rust-testing",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-testing/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "798f624ddfbccdc495eb6d2ec24d406ba66bfe7f34290af0d6206b123f6829bd"
+    },
+    {
+      "name": "rust-uniffi-building",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-uniffi-building/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "1b2c9ba9730cb40a9280e4812bd024c65c4518c74dd2d58be5db1e085b2e824e"
+    },
+    {
+      "name": "rust-unsafe-ffi",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-unsafe-ffi/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "024dcde9a70e6c5724adf74c8808cf4c34713b591bdb3360283bf4196e159424"
+    },
+    {
+      "name": "rust-web",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-web/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "e62d2352e3715269e2be2dddcb6706128c7188811d5c4e3cbc6d2ddbca30d20c"
+    },
+    {
+      "name": "rust-web-security",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-web-security/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "a1728fa0f4dc8828b4c89e5545f3ab7feaa1d0ac3a40b55c4a13f3799d946f1e"
+    },
+    {
+      "name": "rust-workspace",
+      "source": "full-stack-skills/rust-skills",
+      "commit": "b8a6af74af28ee86b8cbbbc3075cde0b31a5155e",
+      "skillPath": "skills/rust-workspace/SKILL.md",
+      "license": "Apache-2.0",
+      "folderHash": "d030020a555b14b06fc81576f9892d92fff7dd55fdfb9c285f25df3375986ff1"
+    },
+    {
+      "name": "typescript-strict",
+      "source": "microsoft/typescript-skills",
+      "commit": "7b3a142e06eb6c03ff4bd0d4e5ea373b32c1c0c9",
+      "skillPath": "plugins/typescript/skills/typescript-strict/SKILL.md",
+      "license": "MIT",
+      "folderHash": "5e568717133062bb5fb2329547acc86e8acd3162568f1cfa09aa08f2a19ad3df"
+    },
+    {
+      "name": "typescript-publish-types",
+      "source": "microsoft/typescript-skills",
+      "commit": "7b3a142e06eb6c03ff4bd0d4e5ea373b32c1c0c9",
+      "skillPath": "plugins/typescript/skills/typescript-publish-types/SKILL.md",
+      "license": "MIT",
+      "folderHash": "a3c59944dcfa08062fabe72cf661ca77ffdee626489c59ac860ea976814e561b"
+    },
+    {
+      "name": "effect-v3-to-v4",
+      "source": "Effect-TS/skills",
+      "commit": "155c50c911f9c99c294ef8a4461981c5bbe6453e",
+      "skillPath": "skills/effect-v3-to-v4/SKILL.md",
+      "license": "MIT",
+      "folderHash": "df1435662eee2663a39a051d6933fa854eb206ffa6ce24500325e3c7ee183386"
+    },
+    {
+      "name": "api-and-interface-design",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/api-and-interface-design/SKILL.md",
+      "license": "MIT",
+      "folderHash": "f8cb4ee59fe787bf94bfe40086ca4652d3cb738e16805d10acca2da3b80a001e"
+    },
+    {
+      "name": "source-driven-development",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/source-driven-development/SKILL.md",
+      "license": "MIT",
+      "folderHash": "7ea94f5b906ddc3d02ee198fe73aa255b1b15cc2c5af3cc85147d4f2e86a0781"
+    },
+    {
+      "name": "test-driven-development",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/test-driven-development/SKILL.md",
+      "license": "MIT",
+      "folderHash": "521e792df0e2def3e38141e5336fe642e1f3bda1991a4b8e7b7be131d9e4a113"
+    },
+    {
+      "name": "debugging-and-error-recovery",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/debugging-and-error-recovery/SKILL.md",
+      "license": "MIT",
+      "folderHash": "d01444d8e77e23ad4b9a390d77f24c039f5441e1f3d18baedbda8fce54994269"
+    },
+    {
+      "name": "security-and-hardening",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/security-and-hardening/SKILL.md",
+      "license": "MIT",
+      "folderHash": "208e6266166f4a97792a391487f8df528c6a02ad70a0a86ada699836b2a70730"
+    },
+    {
+      "name": "incremental-implementation",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/incremental-implementation/SKILL.md",
+      "license": "MIT",
+      "folderHash": "0d61dbaaa3a1222ea1cd7b497f65694c793b256b7f82d227b856cde25057ebfa"
+    },
+    {
+      "name": "code-review-and-quality",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/code-review-and-quality/SKILL.md",
+      "license": "MIT",
+      "folderHash": "d194f30f7805e809def17a0160bf0728a38dcf4e72aaca42a03b9c0bcebe0296"
+    },
+    {
+      "name": "code-simplification",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/code-simplification/SKILL.md",
+      "license": "MIT",
+      "folderHash": "48e59225ea45232623e47d35d4ac6028fb2f37a9fbbc0563313d67bab448f664"
+    },
+    {
+      "name": "performance-optimization",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/performance-optimization/SKILL.md",
+      "license": "MIT",
+      "folderHash": "805ec07fe8c65b5d13cdece88c33174532e3f6a985587c39f321889198d51053"
+    },
+    {
+      "name": "observability-and-instrumentation",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/observability-and-instrumentation/SKILL.md",
+      "license": "MIT",
+      "folderHash": "3720071b84c8ee80bd5649dbc66da14a5a7b94262c672ca56bcb5b7480b463c4"
+    },
+    {
+      "name": "deprecation-and-migration",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/deprecation-and-migration/SKILL.md",
+      "license": "MIT",
+      "folderHash": "0f86b1fd18c377eb69fd1991046d49f0a848bd32f7318d1399020b79a6391cec"
+    },
+    {
+      "name": "shipping-and-launch",
+      "source": "addyosmani/agent-skills",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "skillPath": "skills/shipping-and-launch/SKILL.md",
+      "license": "MIT",
+      "folderHash": "f07f9736dba0163ce27d392d5a488ee6345565511bfd51a5c41401f5ee98cae3"
+    }
+  ],
+  "customSkills": [
+    {
+      "name": "openagent-ts-architecture",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-ts-architecture/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-ts-architecture/references/style-and-contracts.md"
+      ],
+      "folderHash": "efa897685262c5c23588fa68ac86a2ee068c5087fb7e0bcd7a793a5b42aa80e2"
+    },
+    {
+      "name": "openagent-bun-runtime",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-bun-runtime/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-bun-runtime/references/bun-patterns.md"
+      ],
+      "folderHash": "a8f0d8f0f4c51ece996a21d524e33ceeae1458cdf5fe1c37e14e46b33e0772e2"
+    },
+    {
+      "name": "openagent-effect-ai-sdk",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-effect-ai-sdk/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-effect-ai-sdk/references/effect-v4-and-ai-sdk.md"
+      ],
+      "folderHash": "936e45568287e9e95622fc445e35c3f267109499273a49d9d4d1a2b77b003f4a"
+    },
+    {
+      "name": "openagent-bifrost-gateway",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-bifrost-gateway/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-bifrost-gateway/references/bifrost-lifecycle-and-reconciliation.md"
+      ],
+      "folderHash": "b9a58ae8d59ed45468b8c06f1098d6b4f82aee27873c7a31efab8ef31c575015"
+    },
+    {
+      "name": "openagent-sqlite-durability",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-sqlite-durability/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-sqlite-durability/references/sqlite-schema-and-recovery.md"
+      ],
+      "folderHash": "8f509e9c44954101e4f785bb75117fa356916a6c7a4df59cfecff01b9291b520"
+    },
+    {
+      "name": "openagent-backend-security",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-backend-security/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-backend-security/references/security-boundaries-and-sandbox.md"
+      ],
+      "folderHash": "afb4a6808d2e4199013ae19ff5a46536d5e878b2df6bf8e52904287463167069"
+    },
+    {
+      "name": "openagent-freehand-acp",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-freehand-acp/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-freehand-acp/references/freehand-acp-and-bridge.md"
+      ],
+      "folderHash": "d09851d83eab68b7d9f481a4db2c57ee653d9bc7517cec0a6b56543629974eb6"
+    },
+    {
+      "name": "openagent-backend-verification",
+      "origin": "local",
+      "owner": "openagent",
+      "license": "OpenAgent-Internal",
+      "skillPath": ".agents/skills/openagent-backend-verification/SKILL.md",
+      "requiredReferences": [
+        ".agents/skills/openagent-backend-verification/references/verification-matrix-and-gates.md"
+      ],
+      "folderHash": "04e1d71a0f7d888e1d97cb262fe51f90714800ac3afb12c0b69c2b2c12b572ec"
+    }
+  ],
+  "requiredGuides": [
+    {
+      "path": ".agents/skills/gpui-kit-design-guides/SKILL.md",
+      "sha256Lf": "de874a5a8db458fc82c3300d5484afe1e0f5352bdae54db923e1f6dde64ea06a"
+    },
+    {
+      "path": ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+      "sha256Lf": "084544786659098fc21223f2ec2726ee3d1ab0c66699bb01e18502ac3c244df9"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/SKILL.md",
+      "sha256Lf": "4c6fbee55ec6a0b9e0189440b48ca907c8253ca985cc8d9495338495109c2143"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/coding-guides.md",
+      "sha256Lf": "c45fcde5e82da1cf568ffdb8ea4dee65e426e4d2e7546c06c2c7d57fc2cb1abe"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/conventions.md",
+      "sha256Lf": "790f5590d644c986a3634104f2b10373236d6d3580177d243741dcc2b24a9aec"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/recipes.md",
+      "sha256Lf": "7d5762fe5a57f2e6ee80c37c1067ad70c713b7db9ee53f022f5217fb4cd4c36e"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/usage.md",
+      "sha256Lf": "04dce463eb55f332d86cc9744112abcbed9b1826a38cfcd3e2d844b551bc5a13"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/action.md",
+      "sha256Lf": "9b128fd82d40a93ed645d24b39d46c984bd203b3a0f4c20cc028fe80bf98c47f"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/async.md",
+      "sha256Lf": "d82d133b2b1e230565b18a2eeb4ff4b668aaef9c58ecd0b856636ffa900bd6bc"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/context.md",
+      "sha256Lf": "3ddb20ff51ac4a69046484b6ede6309cade4a3b4b8dd7eb6b2698fd77a98dffc"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/element.md",
+      "sha256Lf": "95b8bbea3ee0348ec1aef07e032e6ff16e40acad7f1e86b87ec8e1e7691e56b9"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/entity.md",
+      "sha256Lf": "ed95e14711447b1d34c579ee9752ad1de7d50fa305092478e109b7e22bd4ab5f"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/event.md",
+      "sha256Lf": "e057203adad925e1fcd853c9590092e8bebf3e16b0efd148f7f49f8655fe7f47"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/focus-handle.md",
+      "sha256Lf": "773615bb376f1b1998b8b689def019a08957835304882a9fe196063b148cd4d4"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/global.md",
+      "sha256Lf": "9790f579b06b9e924dec987016736b2a4cb6f34de533e83f64358a40d9306062"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/layout-style.md",
+      "sha256Lf": "815c7e295497a56bd8c7785ce61e11d4dff01ca9168afb2e996aba732047c6bb"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/element-id.md",
+      "sha256Lf": "3a976f0055fdaf39d05894a867b7df6cab291709c30a840d0fc87d2243598e2d"
+    },
+    {
+      "path": ".agents/skills/gpui-kit/references/gpui/test.md",
+      "sha256Lf": "7db823ed225bb30d7a78820ebfd1cccab34091d3440b4edd29a1231260b4bf07"
+    },
+    {
+      "path": ".agents/skills/rust-module-layout/SKILL.md",
+      "sha256Lf": "b4fa69bb68243f97f9733c3ea748fc615e983ec63665272a067aeaa04dde5985"
+    },
+    {
+      "path": ".agents/skills/rust-style-clippy/SKILL.md",
+      "sha256Lf": "7191f7f99528fc41fccecf287c81168c85e2ef20e9c62ff6eca124dd4dfda3b6"
+    },
+    {
+      "path": ".agents/skills/rust-testing/SKILL.md",
+      "sha256Lf": "eb3417fc2c71204b65f925796c6ec471c8e17745ecd3d364c165a8c30411e0eb"
+    },
+    {
+      "path": ".agents/skills/rust-code-review/SKILL.md",
+      "sha256Lf": "0479b5cb3ea561145a348d778e0559f33cb3261d8705adb9eb950723d07b8449"
+    },
+    {
+      "path": ".agents/skills/rust-cargo-build/SKILL.md",
+      "sha256Lf": "9d85380f9cba010bccf3000e154ac82a8bd49e51b9819524d3d541f0fed71c2f"
+    },
+    {
+      "path": ".agents/skills/rust-dependencies/SKILL.md",
+      "sha256Lf": "67e4e119daf531dc546684178b040fac4bc7470279b5d0fc48e5729de630f886"
+    },
+    {
+      "path": ".agents/skills/rust-stable/SKILL.md",
+      "sha256Lf": "142fe19ccb8cf0cff54c05ab238cca0aad2c9f5d9d63c0c2b89754f17d836392"
+    },
+    {
+      "path": ".agents/skills/rust-concurrency/SKILL.md",
+      "sha256Lf": "5d6101faf3e9b84d6a9bc9ed36bdd96fd2a82e4c6a82189fdd28c10c2c088525"
+    },
+    {
+      "path": ".agents/skills/rust-http-client/SKILL.md",
+      "sha256Lf": "526b25e669dd03fc11eb87ea6734a5f2146fe4ee7723dc161d3c2095c75f0f27"
+    },
+    {
+      "path": ".agents/skills/rust-api-design/SKILL.md",
+      "sha256Lf": "bdde7f458861e31a752b9432ef3b9381b59a2cf232a77644f50584073fc7af36"
+    },
+    {
+      "path": ".agents/skills/rust-performance/SKILL.md",
+      "sha256Lf": "40643c2eafb48b9d882f1f943ea3b54702404e4f5da8b39d6bf48a60461f3126"
+    },
+    {
+      "path": ".agents/skills/rust-documentation/SKILL.md",
+      "sha256Lf": "1c698d3de887ff600758c052578cb6da47bf8cec98c7d44d6c5ace822bb2e978"
+    },
+    {
+      "path": ".agents/skills/rust-workspace/SKILL.md",
+      "sha256Lf": "cabb680538c2cd01d9f2e9e508cce00404ec687805a83773c8c11c9255c912aa"
+    },
+    {
+      "path": ".agents/skills/openagent-ts-architecture/SKILL.md",
+      "sha256Lf": "b50d64f102b1c71d868c168f857361c0ca6dec77f7a92eeb27863966e6c06f4e"
+    },
+    {
+      "path": ".agents/skills/openagent-ts-architecture/references/style-and-contracts.md",
+      "sha256Lf": "5e0b925340cef168b1acd3390726849275faedd8ae946bae351227b31f0c92c6"
+    },
+    {
+      "path": ".agents/skills/openagent-bun-runtime/SKILL.md",
+      "sha256Lf": "aa0c2003262fd68aa4f834b3ee87bca81ec56d5ed8fb997d247dd30ed234da48"
+    },
+    {
+      "path": ".agents/skills/openagent-bun-runtime/references/bun-patterns.md",
+      "sha256Lf": "d7e0608d3c038d9c162fc1c0869a11f8aaa2f9465c5e9b7d7034b4a495836b88"
+    },
+    {
+      "path": ".agents/skills/openagent-effect-ai-sdk/SKILL.md",
+      "sha256Lf": "d4c1da3f1f7884e497eff9f47818ecfb78a4af1bd8a0ff3e974c77b77896c49c"
+    },
+    {
+      "path": ".agents/skills/openagent-effect-ai-sdk/references/effect-v4-and-ai-sdk.md",
+      "sha256Lf": "f2fa0b2bc6b61e82c64f35dd438a19b800708f61ef376f6f33b010c65cc7e6df"
+    },
+    {
+      "path": ".agents/skills/openagent-bifrost-gateway/SKILL.md",
+      "sha256Lf": "4edc949d8ae20e14e13144b8811b362ecd94329271818a89108640150e446971"
+    },
+    {
+      "path": ".agents/skills/openagent-bifrost-gateway/references/bifrost-lifecycle-and-reconciliation.md",
+      "sha256Lf": "50e984f098887bb2ee911fbeb9826fa78922133ceb71e3c8f34dbf14a6c4867d"
+    },
+    {
+      "path": ".agents/skills/openagent-sqlite-durability/SKILL.md",
+      "sha256Lf": "9f8ab3b2f79d156edc42a5451f66416e721db93b476b56924985e4a33bb1e0de"
+    },
+    {
+      "path": ".agents/skills/openagent-sqlite-durability/references/sqlite-schema-and-recovery.md",
+      "sha256Lf": "b9ff33fc3cef59e757cc19c0049a9d8f88575a844242a974ce325e6fcffb1b83"
+    },
+    {
+      "path": ".agents/skills/openagent-backend-security/SKILL.md",
+      "sha256Lf": "171303bfc001b4b49a8b1ad1a49d68e077f6b75927e8e4da5f88a066715b6be8"
+    },
+    {
+      "path": ".agents/skills/openagent-backend-security/references/security-boundaries-and-sandbox.md",
+      "sha256Lf": "83be5e5a28473673519700e4dd320808635571700870a9fc1104442624eb3f21"
+    },
+    {
+      "path": ".agents/skills/openagent-freehand-acp/SKILL.md",
+      "sha256Lf": "61205f26ffddcabc50495f863ec05583cbe0db1d46a4ed6428ef7487da8da350"
+    },
+    {
+      "path": ".agents/skills/openagent-freehand-acp/references/freehand-acp-and-bridge.md",
+      "sha256Lf": "a28297b98b34f26a927e180a98cf13fd894a20899be1670efb5d24a07013e076"
+    },
+    {
+      "path": ".agents/skills/openagent-backend-verification/SKILL.md",
+      "sha256Lf": "e14fbcd8940f169d6908236218fa9d50ed450676616a37d901d4911129d85a9f"
+    },
+    {
+      "path": ".agents/skills/openagent-backend-verification/references/verification-matrix-and-gates.md",
+      "sha256Lf": "31d9d1718cec9ab0ae8571831a32926ef5d2d7d36d1ba381732a74bdbcd56ad1"
+    }
+  ],
+  "licenseFiles": [
+    {
+      "path": ".agents/skills/THIRD_PARTY_NOTICES.md",
+      "sha256Lf": "1be58d2548d29e0bda378d27d6e6f5efec19e5e8c95710381da8c8cd8b7426b3"
+    },
+    {
+      "path": ".agents/skills/LICENSES/longbridge-gpui-kit-LICENSE-APACHE.txt",
+      "sha256Lf": "d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811"
+    },
+    {
+      "path": ".agents/skills/LICENSES/longbridge-gpui-kit-LICENSE-DOCS.md",
+      "sha256Lf": "8a9ccf144b2d5bf5aae56abdc6e723e17e1ba4de1f5d515b3b644288fd4fc16f"
+    },
+    {
+      "path": ".agents/skills/LICENSES/full-stack-skills-rust-skills-LICENSE.txt",
+      "sha256Lf": "9788c988b60209ecf085939b225ef19f4b0313b35df22c230469d4ced2061938"
+    },
+    {
+      "path": ".agents/skills/rust-skills/LICENSE",
+      "sha256Lf": "663ce6f8f087dc366602ac34eefd4cf71a5d8db411359422298a1399a014a9d5"
+    },
+    {
+      "path": ".agents/skills/LICENSES/microsoft-typescript-skills-LICENSE.txt",
+      "sha256Lf": "7df20dcdf9197e9945c14858d41c60f11b52b93e5b69e2b63416b874d598d322"
+    },
+    {
+      "path": ".agents/skills/LICENSES/effect-ts-skills-LICENSE.txt",
+      "sha256Lf": "774c3bc5924ad8ae6c5a75f1c53db13feb238ade15989625c513d07b60dedf30"
+    },
+    {
+      "path": ".agents/skills/LICENSES/addyosmani-agent-skills-LICENSE.txt",
+      "sha256Lf": "6f202f8bd568cd730dbb2b0d1f8e243bc74c2fa1f64dbce9b2c7ea08bd5c9fd7"
+    }
+  ],
+  "instructionFiles": [
+    {
+      "path": "AGENTS.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        ".agents/skills/gpui-kit/references/conventions.md",
+        ".agents/skills/gpui-kit/references/recipes.md",
+        "apps/desktop/native",
+        "openagent-ts-architecture",
+        "openagent-bun-runtime",
+        "openagent-effect-ai-sdk",
+        "openagent-bifrost-gateway",
+        "openagent-sqlite-durability",
+        "openagent-backend-security",
+        "openagent-freehand-acp",
+        "openagent-backend-verification",
+        "packages/ai/node_modules/effect/AGENTS.md"
+      ]
+    },
+    {
+      "path": "CLAUDE.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        "apps/desktop/native",
+        "apps/sidecar/AGENTS.md",
+        "packages/ai/AGENTS.md"
+      ]
+    },
+    {
+      "path": "apps/desktop/AGENTS.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        ".agents/skills/gpui-kit/references/conventions.md",
+        ".agents/skills/gpui-kit/references/recipes.md",
+        "apps/desktop/native"
+      ]
+    },
+    {
+      "path": "apps/desktop/GEMINI.md",
+      "requiredReferences": [
+        ".agents/skills/gpui-kit-design-guides/references/design-guides.md",
+        ".agents/skills/gpui-kit/references/coding-guides.md",
+        "apps/desktop/native"
+      ]
+    },
+    {
+      "path": "apps/sidecar/AGENTS.md",
+      "requiredReferences": [
+        "openagent-ts-architecture",
+        "openagent-bun-runtime",
+        "openagent-bifrost-gateway",
+        "openagent-sqlite-durability",
+        "openagent-backend-security",
+        "openagent-freehand-acp",
+        "openagent-backend-verification"
+      ]
+    },
+    {
+      "path": "apps/sidecar/GEMINI.md",
+      "requiredReferences": [
+        "openagent-ts-architecture",
+        "openagent-bun-runtime",
+        "openagent-bifrost-gateway",
+        "openagent-sqlite-durability",
+        "openagent-backend-security",
+        "openagent-freehand-acp",
+        "openagent-backend-verification"
+      ]
+    },
+    {
+      "path": "packages/ai/AGENTS.md",
+      "requiredReferences": [
+        "openagent-effect-ai-sdk",
+        "openagent-ts-architecture",
+        "openagent-backend-verification",
+        "node_modules/effect/AGENTS.md"
+      ]
+    },
+    {
+      "path": "packages/ai/GEMINI.md",
+      "requiredReferences": [
+        "openagent-effect-ai-sdk",
+        "openagent-ts-architecture",
+        "openagent-backend-verification",
+        "node_modules/effect/AGENTS.md"
+      ]
+    }
+  ]
+}

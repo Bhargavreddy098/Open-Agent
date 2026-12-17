@@ -1,3 +1,0 @@
-$ bun run scripts/lint.ts
-Lint passed (118 TypeScript files checked).
-Exit: 0

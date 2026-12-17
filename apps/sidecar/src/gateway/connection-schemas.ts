@@ -1,73 +1,184 @@
 import { Secret } from "@openagent/ai"
-import { KNOWN_PROVIDERS, validateProviderBaseURL, validateCustomProviderId, validateCustomBaseProvider,
-  validateKeyId, validateModelPermissions } from "./bifrost/index.ts"
-import type { ProviderConnectionInput, ProviderConnectionRecord, CredentialRef } from "./connection-contracts.ts"
+import {
+  KNOWN_PROVIDERS,
+  validateCustomBaseProvider,
+  validateCustomProviderId,
+  validateKeyId,
+  validateModelPermissions,
+  validateProviderBaseURL,
+} from "./bifrost/index.ts"
+import type {
+  CredentialRef,
+  ProviderConnectionInput,
+  ProviderConnectionRecord,
+} from "./connection-contracts.ts"
 
-const simple = new Set(["openai", "anthropic", "gemini", "deepseek", "groq", "mistral", "openrouter", "xai",
-  "cerebras", "cohere", "perplexity", "fireworks", "huggingface", "minimax"])
+const SIMPLE_API_KEY_PROVIDERS = new Set([
+  "openai",
+  "anthropic",
+  "gemini",
+  "deepseek",
+  "groq",
+  "mistral",
+  "openrouter",
+  "xai",
+  "cerebras",
+  "cohere",
+  "perplexity",
+  "fireworks",
+  "huggingface",
+  "minimax",
+])
 
 export class InvalidConnection extends Error {}
-function check(ok: unknown): asserts ok {
-  if (!ok) throw new InvalidConnection("Invalid connection")
-}
-function object(value: unknown, fields: string[]): asserts value is Record<string, unknown> {
-  check(value && typeof value === "object" && !Array.isArray(value) &&
-    Object.keys(value).every(key => fields.includes(key)))
+
+function assertValid(condition: unknown): asserts condition {
+  if (!condition) {
+    throw new InvalidConnection("Invalid connection")
+  }
 }
 
-export function parseApiKey(value: unknown): Secret {
-  check(typeof value === "string" && value.trim() && value.length <= 8192 && !/[\r\n]/.test(value))
+function assertAllowedObject(
+  value: unknown,
+  allowedFields: ReadonlyArray<string>,
+): asserts value is Record<string, unknown> {
+  assertValid(
+    typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value) &&
+      Object.keys(value).every((key) => allowedFields.includes(key)),
+  )
+}
+
+export const parseApiKey = (value: unknown): Secret => {
+  assertValid(
+    typeof value === "string" &&
+      value.trim().length > 0 &&
+      value.length <= 8192 &&
+      !/[\r\n]/.test(value),
+  )
   return Secret.make(value.trim())
 }
 
-function identity(v: Record<string, unknown>) {
-  const { providerId, displayName, baseURL, customBaseProvider } = v
-  check(typeof providerId === "string" && typeof displayName === "string" &&
-    displayName.trim() && displayName.length <= 100 && !/[\x00-\x1f]/.test(displayName))
-  check(baseURL === undefined || (typeof baseURL === "string" && baseURL.length <= 2048))
-  const common = { providerId, displayName: displayName.trim(), ...(baseURL ? { baseURL: validateProviderBaseURL(baseURL) } : {}) }
-  if (KNOWN_PROVIDERS.some(([id]) => id === providerId)) {
-    check(simple.has(providerId) && customBaseProvider === undefined)
+const parseProviderIdentity = (payload: Record<string, unknown>) => {
+  const { providerId, displayName, baseURL, customBaseProvider } = payload
+
+  assertValid(
+    typeof providerId === "string" &&
+      typeof displayName === "string" &&
+      displayName.trim().length > 0 &&
+      displayName.length <= 100 &&
+      !/[\x00-\x1f]/.test(displayName),
+  )
+  assertValid(baseURL === undefined || (typeof baseURL === "string" && baseURL.length <= 2048))
+
+  const common = {
+    providerId,
+    displayName: displayName.trim(),
+    ...(baseURL ? { baseURL: validateProviderBaseURL(baseURL) } : {}),
+  }
+
+  const isKnownProvider = KNOWN_PROVIDERS.some(([id]) => id === providerId)
+  if (isKnownProvider) {
+    assertValid(SIMPLE_API_KEY_PROVIDERS.has(providerId) && customBaseProvider === undefined)
     return { ...common, kind: "builtin" as const }
   }
+
   validateCustomProviderId(providerId)
-  check(baseURL)
-  return { ...common, kind: "custom" as const, customBaseProvider: validateCustomBaseProvider(customBaseProvider) }
+  assertValid(baseURL)
+  return {
+    ...common,
+    kind: "custom" as const,
+    customBaseProvider: validateCustomBaseProvider(customBaseProvider),
+  }
 }
 
-const fields = ["providerId", "displayName", "baseURL", "customBaseProvider"]
-export function parseConnection(value: unknown): ProviderConnectionInput {
-  object(value, [...fields, "apiKey"])
+const BASE_CONNECTION_FIELDS = ["providerId", "displayName", "baseURL", "customBaseProvider"]
+const CREDENTIAL_REF_FIELDS = ["upstreamKeyName", "upstreamKeyId", "virtualKeyId"]
+
+export const parseConnection = (value: unknown): ProviderConnectionInput => {
+  assertAllowedObject(value, [...BASE_CONNECTION_FIELDS, "apiKey"])
   try {
     const apiKey = parseApiKey(value.apiKey)
-    const data = identity(value)
-    check(![data.providerId, data.displayName, data.baseURL].some(s => s?.includes(Secret.value(apiKey))))
-    return { ...data, apiKey }
-  } catch { throw new InvalidConnection() }
+    const identity = parseProviderIdentity(value)
+    const rawSecret = Secret.value(apiKey)
+
+    const leaksSecret = [identity.providerId, identity.displayName, identity.baseURL].some(
+      (field) => field?.includes(rawSecret),
+    )
+    assertValid(!leaksSecret)
+
+    return { ...identity, apiKey }
+  } catch {
+    throw new InvalidConnection()
+  }
 }
 
-const refs = ["upstreamKeyName", "upstreamKeyId", "virtualKeyId"]
-function credential(v: Record<string, unknown>): CredentialRef {
-  const { upstreamKeyName, upstreamKeyId, virtualKeyId } = v
-  check(typeof upstreamKeyName === "string" && /^openagent-[a-f0-9-]{36}$/.test(upstreamKeyName))
-  check(upstreamKeyId === undefined || typeof upstreamKeyId === "string")
-  check(virtualKeyId === undefined || (upstreamKeyId && typeof virtualKeyId === "string"))
-  return { upstreamKeyName, ...(upstreamKeyId !== undefined ? { upstreamKeyId: validateKeyId(upstreamKeyId) } : {}),
-    ...(virtualKeyId !== undefined ? { virtualKeyId: validateKeyId(virtualKeyId) } : {}) }
+const parseCredentialRef = (payload: Record<string, unknown>): CredentialRef => {
+  const { upstreamKeyName, upstreamKeyId, virtualKeyId } = payload
+  assertValid(
+    typeof upstreamKeyName === "string" && /^openagent-[a-f0-9-]{36}$/.test(upstreamKeyName),
+  )
+  assertValid(upstreamKeyId === undefined || typeof upstreamKeyId === "string")
+  assertValid(
+    virtualKeyId === undefined || (Boolean(upstreamKeyId) && typeof virtualKeyId === "string"),
+  )
+
+  return {
+    upstreamKeyName,
+    ...(upstreamKeyId !== undefined ? { upstreamKeyId: validateKeyId(upstreamKeyId) } : {}),
+    ...(virtualKeyId !== undefined ? { virtualKeyId: validateKeyId(virtualKeyId) } : {}),
+  }
 }
 
-export function parseRecord(v: unknown): ProviderConnectionRecord {
-  object(v, [...fields, ...refs, "id", "kind", "status", "modelIds", "createdAt", "updatedAt", "pending", "stale"])
-  const { id, status, modelIds, createdAt, updatedAt, pending, stale } = v
-  const data = identity(v)
-  check(v.kind === data.kind && typeof id === "string" && /^[a-f0-9-]{36}$/.test(id))
-  check(status === "connecting" || status === "connected" || status === "disconnecting" ||
-    status === "disconnected" || status === "recovery-required")
-  check(typeof createdAt === "number" && typeof updatedAt === "number" && Array.isArray(modelIds))
-  check(status !== "connected" || (v.virtualKeyId && v.upstreamKeyId))
-  if (pending !== undefined) object(pending, refs)
-  check(stale === undefined || typeof stale === "boolean")
-  return { ...data, ...credential(v), id, status, createdAt, updatedAt,
-    modelIds: validateModelPermissions(modelIds, true), ...(stale ? { stale } : {}),
-    ...(pending ? { pending: credential(pending) } : {}) }
+export const parseRecord = (value: unknown): ProviderConnectionRecord => {
+  assertAllowedObject(value, [
+    ...BASE_CONNECTION_FIELDS,
+    ...CREDENTIAL_REF_FIELDS,
+    "id",
+    "kind",
+    "status",
+    "modelIds",
+    "createdAt",
+    "updatedAt",
+    "pending",
+    "stale",
+    "gatewayId",
+  ])
+
+  const { id, status, modelIds, createdAt, updatedAt, pending, stale, gatewayId } = value
+  const identity = parseProviderIdentity(value)
+
+  assertValid(value.kind === identity.kind && typeof id === "string" && /^[a-f0-9-]{36}$/.test(id))
+  assertValid(
+    status === "connecting" ||
+      status === "connected" ||
+      status === "disconnecting" ||
+      status === "disconnected" ||
+      status === "recovery-required",
+  )
+  assertValid(typeof createdAt === "number" && typeof updatedAt === "number" && Array.isArray(modelIds))
+  assertValid(status !== "connected" || (Boolean(value.virtualKeyId) && Boolean(value.upstreamKeyId)))
+
+  if (pending !== undefined) {
+    assertAllowedObject(pending, CREDENTIAL_REF_FIELDS)
+  }
+  assertValid(stale === undefined || typeof stale === "boolean")
+  assertValid(
+    gatewayId === undefined ||
+      (typeof gatewayId === "string" && /^[a-f0-9]{32}$/.test(gatewayId)),
+  )
+
+  return {
+    ...identity,
+    ...parseCredentialRef(value),
+    id,
+    status,
+    createdAt,
+    updatedAt,
+    modelIds: validateModelPermissions(modelIds, true),
+    ...(stale ? { stale } : {}),
+    ...(gatewayId !== undefined ? { gatewayId } : {}),
+    ...(pending ? { pending: parseCredentialRef(pending) } : {}),
+  }
 }
