@@ -23,16 +23,16 @@
 | FE17 | Applicable | Requires unit, integration, and runtime verification tests. | [checklists/requirements.md](#verification-checklist-summary) | Planned | SC-002, SC-007 | Full gate tests | Pending | - |
 | AI01 | Not Applicable | SSE parsing unchanged; only new event types added. | - | - | - | - | N/A | - |
 | AI02 | Not Applicable | No backpressure or batching changes. | - | - | - | - | N/A | - |
-| AI03 | Applicable | Session stream replays committed lifecycle events. | SSE replay contract | [Lifecycle routes](../apps/sidecar/src/lifecycle-routes.ts) | SC-004 | [Runtime replay fixture](../apps/sidecar/test/lifecycle-runtime.test.ts) | Verified on Windows sidecar | Forced restart, cursor scope and replay-to-live |
-| AI04 | Applicable | Run lifecycle persists and reconciles unfinished runs. | Run store contract | [Agent runtime](../apps/sidecar/src/agent-runtime.ts) | SC-005 | [Runtime restart fixture](../apps/sidecar/test/lifecycle-runtime.test.ts) | Verified on Windows sidecar | One interruption event after restart |
+| AI03 | Applicable | Session stream replays committed lifecycle events. | SSE replay contract | [Lifecycle routes](../apps/sidecar/src/sessions/routes.ts) | SC-004 | [Runtime replay fixture](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Verified on Windows sidecar | Forced restart, cursor scope and replay-to-live |
+| AI04 | Applicable | Run lifecycle persists and reconciles unfinished runs. | Run store contract | [Agent runtime](../apps/sidecar/src/agent/runtime.ts) | SC-005 | [Runtime restart fixture](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Verified on Windows sidecar | One interruption event after restart |
 | AI05 | Not Applicable | Existing conversation identity patterns unchanged. | - | - | - | - | N/A | - |
 | AI06 | Applicable | Implements session persistence (previously deferred). | [spec.md#1-background-and-context](../specs/006-durable-state-persistence/spec.md#1-background-and-context) | Planned | SC-004 | Session persistence restart test | Pending | - |
 | AI07 | Not Applicable | Single-active-run behavior preserved; concurrent runs isolated by session. | - | - | - | - | N/A | - |
-| AI08 | Applicable | Durable approval lifecycle binds exact arguments and context. | Approval store contract | [Lifecycle store](../apps/sidecar/src/lifecycle-store.ts) | SC-005 | [Binding fixture](../apps/sidecar/test/lifecycle-store.test.ts), [decision race](../apps/sidecar/test/lifecycle-runtime.test.ts) | Durable lifecycle verified | Dispatch consumption deferred |
+| AI08 | Applicable | Durable approval lifecycle binds exact arguments and context. | Approval store contract | [Lifecycle store](../apps/sidecar/src/sessions/store.ts) | SC-005 | [Binding fixture](../apps/sidecar/test/sessions/lifecycle-store.test.ts), [decision race](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Durable lifecycle verified | Dispatch consumption deferred |
 | AI09 | Not Applicable | No editor or file-synchronization surface added. | - | - | - | - | N/A | - |
 | AI10 | Not Applicable | No terminal stream surface or buffer change. | - | - | - | - | N/A | - |
 | AI11 | Not Applicable | No diff or large-document rendering change. | - | - | - | - | N/A | - |
-| AI12 | Applicable | Validated checkpoint context is returned for interrupted runs. | Recovery contract | [Lifecycle store](../apps/sidecar/src/lifecycle-store.ts) | SC-004 | [Invalid checkpoints](../apps/sidecar/test/lifecycle-store.test.ts), [runtime restart](../apps/sidecar/test/lifecycle-runtime.test.ts) | Context recovery verified | Execution remains interrupted |
+| AI12 | Applicable | Validated checkpoint context is returned for interrupted runs. | Recovery contract | [Lifecycle store](../apps/sidecar/src/sessions/store.ts) | SC-004 | [Invalid checkpoints](../apps/sidecar/test/sessions/lifecycle-store.test.ts), [runtime restart](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Context recovery verified | Execution remains interrupted |
 | AI13 | Not Applicable | No MCP discovery changes in this foundation. | - | - | - | - | N/A | - |
 | AI14 | Not Applicable | No UI depends on sandbox readiness; this is backend storage. | - | - | - | - | N/A | - |
 | AI15 | Not Applicable | No generated-content rendering change. | - | - | - | - | N/A | - |
@@ -42,7 +42,7 @@
 
 | ARCH ID | Concept | Classification | Mapped FE/AI IDs | Measurable criterion | Planned automated check | Verification status |
 |---|---|---|---|---|---|---|
-| ARCH13 | State ownership | Applicable | FE03, FE10, AI06, AI12, AI16 | SC-005 | [Ownership inventory](architecture/ownership.json) and [Windows runtime](../apps/sidecar/test/lifecycle-runtime.test.ts) | Runtime verified, architecture gate open |
-| ARCH14 | Transport extension | Applicable | FE06, AI03, AI04 | SC-004, SC-010 | [Transport inventory](architecture/contracts.json) and [SSE fixture](../apps/sidecar/test/lifecycle-runtime.test.ts) | Windows replay verified |
-| ARCH15 | Persistence reliability | Applicable | FE10, FE17 | SC-007 | [SQLite fixtures](../apps/sidecar/test/lifecycle-store.test.ts) and [crash fixture](../apps/sidecar/test/lifecycle-runtime.test.ts) | Tested restart, cascade and decisions |
-| ARCH16 | Security sanitization | Applicable | FE15, AI08 | SC-004, SC-012 | [Lifecycle fixtures](../apps/sidecar/test/lifecycle-store.test.ts) | Recognized pattern redaction and raw approval argument exclusion tested. General secret detection and cross-platform storage audit open. |
+| ARCH13 | State ownership | Applicable | FE03, FE10, AI06, AI12, AI16 | SC-005 | [Ownership inventory](architecture/ownership.json) and [Windows runtime](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Runtime verified, architecture gate open |
+| ARCH14 | Transport extension | Applicable | FE06, AI03, AI04 | SC-004, SC-010 | [Transport inventory](architecture/contracts.json) and [SSE fixture](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Windows replay verified |
+| ARCH15 | Persistence reliability | Applicable | FE10, FE17 | SC-007 | [SQLite fixtures](../apps/sidecar/test/sessions/lifecycle-store.test.ts) and [crash fixture](../apps/sidecar/test/sessions/lifecycle-runtime.test.ts) | Tested restart, cascade and decisions |
+| ARCH16 | Security sanitization | Applicable | FE15, AI08 | SC-004, SC-012 | [Lifecycle fixtures](../apps/sidecar/test/sessions/lifecycle-store.test.ts) | Recognized pattern redaction and raw approval argument exclusion tested. General secret detection and cross-platform storage audit open. |

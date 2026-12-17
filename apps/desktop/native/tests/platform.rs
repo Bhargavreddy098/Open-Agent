@@ -13,12 +13,12 @@ use openagent_native::contracts::{
 use openagent_native::platform::browser::{
     ExternalUrlOpener, MockExternalUrlOpener, validate_external_https_url,
 };
-use openagent_native::platform::keychain::{
+use openagent_native::platform::secrets::keychain::{
     InMemorySecretStore, KEYRING_SERVICE, OsKeyringSecretStore, SecretStore, VaultSecretPayload,
     account_key,
 };
-use openagent_native::platform::supervisor::SidecarLaunchConfig;
-use openagent_native::platform::vault::VaultServer;
+use openagent_native::platform::secrets::vault::VaultServer;
+use openagent_native::platform::sidecar::SidecarLaunchConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

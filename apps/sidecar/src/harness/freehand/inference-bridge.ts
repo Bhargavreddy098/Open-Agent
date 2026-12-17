@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { spawn } from "node:child_process"
 import type { Readable, Writable } from "node:stream"
 import { Secret } from "@openagent/ai"
-import { validateTrustedInferenceUrl } from "../../model-resolver.ts"
+import { validateTrustedInferenceUrl } from "../../agent/model.ts"
 import type { HarnessClock } from "./process-contracts.ts"
 
 export const GRANT_TTL_MS = 15 * 60 * 1000

@@ -8,6 +8,8 @@ Local-first AI agent desktop application with a TypeScript AI SDK, authenticated
 - **`apps/sidecar` (`@openagent/sidecar`)**: Dedicated Bun HTTP/SSE runtime bound to `127.0.0.1:0` owning provider lifecycle, model discovery, and agent execution.
 - **`apps/desktop/native` (Desktop — sole desktop since Phase 9)**: Native Rust + `gpui-kit` client. Owns the loopback vault bridge, supervised sidecar lifecycle, OS keychain access, and the `https:`-only external URL opener. Governed by [AGENTS.md](AGENTS.md), [apps/desktop/AGENTS.md](apps/desktop/AGENTS.md), and [docs/OpenAgent-GPUI-Kit-Migration-Plan.md](docs/OpenAgent-GPUI-Kit-Migration-Plan.md).
 
+The annotated folder tree for the backend, the desktop frontend, the SDK, and the rules for where new code goes lives in [docs/architecture/folder-structure.md](docs/architecture/folder-structure.md).
+
 The legacy React/Vite/Astryx/Tauri desktop stack was removed in Phase 9; its specifications remain under `specs/` and `apps/desktop/specs/` as historical records only.
 
 ## Normative Guides & Verification

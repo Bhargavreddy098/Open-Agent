@@ -15,7 +15,7 @@ use openagent_native::platform::gateway::{
     GatewayLaunchConfig, GatewaySecret, GatewayStartupPlan, GatewaySupervisor,
 };
 use openagent_native::platform::host::HostRuntime;
-use openagent_native::platform::supervisor::SidecarLaunchConfig;
+use openagent_native::platform::sidecar::SidecarLaunchConfig;
 
 const ADMIN_USER: &str = "openagent-admin";
 const ADMIN_PASSWORD: &str = "test-gateway-password-not-real";

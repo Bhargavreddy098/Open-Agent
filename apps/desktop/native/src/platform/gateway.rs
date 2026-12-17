@@ -30,7 +30,7 @@ use crate::contracts::{
 use crate::platform::gateway::container::ContainerGatewayConfig;
 use crate::platform::gateway::http::probe_gateway_ready;
 use crate::platform::gateway::state::OsKeyringGatewaySecretStore;
-use crate::platform::supervisor::compute_backoff_duration;
+use crate::platform::sidecar::compute_backoff_duration;
 
 const ENV_BIFROST_MANAGEMENT_URL: &str = "BIFROST_MANAGEMENT_URL";
 const ENV_BIFROST_MANAGEMENT_USERNAME: &str = "BIFROST_MANAGEMENT_USERNAME";

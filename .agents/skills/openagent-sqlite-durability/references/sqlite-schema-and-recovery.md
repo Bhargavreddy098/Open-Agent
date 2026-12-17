@@ -1,6 +1,6 @@
 # OpenAgent `bun:sqlite` Schema, Transactions, and Recovery
 
-Derived from `apps/sidecar/src/lifecycle-store.ts` and `apps/sidecar/src/gateway/connection-store.ts`.
+Derived from `apps/sidecar/src/sessions/store.ts` and `apps/sidecar/src/gateway/connections/store.ts`.
 
 ## 1. Safe Initialization & `user_version` Migration
 

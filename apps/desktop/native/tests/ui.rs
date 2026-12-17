@@ -20,11 +20,7 @@ use openagent_native::transport::sse::SseEvent;
 struct ScriptedChatActions;
 
 impl ChatActions for ScriptedChatActions {
-    fn start_stream(
-        &self,
-        _request: ChatStreamRequest,
-        _path: &'static str,
-    ) -> Option<StreamHandle> {
+    fn start_stream(&self, _request: ChatStreamRequest) -> Option<StreamHandle> {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         let (cancel, _cancel_rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(StreamItem::Event(SseEvent {
@@ -564,6 +560,32 @@ fn setup_opens_providers_and_custom_connect_shows_the_form_immediately(cx: &mut 
         window.click("settings-connections", cx);
         window.render_frame(cx);
         assert!(window.try_find("connection-api-key").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn web_research_settings_page_renders_without_a_host(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (handle, _view) = open_shell(cx, 900., 640.);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-web").is_some());
+
+        window.click("settings-web", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("web-research-page").is_some());
+        assert!(window.try_find("web-failed").is_some());
+        assert!(
+            window.try_find("web-status").is_none(),
+            "no capability rows render without a host snapshot"
+        );
     })
     .unwrap();
 }

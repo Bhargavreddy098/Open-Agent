@@ -1,0 +1,337 @@
+{
+  "capturedAtUtc": "2026-12-17T10:40:25Z",
+  "window": {
+    "width": 1000.0,
+    "height": 720.0
+  },
+  "screens": [
+    {
+      "screen": "chat-empty-dark",
+      "interactiveCount": 5,
+      "labels": [
+        "button:Attach PDF",
+        "button:Connect a provider",
+        "button:Select model",
+        "button:Send",
+        "multilinetextinput:Message"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "sidebar-dark",
+      "interactiveCount": 6,
+      "labels": [
+        "button:Chat",
+        "button:Collapse sidebar",
+        "button:Models & providers",
+        "button:New chat",
+        "button:Settings",
+        "button:Shortcuts"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-general-dark",
+      "interactiveCount": 13,
+      "labels": [
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Providers",
+        "button:Shortcuts",
+        "button:Web & Research",
+        "combobox:Text size",
+        "radiobutton:Allow motion",
+        "radiobutton:Dark",
+        "radiobutton:Light",
+        "radiobutton:Reduce motion",
+        "radiobutton:System"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-providers-dark",
+      "interactiveCount": 9,
+      "labels": [
+        "button:Add custom provider\u2026",
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Load providers",
+        "button:Providers",
+        "button:Refresh",
+        "button:Shortcuts",
+        "button:Web & Research"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-connections-dark",
+      "interactiveCount": 9,
+      "labels": [
+        "button:Add custom provider\u2026",
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Load connections",
+        "button:Providers",
+        "button:Refresh",
+        "button:Shortcuts",
+        "button:Web & Research"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-web-dark",
+      "interactiveCount": 7,
+      "labels": [
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Providers",
+        "button:Refresh",
+        "button:Shortcuts",
+        "button:Web & Research"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-shortcuts-dark",
+      "interactiveCount": 6,
+      "labels": [
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Providers",
+        "button:Shortcuts",
+        "button:Web & Research"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-general-light",
+      "interactiveCount": 13,
+      "labels": [
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Providers",
+        "button:Shortcuts",
+        "button:Web & Research",
+        "combobox:Text size",
+        "radiobutton:Allow motion",
+        "radiobutton:Dark",
+        "radiobutton:Light",
+        "radiobutton:Reduce motion",
+        "radiobutton:System"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "chat-empty-light",
+      "interactiveCount": 5,
+      "labels": [
+        "button:Attach PDF",
+        "button:Connect a provider",
+        "button:Select model",
+        "button:Send",
+        "multilinetextinput:Message"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "chat-min-window",
+      "interactiveCount": 5,
+      "labels": [
+        "button:Attach PDF",
+        "button:Connect a provider",
+        "button:Select model",
+        "button:Send",
+        "multilinetextinput:Message"
+      ],
+      "issues": []
+    },
+    {
+      "screen": "settings-min-window",
+      "interactiveCount": 13,
+      "labels": [
+        "button:Close",
+        "button:Connections",
+        "button:General",
+        "button:Providers",
+        "button:Shortcuts",
+        "button:Web & Research",
+        "combobox:Text size",
+        "radiobutton:Allow motion",
+        "radiobutton:Dark",
+        "radiobutton:Light",
+        "radiobutton:Reduce motion",
+        "radiobutton:System"
+      ],
+      "issues": []
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "component-migration-chat-light.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2346,
+      "meanRgb": [
+        248.8,
+        248.8,
+        248.8
+      ],
+      "appearance": "light",
+      "issues": []
+    },
+    {
+      "path": "component-migration-settings-connections-dark.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2281,
+      "meanRgb": [
+        14.9,
+        14.9,
+        14.9
+      ],
+      "appearance": "dark",
+      "issues": []
+    },
+    {
+      "path": "component-migration-settings-general-dark.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 3543,
+      "meanRgb": [
+        16.6,
+        16.7,
+        16.4
+      ],
+      "appearance": "dark",
+      "issues": []
+    },
+    {
+      "path": "component-migration-settings-light.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2262,
+      "meanRgb": [
+        244.0,
+        244.0,
+        243.9
+      ],
+      "appearance": "light",
+      "issues": []
+    },
+    {
+      "path": "component-migration-settings-providers-dark.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2358,
+      "meanRgb": [
+        14.9,
+        14.9,
+        14.9
+      ],
+      "appearance": "dark",
+      "issues": []
+    },
+    {
+      "path": "component-migration-settings-shortcuts-dark.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2335,
+      "meanRgb": [
+        14.8,
+        14.8,
+        14.8
+      ],
+      "appearance": "dark",
+      "issues": []
+    },
+    {
+      "path": "component-migration-settings-web-dark.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2845,
+      "meanRgb": [
+        15.9,
+        15.2,
+        15.2
+      ],
+      "appearance": "dark",
+      "issues": []
+    },
+    {
+      "path": "chat-redesign-dark.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2940,
+      "meanRgb": [
+        19.8,
+        19.4,
+        19.4
+      ],
+      "appearance": "dark",
+      "issues": []
+    },
+    {
+      "path": "chat-redesign-light.png",
+      "ok": true,
+      "pixels": [
+        1250,
+        900
+      ],
+      "distinctColors": 2662,
+      "meanRgb": [
+        248.7,
+        248.2,
+        248.2
+      ],
+      "appearance": "light",
+      "issues": []
+    },
+    {
+      "path": "chat-redesign-shell.png",
+      "ok": true,
+      "pixels": [
+        950,
+        700
+      ],
+      "distinctColors": 2075,
+      "meanRgb": [
+        249.8,
+        249.0,
+        249.0
+      ],
+      "appearance": "light",
+      "issues": []
+    }
+  ],
+  "failures": []
+}

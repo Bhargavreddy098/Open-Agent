@@ -1,7 +1,7 @@
 # ADR 001: Freehand as the Agent-mode harness
 
 - Status: accepted (2026-12-13)
-- Context: OpenAgent Agent mode runs its own model/tool loop in `apps/sidecar/src/agent-runtime.ts`. Microsoft Freehand already implements that loop plus editable context, compaction, retries and session runtime in Python. Re-implementing those in TypeScript would duplicate a maintained upstream runtime.
+- Context: OpenAgent Agent mode runs its own model/tool loop in `apps/sidecar/src/agent/runtime.ts`. Microsoft Freehand already implements that loop plus editable context, compaction, retries and session runtime in Python. Re-implementing those in TypeScript would duplicate a maintained upstream runtime.
 - Decision: embed Freehand as the Agent-mode harness behind ACP, keeping OpenAgent as lifecycle, permission, sandbox and UI owner and Bifrost as inference authority.
 
 ## Decisions

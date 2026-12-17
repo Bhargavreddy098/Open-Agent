@@ -3,7 +3,8 @@
  *
  * Enforces DEP-ALLOW-01/02/06, DEP-DENY-01..03/08..13, ownership registry
  * invariants (ARCH-OWNERSHIP-*), contract drift invariants (ARCH-CONTRACT-*),
- * native desktop layering (ARCH-NATIVE-LAYER-BOUNDARY) and the
+ * native desktop layering (ARCH-NATIVE-LAYER-BOUNDARY), the native GPUI Kit
+ * component policy (ARCH-NATIVE-COMPONENT-POLICY) and the
  * tool/sandbox/readiness gates (ARCH-TOOL-AUTHORITY, ARCH-SANDBOX-AUTHORITY,
  * ARCH-READINESS-REAL-TOOL, ARCH-READINESS-SANDBOX-UNWIRED).
  */
@@ -100,10 +101,10 @@ const FORBIDDEN_NATIVE_WEB_FILENAMES = new Set([
 ])
 const FORBIDDEN_RUST_PROCESS_CRATES = ['std::process::Command', 'tokio::process::Command']
 const ALLOWED_TOOL_DISPATCH = new Set([
-  'apps/sidecar/src/agent-tools.ts',
+  'apps/sidecar/src/agent/tools.ts',
   'apps/sidecar/src/tool-dispatch.ts',
 ])
-const ALLOWED_SANDBOX_OWNER = 'apps/sidecar/src/sandbox-manager.ts'
+const ALLOWED_SANDBOX_OWNER = 'apps/sidecar/src/sandbox/manager.ts'
 
 export interface RuleEvalResult {
   violations: ArchitectureViolation[]
@@ -300,8 +301,8 @@ function evaluateImportEdges(
         if (
           fromFile === 'apps/sidecar/src/main.ts' ||
           fromFile === 'apps/sidecar/src/server.ts' ||
-          fromFile === 'apps/sidecar/src/agent-runtime.ts' ||
-          fromFile === 'apps/sidecar/src/agent-routes.ts'
+          fromFile === 'apps/sidecar/src/agent/runtime.ts' ||
+          fromFile === 'apps/sidecar/src/agent/routes.ts'
         ) {
           violations.push(
             makeViolation({
@@ -655,7 +656,7 @@ function evaluateContractRules(
     routeKeys.add(key)
   }
 
-  const agentTypesPath = join(config.root, 'apps', 'sidecar', 'src', 'agent-types.ts')
+  const agentTypesPath = join(config.root, 'apps', 'sidecar', 'src', 'agent', 'types.ts')
   if (existsSync(agentTypesPath)) {
     const agentText = readFileSync(agentTypesPath, 'utf8')
     const agentSf = ts.createSourceFile(agentTypesPath, agentText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
@@ -678,10 +679,10 @@ function evaluateContractRules(
               violations.push(
                 makeViolation({
                   ruleId: 'ARCH-CONTRACT-EVENT-DRIFT',
-                  file: 'apps/sidecar/src/agent-types.ts',
+                  file: 'apps/sidecar/src/agent/types.ts',
                   line: agentSf.getLineAndCharacterOfPosition(member.getStart(agentSf)).line + 1,
                   message: `Agent SSE event "${evName}" missing from docs/architecture/contracts.json sseEvents`,
-                  remediation: 'Keep agent-types.ts SSE events and contracts.json sseEvents synchronized.',
+                  remediation: 'Keep agent/types.ts SSE events and contracts.json sseEvents synchronized.',
                 }),
               )
             }
@@ -699,7 +700,7 @@ function evaluateContractRules(
               violations.push(
                 makeViolation({
                   ruleId: 'ARCH-CONTRACT-EVENT-DRIFT',
-                  file: 'apps/sidecar/src/agent-types.ts',
+                  file: 'apps/sidecar/src/agent/types.ts',
                   line: agentSf.getLineAndCharacterOfPosition(t.getStart(agentSf)).line + 1,
                   message: `AgentRunTerminalStatus "${status}" missing from contracts.json terminalStatuses`,
                   remediation: 'Keep AgentRunTerminalStatus and contracts.json terminalStatuses synchronized.',
@@ -781,7 +782,7 @@ function evaluateAuthorityAndReadiness(
     if (
       edge.fromFile.startsWith('apps/sidecar/src/') &&
       edge.toTarget.variant === 'layer' &&
-      edge.toTarget.file === 'apps/sidecar/src/docker-sandbox-backend.ts' &&
+      edge.toTarget.file === 'apps/sidecar/src/sandbox/docker.ts' &&
       edge.fromFile !== ALLOWED_SANDBOX_OWNER
     ) {
       violations.push(
@@ -801,7 +802,7 @@ function evaluateAuthorityAndReadiness(
       )
     }
     if (
-      (edge.fromFile === 'apps/sidecar/src/agent-runtime.ts' || edge.fromFile === 'apps/sidecar/src/server.ts') &&
+      (edge.fromFile === 'apps/sidecar/src/agent/runtime.ts' || edge.fromFile === 'apps/sidecar/src/server.ts') &&
       edge.toTarget.variant === 'layer' &&
       edge.toTarget.file === ALLOWED_SANDBOX_OWNER
     ) {
@@ -1165,7 +1166,7 @@ function evaluateNativeDesktopRules(
                 line: i + 1,
                 edge: { fromLayer: 'native-desktop', toLayerOrClass: 'process-spawn', specifier: 'Command::new', kind: 'rust-symbol' },
                 message: 'Unallowlisted child-process spawn in native desktop Rust source',
-                remediation: 'Restrict Command::new to allowlisted platform/supervisor.rs, platform/gateway.rs, platform/gateway/container.rs, platform/browser.rs, and the live gateway container test.',
+                remediation: 'Restrict Command::new to allowlisted platform/supervisor.rs, platform/gateway.rs, platform/gateway/container.rs, platform/hound.rs, platform/browser.rs, and the live gateway container test.',
               }),
             )
           }
@@ -1194,6 +1195,120 @@ function evaluateNativeDesktopRules(
   }
 }
 
+const NATIVE_RAW_INTERACTION_TOKENS = [
+  '.on_mouse_down(',
+  '.on_mouse_up(',
+  '.on_scroll_wheel(',
+  '.cursor_pointer()',
+]
+const NATIVE_COMPONENT_POLICY_SURFACES: Array<{ file: string; modules: string[] }> = [
+  {
+    file: 'apps/desktop/native/src/features/chat/turn.rs',
+    modules: ['alert', 'attachment', 'bubble', 'clipboard', 'description_list', 'marker', 'message'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/chat/activity.rs',
+    modules: ['alert', 'collapsible', 'description_list', 'group_box', 'marker', 'tag'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/chat/sources.rs',
+    modules: ['avatar', 'group_box', 'hover_card'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/chat/chat_view.rs',
+    modules: ['alert', 'attachment', 'empty', 'input', 'marker', 'message_scroller', 'popover'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/workspace/mod.rs',
+    modules: ['select'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/workspace/sidebar.rs',
+    modules: ['button', 'sidebar'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/workspace/settings.rs',
+    modules: ['alert', 'form', 'group_box', 'kbd', 'marker', 'radio', 'select'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/workspace/runtime.rs',
+    modules: ['clipboard', 'description_list', 'status_bar'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/providers/mod.rs',
+    modules: ['alert', 'collapsible', 'empty', 'input', 'skeleton', 'tag'],
+  },
+  {
+    file: 'apps/desktop/native/src/features/providers/connections_view.rs',
+    modules: ['alert', 'empty', 'form', 'input', 'marker', 'radio', 'skeleton', 'tag'],
+  },
+]
+
+
+function evaluateNativeComponentPolicy(
+  root: string,
+  violations: ArchitectureViolation[],
+  exceptionsApplied: ExceptionApplied[],
+): void {
+  const policyRule: DependencyRule = {
+    id: 'ARCH-NATIVE-COMPONENT-POLICY',
+    from: 'native-desktop',
+    targets: ['gpui-kit-component'],
+    kind: 'deny',
+    rationale: 'Native desktop UI must use official GPUI Kit components, not hand-rolled interactive elements',
+    enforcement: 'manifest',
+    exceptions: [],
+  }
+  const nativeRelDir = 'apps/desktop/native'
+
+  for (const file of walkRustFiles(root, `${nativeRelDir}/src`)) {
+    const text = readFileSync(join(root, file), 'utf8')
+    const lines = text.split(/\r?\n/)
+    for (let i = 0; i < lines.length; i += 1) {
+      const lineText = lines[i] ?? ''
+      if (lineText.trim().startsWith('//')) continue
+      for (const token of NATIVE_RAW_INTERACTION_TOKENS) {
+        if (lineText.includes(token)) {
+          if (!checkException(policyRule, file, exceptionsApplied)) {
+            violations.push(
+              makeViolation({
+                ruleId: 'ARCH-NATIVE-COMPONENT-POLICY',
+                file,
+                line: i + 1,
+                edge: { fromLayer: 'native-desktop', toLayerOrClass: 'gpui-kit-component', specifier: token, kind: 'rust-symbol' },
+                message: `Hand-rolled interaction "${token}" in native desktop; use the GPUI Kit component that owns this behavior`,
+                remediation: 'Search gpui_kit::component for the component (Button, Input, Radio, Select, Checkbox, Switch, etc.) and use it instead of raw pointer styling.',
+              }),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  for (const surface of NATIVE_COMPONENT_POLICY_SURFACES) {
+    if (!existsSync(join(root, surface.file))) continue
+    const text = readFileSync(join(root, surface.file), 'utf8')
+    for (const moduleName of surface.modules) {
+      const pattern = new RegExp(`(^|[^a-zA-Z0-9_])${moduleName}::`, 'm')
+      if (!pattern.test(text)) {
+        if (!checkException(policyRule, surface.file, exceptionsApplied)) {
+          violations.push(
+            makeViolation({
+              ruleId: 'ARCH-NATIVE-COMPONENT-POLICY',
+              file: surface.file,
+              line: 1,
+              edge: { fromLayer: 'native-desktop', toLayerOrClass: 'gpui-kit-component', specifier: `gpui_kit::component::${moduleName}`, kind: 'rust-symbol' },
+              message: `Native surface no longer composes official GPUI Kit module "${moduleName}"`,
+              remediation: 'Restore the official gpui_kit::component replacement or document an exception with upstream catalog evidence.',
+            }),
+          )
+        }
+      }
+    }
+  }
+}
+
 export function evaluateRules(config: LoadedConfig, edges: ImportEdge[], files: string[]): RuleEvalResult {
   const violations: ArchitectureViolation[] = []
   const exceptionsApplied: ExceptionApplied[] = []
@@ -1202,6 +1317,7 @@ export function evaluateRules(config: LoadedConfig, edges: ImportEdge[], files: 
   evaluateImportEdges(config, edges, violations, exceptionsApplied)
   evaluateAstSourceRules(config, files, violations, exceptionsApplied)
   evaluateNativeDesktopRules(config, violations, exceptionsApplied)
+  evaluateNativeComponentPolicy(config.root, violations, exceptionsApplied)
   evaluateOwnershipRules(config, violations)
   evaluateContractRules(config, violations)
   evaluateAuthorityAndReadiness(config, edges, violations)

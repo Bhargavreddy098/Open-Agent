@@ -13,8 +13,8 @@ import type {
   DockerCliResult,
   DockerCliRunner,
   DockerCliRunOptions,
-} from "../../src/docker-sandbox-backend.ts"
-import { PINNED_ALPINE_IMAGE } from "../../src/sandbox-backend.ts"
+} from "../../src/sandbox/docker.ts"
+import { PINNED_ALPINE_IMAGE } from "../../src/sandbox/backend.ts"
 
 export const MIB = 1024 * 1024
 

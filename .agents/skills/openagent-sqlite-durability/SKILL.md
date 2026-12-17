@@ -13,7 +13,7 @@ license: OpenAgent-Internal
 
 ## Core Engineering Concepts
 
-1. **Strict connection & safety PRAGMAs (`lifecycle-store.ts`):** Open `new Database(path, { strict: true })` and immediately execute inside `try / catch` (closing the DB on initialization failure):
+1. **Strict connection & safety PRAGMAs (`sessions/store.ts`):** Open `new Database(path, { strict: true })` and immediately execute inside `try / catch` (closing the DB on initialization failure):
    - `PRAGMA foreign_keys = ON;`
    - `PRAGMA busy_timeout = 5000;`
    - `PRAGMA journal_mode = WAL;`
@@ -57,6 +57,6 @@ See [references/sqlite-schema-and-recovery.md](references/sqlite-schema-and-reco
 ## Authoritative References
 
 - [references/sqlite-schema-and-recovery.md](references/sqlite-schema-and-recovery.md)
-- Sidecar stores: `apps/sidecar/src/lifecycle-store.ts`, `apps/sidecar/src/gateway/connection-store.ts`, `apps/sidecar/src/server.ts`
+- Sidecar stores: `apps/sidecar/src/sessions/store.ts`, `apps/sidecar/src/gateway/connections/store.ts`, `apps/sidecar/src/server.ts`
 - Bun SQLite docs: https://bun.sh/docs/api/sqlite
 - SQLite WAL & PRAGMA docs: https://www.sqlite.org/wal.html , https://www.sqlite.org/pragma.html

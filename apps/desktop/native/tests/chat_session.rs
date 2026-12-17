@@ -1,4 +1,4 @@
-//! Pure Chat/Agent session state machine, SSE event parser, and streaming
+//! Pure conversation session state machine, SSE event parser, and streaming
 //! transport contract tests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,7 +8,7 @@ use openagent_native::contracts::{
 };
 use openagent_native::features::chat::events::parse_session_event;
 use openagent_native::features::chat::session::{
-    ChatMode, ChatSession, SessionEffect, SessionEvent, SessionStatus, StopReason,
+    ChatSession, SessionEffect, SessionEvent, SessionStatus, StopReason,
 };
 use openagent_native::transport::sse::SseEvent;
 use openagent_native::transport::stream::stream_sse;
@@ -59,23 +59,45 @@ fn enforces_send_guards_multi_turn_history_and_finish_only_usage() {
         .expect("starts request");
     assert!(session.is_streaming());
     assert!(session.is_active_request(&req1));
-    assert!(!session.set_mode(ChatMode::Agent));
+    assert!(session.messages()[1].agent_run.is_some());
     assert_eq!(
         session.begin_send("Concurrent", "conn-1", "gpt-4o", 11),
         None
     );
 
-    // Reasoning frames must never leak into visible content.
+    // Reasoning frames populate reasoning_steps without ever leaking into visible content.
     let reasoning_start = SseEvent {
         event: "reasoning-start".to_owned(),
-        data: r#"{"type":"reasoning-start","id":"r1"}"#.to_owned(),
+        data: r#"{"type":"reasoning-start","id":"r1","turn":1}"#.to_owned(),
     };
     let reasoning_delta = SseEvent {
         event: "reasoning-delta".to_owned(),
-        data: r#"{"type":"reasoning-delta","id":"r1","text":"secret thoughts"}"#.to_owned(),
+        data: r#"{"type":"reasoning-delta","id":"r1","turn":1,"text":"secret thoughts"}"#
+            .to_owned(),
     };
-    assert!(parse_session_event(&reasoning_start).is_none());
-    assert!(parse_session_event(&reasoning_delta).is_none());
+    let reasoning_end = SseEvent {
+        event: "reasoning-end".to_owned(),
+        data: r#"{"type":"reasoning-end","id":"r1","turn":1}"#.to_owned(),
+    };
+    session.apply(
+        &req1,
+        parse_session_event(&reasoning_start).expect("reasoning-start parsed"),
+    );
+    session.apply(
+        &req1,
+        parse_session_event(&reasoning_delta).expect("reasoning-delta parsed"),
+    );
+    session.apply(
+        &req1,
+        parse_session_event(&reasoning_end).expect("reasoning-end parsed"),
+    );
+    assert_eq!(session.messages()[1].content, "");
+    assert_eq!(session.messages()[1].reasoning_steps.len(), 1);
+    assert_eq!(
+        session.messages()[1].reasoning_steps[0].text,
+        "secret thoughts"
+    );
+    assert!(session.messages()[1].reasoning_steps[0].is_complete);
 
     session.apply(
         &req1,
@@ -146,9 +168,8 @@ fn enforces_send_guards_multi_turn_history_and_finish_only_usage() {
 }
 
 #[test]
-fn agent_mode_separates_turns_without_splitting_same_turn_deltas_and_disambiguates_tools() {
+fn separates_turns_without_splitting_same_turn_deltas_and_disambiguates_tools() {
     let mut session = ChatSession::new();
-    assert!(session.set_mode(ChatMode::Agent));
 
     let req = session
         .begin_send("Inspect", "conn-1", "gpt-4o", 100)
@@ -294,7 +315,6 @@ fn agent_mode_separates_turns_without_splitting_same_turn_deltas_and_disambiguat
 #[test]
 fn stop_and_terminal_failures_settle_in_flight_tools_and_drop_late_events() {
     let mut session = ChatSession::new();
-    session.set_mode(ChatMode::Agent);
 
     let req = session
         .begin_send("Run", "conn-1", "gpt-4o", 1)
@@ -430,7 +450,7 @@ fn stream_sse_retries_stale_401_once_and_cancel_agent_run_posts_json() {
         let port = listener.local_addr().expect("addr").port();
 
         let server = tokio::spawn(async move {
-            // 1. Stale 401 on /v1/chat/stream
+            // 1. Stale 401 on /v1/agent/run
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut buf = [0_u8; 4096];
                 let _ = stream.read(&mut buf).await;
@@ -438,7 +458,7 @@ fn stream_sse_retries_stale_401_once_and_cancel_agent_run_posts_json() {
                 let _ = stream.write_all(res.as_bytes()).await;
                 let _ = stream.shutdown().await;
             }
-            // 2. Retried 200 chunked SSE on /v1/chat/stream
+            // 2. Retried 200 chunked SSE on /v1/agent/run
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut buf = [0_u8; 4096];
                 let _ = stream.read(&mut buf).await;
@@ -480,7 +500,7 @@ fn stream_sse_retries_stale_401_once_and_cancel_agent_run_posts_json() {
         stream_sse(
             &provider,
             "POST",
-            "/v1/chat/stream",
+            "/v1/agent/run",
             Some(r#"{"prompt":"hi"}"#),
             cancel_rx,
             |event| seen.push(event),
@@ -505,4 +525,64 @@ fn stream_sse_retries_stale_401_once_and_cancel_agent_run_posts_json() {
 
         server.await.expect("server completes");
     });
+}
+
+#[test]
+fn tool_call_start_anchors_entry_and_preserves_offset_on_tool_call() {
+    let mut session = ChatSession::new();
+    let req = session
+        .begin_send("Search web", "conn-1", "gpt-4o", 10)
+        .expect("starts request");
+    session.apply(
+        &req,
+        SessionEvent::TurnStart {
+            turn: 1,
+            run_id: Some("run-1".to_owned()),
+        },
+    );
+    session.apply(
+        &req,
+        SessionEvent::TextDelta {
+            id: "t1".to_owned(),
+            text: "Checking ".to_owned(),
+        },
+    );
+    session.apply(
+        &req,
+        SessionEvent::ToolCallStart {
+            id: "call-1".to_owned(),
+            name: "web_search".to_owned(),
+            turn: Some(1),
+        },
+    );
+    assert_eq!(session.messages()[1].tool_calls.len(), 1);
+    let initial_started_at = session.messages()[1].tool_calls[0].started_at;
+    assert_eq!(
+        session.messages()[1].tool_calls[0].text_offset,
+        "Checking ".len()
+    );
+
+    session.apply(
+        &req,
+        SessionEvent::ToolCall {
+            id: "call-1".to_owned(),
+            name: "web_search".to_owned(),
+            turn: Some(1),
+            input: Some(serde_json::json!({ "query": "openagent" })),
+            provider_executed: None,
+        },
+    );
+    assert_eq!(session.messages()[1].tool_calls.len(), 1);
+    assert_eq!(
+        session.messages()[1].tool_calls[0].started_at,
+        initial_started_at
+    );
+    assert_eq!(
+        session.messages()[1].tool_calls[0].text_offset,
+        "Checking ".len()
+    );
+    assert_eq!(
+        session.messages()[1].tool_calls[0].input,
+        Some(serde_json::json!({ "query": "openagent" }))
+    );
 }

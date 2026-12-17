@@ -1,36 +1,33 @@
 //! Workspace shell: navigation, shortcuts, appearance, runtime status,
-//! provider settings, and the embedded Chat/Agent view.
+//! provider settings, and the embedded conversation view.
 
 pub mod accessibility;
+mod runtime;
+mod settings;
+mod sidebar;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Theme, ThemeMode,
-    WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    scroll::ScrollableElement as _,
-    sidebar::{Sidebar, SidebarMenu, SidebarToggleButton},
-    v_flex,
+    ActiveTheme as _, IndexPath, Theme, ThemeMode, WindowExt as _, h_flex,
+    searchable_list::SearchableVec,
+    select::{SelectEvent, SelectState},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, FontWeight, Hsla, IntoElement, KeyBinding, Render,
-    SharedString, Subscription, TestSupportExt as _, Window, actions, div,
+    App, Context, Entity, FocusHandle, IntoElement, KeyBinding, Render, SharedString, Subscription,
+    TestSupportExt as _, Window, actions, div,
 };
 
-use crate::contracts::{
-    GatewayLifecycleState, GatewayMode, GatewayStatus, HostStatus, ProviderConnectionHealth,
-    SidecarLifecycleState, SidecarStatus, VaultState, VaultStatus, sanitize_detail,
-};
+use crate::contracts::{HostStatus, SidecarLifecycleState, WebCapabilityStatus, sanitize_detail};
 use crate::features::{chat, providers};
 use crate::platform::host::HostRuntime;
 use crate::platform::preferences::{
     ALLOWED_TEXT_SCALES, AppearanceMode, Preferences, PreferencesStore, ReduceMotionMode,
     sanitize_text_scale,
 };
+use crate::transport;
 
 /// How often the shell re-reads the in-memory host snapshot.
 const HOST_POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -59,6 +56,7 @@ enum SettingsPage {
     General,
     Providers,
     Connections,
+    Web,
     Shortcuts,
 }
 
@@ -68,9 +66,19 @@ impl SettingsPage {
             Self::General => "general-scroll",
             Self::Providers => "catalog-scroll",
             Self::Connections => "connections-scroll",
+            Self::Web => "web-scroll",
             Self::Shortcuts => "shortcuts-scroll",
         }
     }
+}
+
+/// Load state of the Web & Research capability snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebCapabilitiesLoad {
+    Idle,
+    Loading,
+    Loaded(WebCapabilityStatus),
+    Failed(String),
 }
 
 /// The single owner of shell navigation, preferences, host snapshot, and the
@@ -91,6 +99,9 @@ pub struct WorkspaceView {
     text_scale_percent: u16,
     reduce_motion: ReduceMotionMode,
     preferences_warning: Option<String>,
+    web_capabilities: WebCapabilitiesLoad,
+    web_capabilities_revision: u64,
+    text_scale_select: Entity<SelectState<SearchableVec<String>>>,
     focus_handle: FocusHandle,
     settings_nav_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -196,6 +207,7 @@ impl WorkspaceView {
                 |this, _panel, event: &providers::ModelSelected, window, cx| {
                     let target =
                         chat::ChatTarget::new(event.connection_id.clone(), event.model_id.clone())
+                            .with_provider_id(event.provider_id.clone())
                             .with_provider_name(event.display_name.clone());
                     if this.settings_open {
                         window.close_dialog(cx);
@@ -302,6 +314,34 @@ impl WorkspaceView {
         subscriptions.push(focus_lost);
         focus_handle.focus(window, cx);
 
+        let initial_scale = if apply_saved_appearance {
+            sanitize_text_scale(store.load().text_scale_percent)
+        } else {
+            100
+        };
+        let scale_labels: Vec<String> = ALLOWED_TEXT_SCALES
+            .iter()
+            .map(|percent| format!("{percent}%"))
+            .collect();
+        let selected_scale = ALLOWED_TEXT_SCALES
+            .iter()
+            .position(|percent| *percent == initial_scale)
+            .map(IndexPath::new);
+        let text_scale_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(scale_labels), selected_scale, window, cx)
+                .searchable(false)
+        });
+        subscriptions.push(cx.subscribe(
+            &text_scale_select,
+            |this, _state, event: &SelectEvent<SearchableVec<String>>, cx| {
+                if let SelectEvent::Confirm(Some(label)) = event
+                    && let Ok(percent) = label.trim_end_matches('%').parse::<u16>()
+                {
+                    this.set_text_scale(percent, cx);
+                }
+            },
+        ));
+
         let mut view = Self {
             settings_page: SettingsPage::General,
             settings_open: false,
@@ -318,6 +358,9 @@ impl WorkspaceView {
             text_scale_percent: 100,
             reduce_motion: ReduceMotionMode::System,
             preferences_warning: None,
+            web_capabilities: WebCapabilitiesLoad::Idle,
+            web_capabilities_revision: 0,
+            text_scale_select,
             focus_handle,
             settings_nav_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
@@ -497,9 +540,54 @@ impl WorkspaceView {
         }
     }
 
+    /// Loads the capability snapshot once per settings visit; Refresh reloads it.
+    fn load_web_capabilities(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.host.clone() else {
+            self.web_capabilities =
+                WebCapabilitiesLoad::Failed("The background host is not running".to_owned());
+            cx.notify();
+            return;
+        };
+        self.web_capabilities_revision = self.web_capabilities_revision.wrapping_add(1);
+        let revision = self.web_capabilities_revision;
+        self.web_capabilities = WebCapabilitiesLoad::Loading;
+        cx.notify();
+
+        let task_host = host.clone();
+        let receiver = host
+            .spawn_task(async move { transport::fetch_web_capabilities(task_host.as_ref()).await });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.web_capabilities_revision != revision {
+                    return;
+                }
+                this.web_capabilities = match result {
+                    Ok(Ok(status)) => WebCapabilitiesLoad::Loaded(status),
+                    Ok(Err(error)) => WebCapabilitiesLoad::Failed(sanitize_detail(&error.message)),
+                    Err(_) => WebCapabilitiesLoad::Failed(
+                        "The capability request was cancelled before it finished".to_owned(),
+                    ),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = page;
         self.settings_open = true;
+        let selected = ALLOWED_TEXT_SCALES
+            .iter()
+            .position(|percent| *percent == self.text_scale_percent)
+            .map(IndexPath::new);
+        self.text_scale_select.update(cx, |state, cx| {
+            state.set_selected_index(selected, window, cx)
+        });
+        if page == SettingsPage::Web && self.web_capabilities == WebCapabilitiesLoad::Idle {
+            self.load_web_capabilities(cx);
+        }
         if page == SettingsPage::General {
             self.settings_nav_focus.focus(window, cx);
         }
@@ -628,924 +716,6 @@ impl WorkspaceView {
             cx.notify();
         }
     }
-
-    /// One motion choice in the three-way control.
-    fn render_motion_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        mode: ReduceMotionMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Button::new(id)
-            .label(label)
-            .outline()
-            .selected(self.reduce_motion == mode)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_reduce_motion_mode(mode, cx)))
-    }
-
-    /// One appearance choice in the three-way control.
-    fn render_appearance_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        mode: AppearanceMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Button::new(id)
-            .label(label)
-            .outline()
-            .icon(match mode {
-                AppearanceMode::Light => IconName::Sun,
-                AppearanceMode::Dark => IconName::Moon,
-                AppearanceMode::System => IconName::Settings,
-            })
-            .selected(self.appearance == mode)
-            .on_click(cx.listener(move |this, _, window, cx| this.set_appearance(mode, window, cx)))
-    }
-
-    fn render_sidebar(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = narrow || self.sidebar_collapsed;
-        let theme = cx.theme();
-        let running = self.host_status.sidecar.state == SidecarLifecycleState::Running;
-        let status_color = tone_color(sidecar_readiness(&self.host_status.sidecar).tone, cx);
-        let count = self.message_count(cx);
-        let title = self
-            .chat
-            .read(cx)
-            .session()
-            .messages()
-            .first()
-            .map(|message| {
-                message
-                    .content
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(36)
-                    .collect::<String>()
-            })
-            .unwrap_or_else(|| "Chat".to_owned());
-        let nav = |id: &'static str, icon: IconName, label: &'static str| {
-            Button::new(id)
-                .icon(icon)
-                .ghost()
-                .accessibility_label(label)
-                .when(compact, |button| button.tooltip(label))
-                .when(!compact, |button| {
-                    button
-                        .w_full()
-                        .child(div().flex_1().truncate().child(label))
-                })
-        };
-        Sidebar::<SidebarMenu>::new("workspace-sidebar")
-            .w(gpui_kit::rems(if compact { 4.0 } else { 14.5 }))
-            .bg(theme.muted.opacity(0.42))
-            .header(
-                v_flex()
-                    .w_full()
-                    .gap_4()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .h_9()
-                            .gap_2()
-                            .justify_center()
-                            .when(!compact || narrow, |row| {
-                                row.child(providers::render_openagent_mark(cx))
-                            })
-                            .when(!compact, |row| {
-                                row.px_2().child(
-                                    div()
-                                        .flex_1()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("OpenAgent"),
-                                )
-                            })
-                            .when(!narrow, |row| {
-                                row.child(
-                                    SidebarToggleButton::new()
-                                        .collapsed(compact)
-                                        .accessibility_label(if compact {
-                                            "Expand sidebar"
-                                        } else {
-                                            "Collapse sidebar"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.sidebar_collapsed = !this.sidebar_collapsed;
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(
-                        nav("new-chat", IconName::Plus, "New chat")
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.chat.update(cx, |chat, cx| {
-                                    chat.new_chat(cx);
-                                    chat.clear_draft(window, cx);
-                                    chat.focus_composer(window, cx);
-                                });
-                            })),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .items_center()
-                            .when(!compact, |column| {
-                                column.child(
-                                    div()
-                                        .w_full()
-                                        .px_2()
-                                        .pb_1()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Workspace"),
-                                )
-                            })
-                            .child(
-                                nav("nav-chat", IconName::Bot, "Chat")
-                                    .selected(true)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.chat
-                                            .update(cx, |chat, cx| chat.focus_composer(window, cx))
-                                    })),
-                            )
-                            .when(self.providers.is_some(), |column| {
-                                column.child(
-                                    nav("nav-providers", IconName::Cpu, "Models & providers")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_settings(SettingsPage::Providers, window, cx)
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .id("status")
-                            .role(gpui_kit::Role::Status)
-                            .test_support()
-                            .aria_label(if count == 0 {
-                                "No messages yet".into()
-                            } else {
-                                format!("{count} message(s) sent")
-                            })
-                            .w_full()
-                            .px_2()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .when(!compact && count > 0, |column| {
-                                column.child("Current conversation").child(
-                                    div()
-                                        .truncate()
-                                        .text_sm()
-                                        .text_color(theme.foreground)
-                                        .child(title),
-                                )
-                            }),
-                    ),
-            )
-            .footer(
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_1()
-                    .when(!compact, |column| {
-                        column.child(
-                            h_flex()
-                                .w_full()
-                                .px_2()
-                                .py_2()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(div().size_2().rounded_full().bg(status_color))
-                                .child(if running {
-                                    "Sidecar online"
-                                } else {
-                                    "Check runtime"
-                                }),
-                        )
-                    })
-                    .child(
-                        nav("nav-shortcuts", IconName::SquareTerminal, "Shortcuts").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsPage::Shortcuts, window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        nav("nav-settings", IconName::Settings, "Settings")
-                            .track_focus(&self.settings_nav_focus)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsPage::General, window, cx)
-                            })),
-                    ),
-            )
-    }
-
-    fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rem = window.rem_size();
-        let height = (window.viewport_size().height - rem * 8.).min(rem * 27.);
-        let compact = window.viewport_size().width < rem * 46.;
-        let page = self.settings_page;
-        let pages = [
-            (
-                SettingsPage::General,
-                "settings-general",
-                "General",
-                IconName::Settings,
-            ),
-            (
-                SettingsPage::Providers,
-                "settings-providers",
-                "Providers",
-                IconName::Cpu,
-            ),
-            (
-                SettingsPage::Connections,
-                "settings-connections",
-                "Connections",
-                IconName::Network,
-            ),
-            (
-                SettingsPage::Shortcuts,
-                "settings-shortcuts",
-                "Shortcuts",
-                IconName::SquareTerminal,
-            ),
-        ];
-        let menu = v_flex()
-            .gap_1()
-            .flex_shrink_0()
-            .when(!compact, |column| column.w_40())
-            .children(
-                pages
-                    .into_iter()
-                    .filter(|(dest, ..)| {
-                        self.providers.is_some()
-                            || !matches!(dest, SettingsPage::Providers | SettingsPage::Connections)
-                    })
-                    .map(|(dest, id, label, icon)| {
-                        Button::new(id)
-                            .icon(icon)
-                            .ghost()
-                            .accessibility_label(label)
-                            .selected(page == dest)
-                            .when(compact, |button| button.tooltip(label))
-                            .when(!compact, |button| {
-                                button
-                                    .w_full()
-                                    .child(div().flex_1().truncate().child(label))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.settings_page != dest {
-                                    this.clear_form(window, cx);
-                                    this.settings_page = dest;
-                                    cx.notify();
-                                }
-                            }))
-                    }),
-            );
-        h_flex()
-            .h(height)
-            .w_full()
-            .items_stretch()
-            .gap_3()
-            .child(menu)
-            .child(div().w_px().bg(cx.theme().border))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .id(page.scroll_id())
-                    .child(
-                        v_flex()
-                            .id("settings-section")
-                            .test_support()
-                            .w_full()
-                            .p_1()
-                            .gap_4()
-                            .when(page == SettingsPage::General, |column| {
-                                column.child(self.render_general(cx))
-                            })
-                            .when_some(self.providers.clone(), |column, panel| {
-                                column
-                                    .when(page == SettingsPage::Providers, |column| {
-                                        column.child(panel.read(cx).catalog().clone())
-                                    })
-                                    .when(page == SettingsPage::Connections, |column| {
-                                        column.child(panel.read(cx).connections().clone())
-                                    })
-                            })
-                            .when(page == SettingsPage::Shortcuts, |column| {
-                                column.child(self.render_shortcuts(cx))
-                            }),
-                    ),
-            )
-    }
-
-    fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let host_row = host_readiness(self.host.is_some(), self.host_error.as_deref());
-        let vault_row = vault_readiness(&self.host_status.vault);
-        let sidecar_row = sidecar_readiness(&self.host_status.sidecar);
-        let gateway_management_row = gateway_management_readiness(&self.host_status.gateway);
-        let gateway_inference_row = gateway_inference_readiness(&self.host_status.gateway);
-        let provider_connections_row = match &self.providers {
-            Some(panel) => {
-                provider_connections_readiness(Some(panel.read(cx).connection_health(cx)))
-            }
-            None => provider_connections_readiness(None),
-        };
-        let runtime_label = format!(
-            "Host {}. Vault bridge {}. Sidecar {}. Gateway management {}. Gateway inference {}. Provider connections {}.",
-            host_row.value,
-            vault_row.value,
-            sidecar_row.value,
-            gateway_management_row.value,
-            gateway_inference_row.value,
-            provider_connections_row.value,
-        );
-        let muted = cx.theme().muted_foreground;
-        let restart_enabled = self.host.is_some();
-        let gateway = &self.host_status.gateway;
-        let sidecar = &self.host_status.sidecar;
-
-        v_flex()
-            .gap_4()
-            .w_full()
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Appearance"),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(div().w_20().text_sm().text_color(muted).child("Theme"))
-                            .child(self.render_appearance_button(
-                                "appearance-light",
-                                "Light",
-                                AppearanceMode::Light,
-                                cx,
-                            ))
-                            .child(self.render_appearance_button(
-                                "appearance-dark",
-                                "Dark",
-                                AppearanceMode::Dark,
-                                cx,
-                            ))
-                            .child(self.render_appearance_button(
-                                "appearance-system",
-                                "System",
-                                AppearanceMode::System,
-                                cx,
-                            )),
-                    )
-                    .when_some(self.preferences_warning.clone(), |this, warning| {
-                        this.child(
-                            div()
-                                .id("preferences-warning")
-                                .test_support()
-                                .text_sm()
-                                .text_color(cx.theme().danger)
-                                .child(SharedString::from(format!(
-                                    "Couldn't save preferences: {warning}"
-                                ))),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .id("text-scale-setting")
-                    .test_support()
-                    .gap_2()
-                    .child(div().w_20().text_sm().text_color(muted).child("Text size"))
-                    .children(ALLOWED_TEXT_SCALES.iter().map(|percent| {
-                        let percent = *percent;
-                        Button::new(SharedString::from(format!("text-scale:{percent}")))
-                            .label(format!("{percent}%"))
-                            .outline()
-                            .selected(self.text_scale_percent == percent)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.set_text_scale(percent, cx)),
-                            )
-                    })),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .id("motion-setting")
-                    .test_support()
-                    .gap_2()
-                    .child(div().w_20().text_sm().text_color(muted).child("Motion"))
-                    .child(self.render_motion_button(
-                        "motion-system",
-                        "System",
-                        ReduceMotionMode::System,
-                        cx,
-                    ))
-                    .child(self.render_motion_button(
-                        "motion-reduce",
-                        "Reduce motion",
-                        ReduceMotionMode::Reduce,
-                        cx,
-                    ))
-                    .child(self.render_motion_button(
-                        "motion-allow",
-                        "Allow motion",
-                        ReduceMotionMode::Allow,
-                        cx,
-                    )),
-            )
-            .child(
-                v_flex()
-                    .id("runtime-status")
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(runtime_label)
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Runtime"),
-                    )
-                    .child(render_runtime_row(host_row, cx))
-                    .child(render_runtime_row(vault_row, cx))
-                    .child(render_runtime_row(sidecar_row, cx))
-                    .child(render_runtime_row(gateway_management_row, cx))
-                    .child(render_runtime_row(gateway_inference_row, cx))
-                    .child(render_runtime_row(provider_connections_row, cx))
-                    .child(
-                        v_flex()
-                            .id("managed-gateway-details")
-                            .test_support()
-                            .gap_1()
-                            .pt_1()
-                            .child(detail_heading("Managed gateway", cx))
-                            .child(render_detail_row(
-                                "runtime-gateway-mode",
-                                "Mode",
-                                gateway_mode_label(gateway.mode).to_owned(),
-                                cx,
-                            ))
-                            .child(render_detail_row(
-                                "runtime-gateway-id",
-                                "Gateway ID",
-                                gateway
-                                    .gateway_id
-                                    .clone()
-                                    .unwrap_or_else(|| "Not assigned".to_owned()),
-                                cx,
-                            ))
-                            .child(render_detail_row(
-                                "runtime-gateway-port",
-                                "Port",
-                                gateway_port_label(gateway),
-                                cx,
-                            ))
-                            .child(render_detail_row(
-                                "runtime-gateway-version",
-                                "Version",
-                                gateway
-                                    .version
-                                    .clone()
-                                    .unwrap_or_else(|| "Unknown".to_owned()),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        v_flex()
-                            .id("restart-diagnostics")
-                            .test_support()
-                            .gap_1()
-                            .child(detail_heading("Restart diagnostics", cx))
-                            .child(render_detail_row(
-                                "runtime-sidecar-restarts",
-                                "Sidecar restarts",
-                                sidecar.restart_count.to_string(),
-                                cx,
-                            ))
-                            .child(render_detail_row(
-                                "runtime-sidecar-last-error",
-                                "Sidecar last error",
-                                sidecar
-                                    .last_error
-                                    .clone()
-                                    .unwrap_or_else(|| "None".to_owned()),
-                                cx,
-                            ))
-                            .child(render_detail_row(
-                                "runtime-gateway-restarts",
-                                "Gateway restarts",
-                                gateway.restart_count.to_string(),
-                                cx,
-                            ))
-                            .child(render_detail_row(
-                                "runtime-gateway-last-error",
-                                "Gateway last error",
-                                gateway
-                                    .last_error
-                                    .clone()
-                                    .unwrap_or_else(|| "None".to_owned()),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        h_flex().child(
-                            Button::new("restart-sidecar")
-                                .icon(IconName::RefreshCw)
-                                .outline()
-                                .label("Restart sidecar")
-                                .disabled(!restart_enabled)
-                                .on_click(cx.listener(|this, _, _, cx| this.restart_sidecar(cx))),
-                        ),
-                    ),
-            )
-            .child(
-                h_flex().child(
-                    Button::new("about")
-                        .label("About…")
-                        .icon(IconName::Info)
-                        .ghost()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_about_dialog(window, cx)),
-                        ),
-                ),
-            )
-    }
-
-    fn render_shortcuts(&self, cx: &App) -> impl IntoElement {
-        v_flex()
-            .id("shortcuts-setting")
-            .test_support()
-            .gap_4()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Keyboard shortcuts"),
-            )
-            .child(shortcut_row(cx, "Open or close Settings", "Ctrl+,"))
-            .child(shortcut_row(cx, "Open the model picker", "Ctrl+/"))
-            .child(shortcut_row(cx, "Close a panel or stop a reply", "Esc"))
-            .child(shortcut_row(cx, "Send a message", "Enter"))
-            .child(shortcut_row(cx, "Insert a new line", "Shift+Enter"))
-    }
-}
-
-/// One shortcut row: the action on the left, its keys on the right.
-fn shortcut_row(cx: &gpui_kit::App, action: &'static str, keys: &'static str) -> impl IntoElement {
-    let muted = cx.theme().muted_foreground;
-    h_flex()
-        .w_full()
-        .justify_between()
-        .gap_2()
-        .text_sm()
-        .child(div().text_color(muted).child(action))
-        .child(div().text_color(cx.theme().foreground).child(keys))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadinessTone {
-    Neutral,
-    Progress,
-    Success,
-    Warning,
-    Danger,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RuntimeRow {
-    id: &'static str,
-    label: &'static str,
-    value: String,
-    tone: ReadinessTone,
-}
-
-fn tone_color(tone: ReadinessTone, cx: &gpui_kit::App) -> Hsla {
-    let theme = cx.theme();
-    match tone {
-        ReadinessTone::Neutral => theme.muted_foreground,
-        ReadinessTone::Progress => theme.warning,
-        ReadinessTone::Success => theme.success,
-        ReadinessTone::Warning => theme.warning,
-        ReadinessTone::Danger => theme.danger,
-    }
-}
-
-fn host_readiness(host_present: bool, host_error: Option<&str>) -> RuntimeRow {
-    let (value, tone) = if host_present {
-        ("Running".to_owned(), ReadinessTone::Success)
-    } else if let Some(error) = host_error {
-        (format!("Failed: {error}"), ReadinessTone::Danger)
-    } else {
-        ("Unavailable".to_owned(), ReadinessTone::Neutral)
-    };
-    RuntimeRow {
-        id: "runtime-host",
-        label: "Host",
-        value,
-        tone,
-    }
-}
-
-fn vault_readiness(status: &VaultStatus) -> RuntimeRow {
-    let (value, tone) = match status.state {
-        VaultState::Starting => ("Starting…".to_owned(), ReadinessTone::Progress),
-        VaultState::Ready => match status.port {
-            Some(port) => (format!("Ready on 127.0.0.1:{port}"), ReadinessTone::Success),
-            None => ("Ready".to_owned(), ReadinessTone::Success),
-        },
-        VaultState::Stopped => ("Stopped".to_owned(), ReadinessTone::Neutral),
-        VaultState::Error => match &status.last_error {
-            Some(error) => (format!("Failed: {error}"), ReadinessTone::Danger),
-            None => ("Failed".to_owned(), ReadinessTone::Danger),
-        },
-    };
-    RuntimeRow {
-        id: "runtime-vault",
-        label: "Vault bridge",
-        value,
-        tone,
-    }
-}
-
-fn sidecar_readiness(status: &SidecarStatus) -> RuntimeRow {
-    let (value, tone) = match status.state {
-        SidecarLifecycleState::Starting => ("Starting…".to_owned(), ReadinessTone::Progress),
-        SidecarLifecycleState::Running => match status.port {
-            Some(port) => (
-                format!("Running on 127.0.0.1:{port}"),
-                ReadinessTone::Success,
-            ),
-            None => ("Running".to_owned(), ReadinessTone::Success),
-        },
-        SidecarLifecycleState::Restarting => {
-            if status.restart_count == 0 {
-                ("Restarting".to_owned(), ReadinessTone::Progress)
-            } else {
-                (
-                    format!("Restarting (attempt {})", status.restart_count),
-                    ReadinessTone::Progress,
-                )
-            }
-        }
-        SidecarLifecycleState::Stopped => ("Stopped".to_owned(), ReadinessTone::Neutral),
-        SidecarLifecycleState::Error => match &status.last_error {
-            Some(error) => (format!("Failed: {error}"), ReadinessTone::Danger),
-            None => ("Failed".to_owned(), ReadinessTone::Danger),
-        },
-    };
-    RuntimeRow {
-        id: "runtime-sidecar",
-        label: "Sidecar",
-        value,
-        tone,
-    }
-}
-
-fn gateway_management_readiness(status: &GatewayStatus) -> RuntimeRow {
-    let row = |value: String, tone: ReadinessTone| RuntimeRow {
-        id: "runtime-gateway-management",
-        label: "Gateway management",
-        value,
-        tone,
-    };
-    match status.mode {
-        GatewayMode::Unconfigured => row("Not configured".to_owned(), ReadinessTone::Neutral),
-        GatewayMode::External => row(
-            "External (operator managed)".to_owned(),
-            ReadinessTone::Neutral,
-        ),
-        GatewayMode::Managed => match status.state {
-            GatewayLifecycleState::Starting => row("Starting…".to_owned(), ReadinessTone::Progress),
-            GatewayLifecycleState::Running => match (status.port, status.version.as_deref()) {
-                (Some(port), Some(version)) => row(
-                    format!("Running on 127.0.0.1:{port} ({version})"),
-                    ReadinessTone::Success,
-                ),
-                (Some(port), None) => row(
-                    format!("Running on 127.0.0.1:{port}"),
-                    ReadinessTone::Success,
-                ),
-                (None, Some(version)) => {
-                    row(format!("Running ({version})"), ReadinessTone::Success)
-                }
-                (None, None) => row("Running".to_owned(), ReadinessTone::Success),
-            },
-            GatewayLifecycleState::Restarting => {
-                if status.restart_count == 0 {
-                    row("Restarting".to_owned(), ReadinessTone::Progress)
-                } else {
-                    row(
-                        format!("Restarting (attempt {})", status.restart_count),
-                        ReadinessTone::Progress,
-                    )
-                }
-            }
-            GatewayLifecycleState::Stopped => row("Stopped".to_owned(), ReadinessTone::Neutral),
-            GatewayLifecycleState::CleanupPending => row(
-                match &status.last_error {
-                    Some(error) => format!("Cleanup pending: {error}"),
-                    None => "Cleanup pending".to_owned(),
-                },
-                ReadinessTone::Danger,
-            ),
-            GatewayLifecycleState::Error => row(
-                match &status.last_error {
-                    Some(error) => format!("Failed: {error}"),
-                    None => "Failed".to_owned(),
-                },
-                ReadinessTone::Danger,
-            ),
-        },
-    }
-}
-
-fn gateway_inference_readiness(status: &GatewayStatus) -> RuntimeRow {
-    let row = |value: String, tone: ReadinessTone| RuntimeRow {
-        id: "runtime-gateway-inference",
-        label: "Gateway inference",
-        value,
-        tone,
-    };
-    match status.mode {
-        GatewayMode::Unconfigured => row("Not configured".to_owned(), ReadinessTone::Neutral),
-        GatewayMode::External => row(
-            "External (operator managed)".to_owned(),
-            ReadinessTone::Neutral,
-        ),
-        GatewayMode::Managed => match status.state {
-            GatewayLifecycleState::Running if status.inference_ready => match status.port {
-                Some(port) => row(
-                    format!("Ready on 127.0.0.1:{port}/v1"),
-                    ReadinessTone::Success,
-                ),
-                None => row("Ready".to_owned(), ReadinessTone::Success),
-            },
-            GatewayLifecycleState::Running => row("Unavailable".to_owned(), ReadinessTone::Danger),
-            GatewayLifecycleState::Starting | GatewayLifecycleState::Restarting => {
-                row("Waiting for gateway…".to_owned(), ReadinessTone::Progress)
-            }
-            GatewayLifecycleState::CleanupPending | GatewayLifecycleState::Error => {
-                row("Unavailable".to_owned(), ReadinessTone::Danger)
-            }
-            GatewayLifecycleState::Stopped => row("Stopped".to_owned(), ReadinessTone::Neutral),
-        },
-    }
-}
-
-fn provider_connections_readiness(state: Option<ProviderConnectionHealth>) -> RuntimeRow {
-    let row = |value: String, tone: ReadinessTone| RuntimeRow {
-        id: "runtime-provider-connections",
-        label: "Provider connections",
-        value,
-        tone,
-    };
-    let Some(state) = state else {
-        return row("Unavailable".to_owned(), ReadinessTone::Neutral);
-    };
-    match state {
-        ProviderConnectionHealth::NotLoaded => row("Not loaded".to_owned(), ReadinessTone::Neutral),
-        ProviderConnectionHealth::Loading => row("Loading…".to_owned(), ReadinessTone::Progress),
-        ProviderConnectionHealth::Failed(error) => {
-            row(format!("Failed: {error}"), ReadinessTone::Danger)
-        }
-        ProviderConnectionHealth::Summary {
-            total,
-            healthy,
-            stale,
-            recovery,
-            in_progress,
-            disconnected,
-        } => {
-            if total == 0 {
-                return row("No connections".to_owned(), ReadinessTone::Neutral);
-            }
-            let mut parts = Vec::new();
-            if healthy > 0 {
-                parts.push(format!("{healthy} connected"));
-            }
-            if stale > 0 {
-                parts.push(format!("{stale} stale"));
-            }
-            if recovery > 0 {
-                parts.push(format!("{recovery} need recovery"));
-            }
-            if in_progress > 0 {
-                parts.push(format!("{in_progress} in progress"));
-            }
-            if disconnected > 0 {
-                parts.push(format!("{disconnected} disconnected"));
-            }
-            let tone = if recovery > 0 {
-                ReadinessTone::Danger
-            } else if stale > 0 || in_progress > 0 {
-                ReadinessTone::Warning
-            } else if healthy > 0 {
-                ReadinessTone::Success
-            } else {
-                ReadinessTone::Neutral
-            };
-            row(parts.join(", "), tone)
-        }
-    }
-}
-
-fn gateway_mode_label(mode: GatewayMode) -> &'static str {
-    match mode {
-        GatewayMode::Managed => "Managed by OpenAgent",
-        GatewayMode::External => "External (operator managed)",
-        GatewayMode::Unconfigured => "Not configured",
-    }
-}
-
-fn gateway_port_label(status: &GatewayStatus) -> String {
-    match status.port {
-        Some(port) => format!("127.0.0.1:{port}"),
-        None => "Not bound".to_owned(),
-    }
-}
-
-fn detail_heading(label: &'static str, cx: &gpui_kit::App) -> impl IntoElement {
-    div()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().muted_foreground)
-        .child(label)
-}
-
-fn render_runtime_row(row: RuntimeRow, cx: &gpui_kit::App) -> impl IntoElement {
-    let tone = tone_color(row.tone, cx);
-    h_flex()
-        .id(row.id)
-        .test_support()
-        .aria_label(format!("{} {}", row.label, row.value))
-        .gap_2()
-        .child(
-            div()
-                .w_32()
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(row.label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_sm()
-                .text_color(tone)
-                .child(row.value),
-        )
-}
-
-fn render_detail_row(
-    id: &'static str,
-    label: &'static str,
-    value: String,
-    cx: &gpui_kit::App,
-) -> impl IntoElement {
-    h_flex()
-        .id(id)
-        .test_support()
-        .aria_label(format!("{label} {value}"))
-        .items_start()
-        .gap_2()
-        .child(
-            div()
-                .w_32()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .text_color(cx.theme().foreground)
-                .child(value),
-        )
 }
 
 impl Render for WorkspaceView {
@@ -1563,136 +733,5 @@ impl Render for WorkspaceView {
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(compact, cx))
             .child(div().flex_1().min_w_0().h_full().child(self.chat.clone()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_vault_and_sidecar_readiness_are_distinct() {
-        let host_running = host_readiness(true, None);
-        assert_eq!(host_running.value, "Running");
-        assert_eq!(host_running.tone, ReadinessTone::Success);
-
-        let host_failed = host_readiness(false, Some("Bun runtime not found"));
-        assert_eq!(host_failed.value, "Failed: Bun runtime not found");
-        assert_eq!(host_failed.tone, ReadinessTone::Danger);
-
-        let vault = vault_readiness(&VaultStatus {
-            state: VaultState::Ready,
-            port: Some(41000),
-            last_error: None,
-        });
-        assert_eq!(vault.label, "Vault bridge");
-        assert_eq!(vault.value, "Ready on 127.0.0.1:41000");
-        assert_eq!(vault.tone, ReadinessTone::Success);
-
-        let sidecar = sidecar_readiness(&SidecarStatus {
-            state: SidecarLifecycleState::Error,
-            port: None,
-            restart_count: 2,
-            last_error: Some("health probe failed".to_owned()),
-        });
-        assert_eq!(sidecar.value, "Failed: health probe failed");
-        assert_eq!(sidecar.tone, ReadinessTone::Danger);
-    }
-
-    #[test]
-    fn gateway_management_and_inference_are_reported_separately() {
-        let running = GatewayStatus {
-            mode: GatewayMode::Managed,
-            state: GatewayLifecycleState::Running,
-            port: Some(42000),
-            version: Some("v2.6.0".to_owned()),
-            inference_ready: true,
-            gateway_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
-            restart_count: 1,
-            last_error: None,
-        };
-        let management = gateway_management_readiness(&running);
-        assert_eq!(management.value, "Running on 127.0.0.1:42000 (v2.6.0)");
-        assert_eq!(management.tone, ReadinessTone::Success);
-        let inference = gateway_inference_readiness(&running);
-        assert_eq!(inference.value, "Ready on 127.0.0.1:42000/v1");
-        assert_eq!(inference.tone, ReadinessTone::Success);
-
-        let management_only = GatewayStatus {
-            inference_ready: false,
-            ..running.clone()
-        };
-        assert_eq!(
-            gateway_management_readiness(&management_only).tone,
-            ReadinessTone::Success
-        );
-        let unavailable = gateway_inference_readiness(&management_only);
-        assert_eq!(unavailable.value, "Unavailable");
-        assert_eq!(unavailable.tone, ReadinessTone::Danger);
-
-        let cleanup_pending = GatewayStatus {
-            state: GatewayLifecycleState::CleanupPending,
-            port: None,
-            version: None,
-            inference_ready: true,
-            last_error: Some("container removal unconfirmed".to_owned()),
-            ..running.clone()
-        };
-        let cleanup = gateway_management_readiness(&cleanup_pending);
-        assert_eq!(
-            cleanup.value,
-            "Cleanup pending: container removal unconfirmed"
-        );
-        assert_eq!(cleanup.tone, ReadinessTone::Danger);
-
-        let unconfigured = gateway_management_readiness(&GatewayStatus::default());
-        assert_eq!(unconfigured.value, "Not configured");
-        assert_eq!(
-            gateway_inference_readiness(&GatewayStatus::default()).value,
-            "Not configured"
-        );
-    }
-
-    #[test]
-    fn provider_connection_health_summarizes_lifecycle_states() {
-        assert_eq!(provider_connections_readiness(None).value, "Unavailable");
-
-        let loading = provider_connections_readiness(Some(ProviderConnectionHealth::Loading));
-        assert_eq!(loading.tone, ReadinessTone::Progress);
-
-        let empty = provider_connections_readiness(Some(ProviderConnectionHealth::Summary {
-            total: 0,
-            healthy: 0,
-            stale: 0,
-            recovery: 0,
-            in_progress: 0,
-            disconnected: 0,
-        }));
-        assert_eq!(empty.value, "No connections");
-
-        let mixed = provider_connections_readiness(Some(ProviderConnectionHealth::Summary {
-            total: 5,
-            healthy: 1,
-            stale: 1,
-            recovery: 1,
-            in_progress: 1,
-            disconnected: 1,
-        }));
-        assert_eq!(
-            mixed.value,
-            "1 connected, 1 stale, 1 need recovery, 1 in progress, 1 disconnected"
-        );
-        assert_eq!(mixed.tone, ReadinessTone::Danger);
-
-        let healthy = provider_connections_readiness(Some(ProviderConnectionHealth::Summary {
-            total: 1,
-            healthy: 1,
-            stale: 0,
-            recovery: 0,
-            in_progress: 0,
-            disconnected: 0,
-        }));
-        assert_eq!(healthy.value, "1 connected");
-        assert_eq!(healthy.tone, ReadinessTone::Success);
     }
 }

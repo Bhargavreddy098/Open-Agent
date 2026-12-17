@@ -412,12 +412,12 @@ pub struct SidecarSseError {
     pub code: Option<String>,
 }
 
-// Chat and Agent stream contracts
+// Conversation stream contracts
 
-/// Request body for `POST /v1/chat/stream` and `POST /v1/agent/run`.
+/// Request body for `POST /v1/agent/run`.
 ///
-/// Chat sends `prompt` for a first message and `messages` for history; Agent
-/// always sends `messages` plus optional limits and tool names.
+/// Sends `prompt` for a first message and `messages` for history, plus
+/// optional limits and tool names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatStreamRequest {
@@ -637,12 +637,41 @@ pub struct AgentToolCallEntry {
     pub started_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,
+    /// Length in bytes of the assistant text already accumulated when this
+    /// call started. It anchors the call between the text that preceded it
+    /// and the text that follows, so activity renders in execution order.
+    #[serde(default)]
+    pub text_offset: usize,
 }
 
 impl AgentToolCallEntry {
     /// True while the tool has neither succeeded nor failed.
     pub fn is_in_flight(&self) -> bool {
         self.status == ToolCallStatus::Running
+    }
+}
+
+/// One reasoning ("Thought process") segment recorded during an agent turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentReasoningEntry {
+    pub id: String,
+    pub turn: u32,
+    pub text: String,
+    pub is_complete: bool,
+    pub started_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<u64>,
+    /// Length in bytes of assistant text already accumulated when this
+    /// reasoning segment started, anchoring it chronologically in the turn.
+    #[serde(default)]
+    pub text_offset: usize,
+}
+
+impl AgentReasoningEntry {
+    /// True while the model is still streaming this reasoning block.
+    pub fn is_in_flight(&self) -> bool {
+        !self.is_complete
     }
 }
 
@@ -749,8 +778,60 @@ pub struct ChatMessage {
     pub metadata: Option<AssistantMessageMetadata>,
     #[serde(default)]
     pub tool_calls: Vec<AgentToolCallEntry>,
+    #[serde(default)]
+    pub reasoning_steps: Vec<AgentReasoningEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_run: Option<AgentRunMetadata>,
+    /// Token usage the sidecar reported for this response, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+    /// Documents the user attached to this message, shown as chips in the transcript.
+    #[serde(default)]
+    pub attachments: Vec<DocumentAttachment>,
+}
+
+/// Summary of a document attached to a user message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentAttachment {
+    pub name: String,
+    pub pages: u32,
+    pub characters: u32,
+    pub truncated: bool,
+}
+
+/// Result of `POST /v1/documents/extract` for a user-picked local document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedDocument {
+    pub name: String,
+    pub pages: u32,
+    pub ocr_used: bool,
+    pub quality_score: f64,
+    pub characters: u32,
+    pub total_characters: u32,
+    pub truncated: bool,
+    pub content: String,
+}
+
+impl ExtractedDocument {
+    /// The transcript chip summary for this document.
+    pub fn attachment(&self) -> DocumentAttachment {
+        DocumentAttachment {
+            name: self.name.clone(),
+            pages: self.pages,
+            characters: self.characters,
+            truncated: self.truncated,
+        }
+    }
+
+    /// The text the model receives: a tagged block the prompt can refer to.
+    pub fn model_block(&self) -> String {
+        format!(
+            "<document name=\"{}\" pages=\"{}\">\n{}\n</document>",
+            self.name, self.pages, self.content
+        )
+    }
 }
 
 impl ChatMessage {
@@ -764,7 +845,10 @@ impl ChatMessage {
             error: None,
             metadata: None,
             tool_calls: Vec::new(),
+            reasoning_steps: Vec::new(),
             agent_run: None,
+            usage: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -782,7 +866,10 @@ impl ChatMessage {
             error: None,
             metadata: Some(metadata),
             tool_calls: Vec::new(),
+            reasoning_steps: Vec::new(),
             agent_run,
+            usage: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -799,12 +886,13 @@ impl ChatMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelOption {
     pub connection_id: String,
+    pub provider_id: String,
     pub provider_name: String,
     pub model_id: String,
 }
 
 /// Built-in provider IDs accepted by `POST /v1/provider-connections` using
-/// a single API key (mirrored from `apps/sidecar/src/gateway/connection-schemas.ts`).
+/// a single API key (mirrored from `apps/sidecar/src/gateway/connections/schemas.ts`).
 pub const SIMPLE_API_KEY_PROVIDER_IDS: &[&str] = &[
     "openai",
     "anthropic",
@@ -839,6 +927,38 @@ pub fn is_valid_provider_slug(id: &str) -> bool {
                 || character == '_'
                 || character == '-'
         })
+}
+
+/// Capabilities the sidecar reports as enabled for the web tools.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebCapabilityFlags {
+    pub web_search: bool,
+    pub web_fetch: bool,
+    pub web_crawl: bool,
+    pub browser_rendering: bool,
+    pub pdf_extraction: bool,
+    pub ocr: bool,
+    pub neural_ranking: bool,
+}
+
+/// A capability the sidecar keeps disabled, with the reason it is off.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WebDisabledCapability {
+    pub capability: String,
+    pub reason: String,
+}
+
+/// The sidecar's `GET /v1/web/capabilities` snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebCapabilityStatus {
+    pub provider: String,
+    pub engine_version: String,
+    pub configured: bool,
+    pub profiles: Vec<String>,
+    pub capabilities: WebCapabilityFlags,
+    pub disabled: Vec<WebDisabledCapability>,
 }
 
 fn is_public_ipv4(octets: [u8; 4]) -> bool {

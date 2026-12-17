@@ -18,15 +18,15 @@
     {
       "id": "agent-run-lifecycle",
       "displayName": "Agent run lifecycle, abort scope, terminal status, budgets",
-      "ownerModule": "apps/sidecar/src/agent-runtime.ts",
+      "ownerModule": "apps/sidecar/src/agent/runtime.ts",
       "ownerSymbol": "AgentRunManager",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
       "consumerContract": "Existing agent live SSE and authenticated durable runs",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/lifecycle-store.ts",
-        "apps/sidecar/test/lifecycle-runtime.test.ts"
+        "apps/sidecar/src/sessions/store.ts",
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
       ]
     },
     {
@@ -49,29 +49,29 @@
     {
       "id": "tool-registration",
       "displayName": "Tool definitions, registry, SDK tool adapter",
-      "ownerModule": "apps/sidecar/src/agent-tools.ts",
+      "ownerModule": "apps/sidecar/src/agent/tools.ts",
       "ownerSymbol": "AgentToolRegistry",
       "ownerLayer": "sidecar",
       "persistence": "memory",
       "consumerContract": "Agent run tool list in run-start; tool-call / tool-result SSE events",
       "status": "partial",
       "evidence": [
-        "apps/sidecar/src/agent-tools.ts",
-        "apps/sidecar/test/agent.test.ts"
+        "apps/sidecar/src/agent/tools.ts",
+        "apps/sidecar/test/agent/agent.test.ts"
       ]
     },
     {
       "id": "tool-dispatch",
       "displayName": "Tool call validation, input parsing, single execution entry",
-      "ownerModule": "apps/sidecar/src/agent-tools.ts",
+      "ownerModule": "apps/sidecar/src/agent/tools.ts",
       "ownerSymbol": "validateAndExecuteToolCall",
       "ownerLayer": "sidecar",
       "persistence": "memory",
       "consumerContract": "Tool-call -> parseInput -> execute -> tool-result SSE path",
       "status": "partial",
       "evidence": [
-        "apps/sidecar/src/agent-tools.ts",
-        "apps/sidecar/test/agent.test.ts"
+        "apps/sidecar/src/agent/tools.ts",
+        "apps/sidecar/test/agent/agent.test.ts"
       ]
     },
     {
@@ -94,15 +94,15 @@
     {
       "id": "sandbox-execution",
       "displayName": "Sandbox container lifecycle and host-owned execution policy",
-      "ownerModule": "apps/sidecar/src/sandbox-manager.ts",
+      "ownerModule": "apps/sidecar/src/sandbox/manager.ts",
       "ownerSymbol": "SandboxManager",
       "ownerLayer": "sidecar",
       "persistence": "none",
       "consumerContract": "SandboxManager is the sole sandboxed-command authority; not yet wired into the agent run composition",
       "status": "partial",
       "evidence": [
-        "apps/sidecar/src/sandbox-manager.ts",
-        "apps/sidecar/test/sandbox.test.ts"
+        "apps/sidecar/src/sandbox/manager.ts",
+        "apps/sidecar/test/sandbox/sandbox.test.ts"
       ]
     },
     {
@@ -125,43 +125,43 @@
     {
       "id": "session-lifecycle",
       "displayName": "Session records, conversation and drafts",
-      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerModule": "apps/sidecar/src/sessions/store.ts",
       "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
       "consumerContract": "Authenticated sessions, state, draft and replay routes",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/lifecycle-store.ts",
-        "apps/sidecar/test/lifecycle-runtime.test.ts"
+        "apps/sidecar/src/sessions/store.ts",
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
       ]
     },
     {
       "id": "checkpoint-coordination",
       "displayName": "Versioned checkpoint storage and context recovery",
-      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerModule": "apps/sidecar/src/sessions/store.ts",
       "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
       "consumerContract": "Authenticated checkpoint and run recovery routes",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/lifecycle-store.ts",
-        "apps/sidecar/test/lifecycle-runtime.test.ts"
+        "apps/sidecar/src/sessions/store.ts",
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
       ]
     },
     {
       "id": "approval-lifecycle",
       "displayName": "Durable approval requests and decisions",
-      "ownerModule": "apps/sidecar/src/lifecycle-store.ts",
+      "ownerModule": "apps/sidecar/src/sessions/store.ts",
       "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
       "consumerContract": "Authenticated approval routes and session lifecycle events",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/lifecycle-store.ts",
-        "apps/sidecar/test/lifecycle-runtime.test.ts"
+        "apps/sidecar/src/sessions/store.ts",
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
       ]
     },
     {
@@ -177,41 +177,41 @@
         "apps/sidecar/src/gateway/egress-guard.ts",
         "apps/sidecar/src/gateway/bifrost/schemas.ts",
         "apps/sidecar/src/gateway/bifrost/providers.ts",
-        "apps/sidecar/src/gateway/connection-service.ts",
-        "apps/sidecar/test/egress-guard.test.ts",
-        "apps/sidecar/test/ssrf-runtime.test.ts",
-        "apps/sidecar/test/bifrost-acceptance.live.test.ts"
+        "apps/sidecar/src/gateway/connections/service.ts",
+        "apps/sidecar/test/gateway/egress-guard.test.ts",
+        "apps/sidecar/test/gateway/ssrf-runtime.test.ts",
+        "apps/sidecar/test/gateway/bifrost-acceptance.live.test.ts"
       ]
     },
     {
       "id": "provider-records",
       "displayName": "Provider connection records and scoped virtual-key lifecycle",
-      "ownerModule": "apps/sidecar/src/gateway/connection-service.ts",
+      "ownerModule": "apps/sidecar/src/gateway/connections/service.ts",
       "ownerSymbol": "ProviderConnectionService",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:connections.sqlite",
       "consumerContract": "GET/POST/DELETE /v1/provider-connections, POST /v1/provider-connections/:id/delete and GET /v1/providers/catalog; managed records are bound to OPENAGENT_GATEWAY_ID so another gateway cannot reuse connection-scoped credentials",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/gateway/connection-service.ts",
-        "apps/sidecar/src/gateway/connection-store.ts",
-        "apps/sidecar/test/provider-connections.test.ts",
-        "apps/sidecar/test/bifrost-acceptance.live.test.ts"
+        "apps/sidecar/src/gateway/connections/service.ts",
+        "apps/sidecar/src/gateway/connections/store.ts",
+        "apps/sidecar/test/gateway/provider-connections.test.ts",
+        "apps/sidecar/test/gateway/bifrost-acceptance.live.test.ts"
       ]
     },
     {
       "id": "model-discovery-cache",
       "displayName": "Bifrost provider catalog and connection-scoped model discovery",
-      "ownerModule": "apps/sidecar/src/gateway/catalog-service.ts",
+      "ownerModule": "apps/sidecar/src/gateway/catalog.ts",
       "ownerSymbol": "loadProviderCatalog",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:connections.sqlite",
       "consumerContract": "GET /v1/providers/catalog; GET/POST /v1/provider-connections/:id/models(/refresh)",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/gateway/catalog-service.ts",
-        "apps/sidecar/src/provider-routes.ts",
-        "apps/sidecar/test/bifrost-model-discovery.test.ts"
+        "apps/sidecar/src/gateway/catalog.ts",
+        "apps/sidecar/src/gateway/routes.ts",
+        "apps/sidecar/test/gateway/bifrost-model-discovery.test.ts"
       ]
     },
     {
@@ -234,16 +234,16 @@
     {
       "id": "secrets",
       "displayName": "Secret storage via OS keychain and loopback vault",
-      "ownerModule": "apps/sidecar/src/secret-vault.ts",
+      "ownerModule": "apps/sidecar/src/storage/vault.ts",
       "ownerSymbol": "SidecarSecretVault",
       "ownerLayer": "sidecar",
       "persistence": "os-keychain",
       "consumerContract": "Resolved credentials passed to providers at request time; never returned to the desktop UI",
       "status": "implemented",
       "evidence": [
-        "apps/sidecar/src/secret-vault.ts",
-        "apps/desktop/native/src/platform/vault.rs",
-        "apps/desktop/native/src/platform/keychain.rs"
+        "apps/sidecar/src/storage/vault.ts",
+        "apps/desktop/native/src/platform/secrets/vault.rs",
+        "apps/desktop/native/src/platform/secrets/keychain.rs"
       ]
     },
     {
@@ -257,21 +257,21 @@
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/server.ts",
-        "apps/sidecar/src/sse.ts"
+        "apps/sidecar/src/http/sse.ts"
       ]
     },
     {
       "id": "sidecar-supervision",
       "displayName": "Rust sidecar supervision, health and per-session token",
-      "ownerModule": "apps/desktop/native/src/platform/supervisor.rs",
+      "ownerModule": "apps/desktop/native/src/platform/sidecar.rs",
       "ownerSymbol": "SidecarSupervisor",
       "ownerLayer": "native-desktop",
       "persistence": "none",
       "consumerContract": "HostRuntime loopback connection (vault bridge + supervised sidecar readiness, manual restart) consumed by the native desktop views",
       "status": "implemented",
       "evidence": [
-        "apps/desktop/native/src/platform/supervisor.rs",
-        "apps/desktop/native/src/platform/token.rs",
+        "apps/desktop/native/src/platform/sidecar.rs",
+        "apps/desktop/native/src/platform/secrets/token.rs",
         "apps/desktop/native/src/platform/host.rs"
       ]
     },
@@ -297,13 +297,39 @@
       ]
     },
     {
+      "id": "hound-web-runtime",
+      "displayName": "Local Hound MCP runtime provisioning resolution, environment isolation and process-tree supervision",
+      "ownerModule": "apps/desktop/native/src/platform/hound.rs",
+      "ownerSymbol": "HoundSupervisor",
+      "ownerLayer": "native-desktop",
+      "persistence": "provisioned-local-venv",
+      "consumerContract": "HostRuntime resolves the pinned Hound manifest (version, hashes, installed capability profiles) under the managed data root, launches Hound on an ephemeral loopback port with a sanitized environment, supplies OPENAGENT_HOUND_URL/OPENAGENT_HOUND_GATEWAY_URL/OPENAGENT_HOUND_HOME/OPENAGENT_HOUND_PROFILES to the sidecar, and shuts down the process tree; Bifrost MCP registration, web_search/web_fetch/web_crawl execution, egress-proxy routing, and the /v1/web/capabilities status route stay in apps/sidecar",
+      "status": "implemented",
+      "evidence": [
+        "apps/desktop/native/src/platform/hound.rs",
+        "apps/desktop/native/src/platform/host.rs",
+        "apps/desktop/native/src/platform/sidecar.rs",
+        "scripts/provision-hound.ts",
+        "integrations/hound/requirements.lock.txt",
+        "integrations/hound/requirements.documents.lock.txt",
+        "integrations/hound/requirements.browser.lock.txt",
+        "integrations/hound/README.md",
+        "docs/web-intelligence/hound-capability-matrix.md",
+        "apps/sidecar/src/web/hound/adapter.ts",
+        "apps/sidecar/src/web/hound/registration.ts",
+        "apps/sidecar/src/web/hound/normalize.ts",
+        "apps/sidecar/src/web/hound/proxy-config.ts",
+        "apps/sidecar/src/web/capabilities.ts"
+      ]
+    },
+    {
       "id": "desktop-presentation-state",
       "displayName": "Desktop presentation state, transcript and streaming status",
       "ownerModule": "apps/desktop/native/src/features/chat/session.rs",
       "ownerSymbol": "ChatSession",
       "ownerLayer": "native-desktop",
       "persistence": "memory",
-      "consumerContract": "Native GPUI Kit Chat/Agent view state; consumes sidecar SSE over the authenticated loopback transport",
+      "consumerContract": "Native GPUI Kit conversation view state; every turn runs through sidecar /v1/agent/run and consumes agent SSE over the authenticated loopback transport",
       "status": "implemented",
       "evidence": [
         "apps/desktop/native/src/features/chat/session.rs",
@@ -325,7 +351,7 @@
         "apps/desktop/native/src/platform/gateway/container.rs",
         "apps/desktop/native/src/platform/gateway/state.rs",
         "apps/desktop/native/src/platform/browser.rs",
-        "apps/desktop/native/src/platform/keychain.rs"
+        "apps/desktop/native/src/platform/secrets/keychain.rs"
       ]
     },
     {
@@ -340,7 +366,7 @@
       "evidence": [
         "apps/sidecar/src/harness/freehand/index.ts",
         "apps/sidecar/src/harness/freehand/process.ts",
-        "apps/sidecar/test/freehand-process.test.ts"
+        "apps/sidecar/test/harness/freehand-process.test.ts"
       ]
     },
     {
@@ -357,7 +383,7 @@
         "apps/sidecar/src/harness/freehand/process-contracts.ts",
         "integrations/freehand/worker_lease.ps1",
         "integrations/freehand/worker.py",
-        "apps/sidecar/test/freehand-process.test.ts"
+        "apps/sidecar/test/harness/freehand-process.test.ts"
       ]
     },
     {
@@ -373,7 +399,7 @@
         "apps/sidecar/src/harness/freehand/acp-client.ts",
         "apps/sidecar/src/harness/freehand/acp-contracts.ts",
         "apps/sidecar/src/harness/freehand/acp-schemas.ts",
-        "apps/sidecar/test/freehand-acp.test.ts"
+        "apps/sidecar/test/harness/freehand-acp.test.ts"
       ]
     },
     {
@@ -387,10 +413,10 @@
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/harness/freehand/inference-bridge.ts",
-        "apps/sidecar/src/model-resolver.ts",
+        "apps/sidecar/src/agent/model.ts",
         "integrations/freehand/loopback_relay.py",
         "integrations/freehand/test_loopback_relay.py",
-        "apps/sidecar/test/freehand-inference-bridge.test.ts"
+        "apps/sidecar/test/harness/freehand-inference-bridge.test.ts"
       ]
     }
   ],

@@ -33,7 +33,7 @@ use crate::platform::gateway::state::{
     load_or_create_credentials, load_or_create_identity, remove_bifrost_config,
     resolve_managed_data_root, write_bifrost_config,
 };
-use crate::platform::supervisor::compute_backoff_duration;
+use crate::platform::sidecar::compute_backoff_duration;
 
 const LABEL_MANAGED: &str = "openagent.managed";
 const LABEL_GATEWAY_ID: &str = "openagent.gateway.id";

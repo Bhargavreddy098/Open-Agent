@@ -107,9 +107,9 @@ function createCleanFixture(): string {
   writeFile(root, 'packages/ai/src/index.ts', 'export const AI = { version: 1 }\n')
   writeFile(root, 'packages/ai/src/internal.ts', 'export const internalHelper = () => true\n')
   writeFile(root, 'apps/sidecar/src/server.ts', 'import { AI } from "@openagent/ai"\nexport const boot = () => AI.version\n')
-  writeFile(root, 'apps/sidecar/src/agent-types.ts', 'export type AgentRunTerminalStatus = "completed"\nexport interface AgentRunStartEvent { readonly type: "run-start" }\n')
-  writeFile(root, 'apps/sidecar/src/agent-tools.ts', 'export const dispatch = async (tool: { execute: () => Promise<unknown> }) => tool.execute()\n')
-  writeFile(root, 'apps/sidecar/src/sandbox-manager.ts', 'export class SandboxManager {}\n')
+  writeFile(root, 'apps/sidecar/src/agent/types.ts', 'export type AgentRunTerminalStatus = "completed"\nexport interface AgentRunStartEvent { readonly type: "run-start" }\n')
+  writeFile(root, 'apps/sidecar/src/agent/tools.ts', 'export const dispatch = async (tool: { execute: () => Promise<unknown> }) => tool.execute()\n')
+  writeFile(root, 'apps/sidecar/src/sandbox/manager.ts', 'export class SandboxManager {}\n')
   writeFile(root, 'apps/desktop/native/src/main.rs', 'fn main() {}\n')
 
   return root
@@ -146,10 +146,10 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
   test('detects DEP-DENY-02 across named, type-only, re-export, dynamic, and relative AI SDK imports', () => {
     const cases: Array<{ name: string; code: string; expectedKind: string }> = [
       { name: 'named', code: 'import { boot } from "../../../apps/sidecar/src/server.ts"\nexport const x = boot\n', expectedKind: 'import' },
-      { name: 'type-only', code: 'import type { AgentRunStartEvent } from "../../../apps/sidecar/src/agent-types.ts"\nexport type T = AgentRunStartEvent\n', expectedKind: 'type-only' },
+      { name: 'type-only', code: 'import type { AgentRunStartEvent } from "../../../apps/sidecar/src/agent/types.ts"\nexport type T = AgentRunStartEvent\n', expectedKind: 'type-only' },
       { name: 're-export', code: 'export { boot } from "../../../apps/sidecar/src/server.ts"\n', expectedKind: 're-export' },
       { name: 'dynamic', code: 'export const load = () => import("../../../apps/sidecar/src/server.ts")\n', expectedKind: 'dynamic' },
-      { name: 'relative', code: 'import { dispatch } from "../../../apps/sidecar/src/agent-tools.ts"\nexport const x = dispatch\n', expectedKind: 'import' },
+      { name: 'relative', code: 'import { dispatch } from "../../../apps/sidecar/src/agent/tools.ts"\nexport const x = dispatch\n', expectedKind: 'import' },
     ]
 
     for (const c of cases) {
@@ -270,7 +270,7 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
         exports: { '.': { default: './src/index.ts' }, './internal': { default: './src/internal.ts' }, './extra': { default: './src/index.ts' } },
       }),
     )
-    writeFile(root, 'apps/sidecar/src/agent-types.ts', 'export type AgentRunTerminalStatus = "completed"\nexport interface AgentRunStartEvent { readonly type: "run-start" }\nexport interface AgentMysteryEvent { readonly type: "mystery-event" }\n')
+    writeFile(root, 'apps/sidecar/src/agent/types.ts', 'export type AgentRunTerminalStatus = "completed"\nexport interface AgentRunStartEvent { readonly type: "run-start" }\nexport interface AgentMysteryEvent { readonly type: "mystery-event" }\n')
 
     const report = checkArchitecture(root, false)
     expect(report.exitCode).toBe(1)

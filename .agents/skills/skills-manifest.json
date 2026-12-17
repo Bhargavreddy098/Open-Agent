@@ -392,7 +392,7 @@
       "requiredReferences": [
         ".agents/skills/openagent-bun-runtime/references/bun-patterns.md"
       ],
-      "folderHash": "a8f0d8f0f4c51ece996a21d524e33ceeae1458cdf5fe1c37e14e46b33e0772e2"
+      "folderHash": "ae05c696aa3820584b6bb0b64046bb81fab6ceb33e6ec96e0bd847f644d65f25"
     },
     {
       "name": "openagent-effect-ai-sdk",
@@ -414,7 +414,7 @@
       "requiredReferences": [
         ".agents/skills/openagent-bifrost-gateway/references/bifrost-lifecycle-and-reconciliation.md"
       ],
-      "folderHash": "b9a58ae8d59ed45468b8c06f1098d6b4f82aee27873c7a31efab8ef31c575015"
+      "folderHash": "d50911112575f0ef4ad259de968820b829f6b4134918abefe462cf77665a9239"
     },
     {
       "name": "openagent-sqlite-durability",
@@ -425,7 +425,7 @@
       "requiredReferences": [
         ".agents/skills/openagent-sqlite-durability/references/sqlite-schema-and-recovery.md"
       ],
-      "folderHash": "8f509e9c44954101e4f785bb75117fa356916a6c7a4df59cfecff01b9291b520"
+      "folderHash": "6ba081fd0c2240c6b7d251fba1cdaefa5b8d2ba487412d0b631ceb59b962f504"
     },
     {
       "name": "openagent-backend-security",
@@ -436,7 +436,7 @@
       "requiredReferences": [
         ".agents/skills/openagent-backend-security/references/security-boundaries-and-sandbox.md"
       ],
-      "folderHash": "afb4a6808d2e4199013ae19ff5a46536d5e878b2df6bf8e52904287463167069"
+      "folderHash": "a35f4d7debd8bb54f4766314cca0f08c4a618602a575d7de8ec400fedd832aa1"
     },
     {
       "name": "openagent-freehand-acp",
@@ -447,7 +447,7 @@
       "requiredReferences": [
         ".agents/skills/openagent-freehand-acp/references/freehand-acp-and-bridge.md"
       ],
-      "folderHash": "d09851d83eab68b7d9f481a4db2c57ee653d9bc7517cec0a6b56543629974eb6"
+      "folderHash": "96e19adb66dbb4247a7cd1505dad48ea8f63cff457fd957ec11671ca5b25c31c"
     },
     {
       "name": "openagent-backend-verification",
@@ -596,11 +596,11 @@
     },
     {
       "path": ".agents/skills/openagent-bun-runtime/SKILL.md",
-      "sha256Lf": "aa0c2003262fd68aa4f834b3ee87bca81ec56d5ed8fb997d247dd30ed234da48"
+      "sha256Lf": "29fa1d8efb375f6146f61c1bb90b4b90ffd9c08fd497256951b2e28684c25585"
     },
     {
       "path": ".agents/skills/openagent-bun-runtime/references/bun-patterns.md",
-      "sha256Lf": "d7e0608d3c038d9c162fc1c0869a11f8aaa2f9465c5e9b7d7034b4a495836b88"
+      "sha256Lf": "301c3eddd02cc6b1b9fd3f4a547fc4393a310a45f830b1d8f87161d4ba707f2d"
     },
     {
       "path": ".agents/skills/openagent-effect-ai-sdk/SKILL.md",
@@ -612,31 +612,31 @@
     },
     {
       "path": ".agents/skills/openagent-bifrost-gateway/SKILL.md",
-      "sha256Lf": "4edc949d8ae20e14e13144b8811b362ecd94329271818a89108640150e446971"
+      "sha256Lf": "9c6696a82b77896c26cfb6fadf7dc48f9eec145c0252303674024eee3fc74c7c"
     },
     {
       "path": ".agents/skills/openagent-bifrost-gateway/references/bifrost-lifecycle-and-reconciliation.md",
-      "sha256Lf": "50e984f098887bb2ee911fbeb9826fa78922133ceb71e3c8f34dbf14a6c4867d"
+      "sha256Lf": "ec64543311ef114cb7098f4aa5dfb4d34b7e1522ff4bfe6f193d0617fc00e350"
     },
     {
       "path": ".agents/skills/openagent-sqlite-durability/SKILL.md",
-      "sha256Lf": "9f8ab3b2f79d156edc42a5451f66416e721db93b476b56924985e4a33bb1e0de"
+      "sha256Lf": "52699dcb0879ca5f4d4543e73b22550a5e41604281bb3536fe8778bbaf3168d7"
     },
     {
       "path": ".agents/skills/openagent-sqlite-durability/references/sqlite-schema-and-recovery.md",
-      "sha256Lf": "b9ff33fc3cef59e757cc19c0049a9d8f88575a844242a974ce325e6fcffb1b83"
+      "sha256Lf": "9632393076bcd1abab53f542284b1df6b68465112ef4cde29824fa1ade81a7d3"
     },
     {
       "path": ".agents/skills/openagent-backend-security/SKILL.md",
-      "sha256Lf": "171303bfc001b4b49a8b1ad1a49d68e077f6b75927e8e4da5f88a066715b6be8"
+      "sha256Lf": "1d6a20f1fc2efdaf4172431f894229bbeea82a0ed50ea2e875310746a10d0fa3"
     },
     {
       "path": ".agents/skills/openagent-backend-security/references/security-boundaries-and-sandbox.md",
-      "sha256Lf": "83be5e5a28473673519700e4dd320808635571700870a9fc1104442624eb3f21"
+      "sha256Lf": "fbc2cd282ce2353b25fbac23786fe60daf4fce4a9a9840035e1c981576112233"
     },
     {
       "path": ".agents/skills/openagent-freehand-acp/SKILL.md",
-      "sha256Lf": "61205f26ffddcabc50495f863ec05583cbe0db1d46a4ed6428ef7487da8da350"
+      "sha256Lf": "e79e90f9b0991031d494479b1e0e454a264f4cacf32af2d36702ada6d138ce07"
     },
     {
       "path": ".agents/skills/openagent-freehand-acp/references/freehand-acp-and-bridge.md",

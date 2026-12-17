@@ -140,7 +140,7 @@
       "enforcement": "ipc-inventory",
       "exceptions": [
         {
-          "path": "apps/desktop/native/src/platform/supervisor.rs",
+          "path": "apps/desktop/native/src/platform/sidecar.rs",
           "reason": "Approved sidecar supervision path for native desktop."
         },
         {
@@ -154,6 +154,10 @@
         {
           "path": "apps/desktop/native/src/platform/gateway/container.rs",
           "reason": "Approved Docker CLI and OS permission adapter for the digest-pinned managed gateway container."
+        },
+        {
+          "path": "apps/desktop/native/src/platform/hound.rs",
+          "reason": "Approved local Hound MCP runtime supervision path for native desktop, including process-tree shutdown via system taskkill."
         },
         {
           "path": "apps/desktop/native/tests/gateway_container.rs",

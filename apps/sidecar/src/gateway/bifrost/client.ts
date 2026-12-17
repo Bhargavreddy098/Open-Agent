@@ -48,6 +48,24 @@ import {
     assertModelsAccessible,
     assertModelPermissionsMatch,
 } from "./virtual-keys.ts"
+
+import {
+    BifrostMcpError,
+    buildCreateMcpClientPayload,
+    buildMcpOnlyVirtualKeyPayload,
+    buildMcpToolExecutionPayload,
+    parseCreatedMcpVirtualKey,
+    parseMcpClientList,
+    parseMcpToolExecutionResponse,
+    parseVirtualKeyList,
+    readBoundedResponseText,
+    type BifrostCreateMcpClientInput,
+    type BifrostCreatedMcpVirtualKey,
+    type BifrostMcpClientSummary,
+    type BifrostMcpToolCall,
+    type BifrostMcpToolResult,
+    type BifrostVirtualKeySummary,
+} from "./mcp.ts"
 class MissingResource extends Error {}
 function record(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid management record")
@@ -405,6 +423,192 @@ export class BifrostManagementClient {
         )
 
         return updated
+    }
+
+    async listMcpClients(
+        search?: string,
+    ): Promise<ReadonlyArray<BifrostMcpClientSummary>> {
+        const query = new URLSearchParams({ limit: "100" })
+        if (search !== undefined && search.trim().length > 0) {
+            query.set("search", search.trim())
+        }
+        const response = await this.request(`/api/mcp/clients?${query.toString()}`)
+        const clients = parseMcpClientList(response)
+        if (clients.length >= 100) {
+            throw new Error("Too many Bifrost MCP clients matched the lookup")
+        }
+        return clients
+    }
+
+    async createMcpClient(
+        input: BifrostCreateMcpClientInput,
+    ): Promise<void> {
+        const payload = buildCreateMcpClientPayload(input)
+        await this.request("/api/mcp/client", "POST", payload)
+    }
+
+    async deleteMcpClient(clientId: string): Promise<void> {
+        const id = clientId.trim()
+        if (id.length === 0 || id.length > 200 || id !== clientId || /[\s/?#]/.test(id)) {
+            throw new Error("Invalid Bifrost MCP client identifier")
+        }
+        try {
+            await this.request(`/api/mcp/client/${encodeURIComponent(id)}`, "DELETE")
+        } catch (error) {
+            if (error instanceof MissingResource) {
+                return
+            }
+            throw error
+        }
+    }
+
+    async listVirtualKeys(
+        search: string,
+    ): Promise<ReadonlyArray<BifrostVirtualKeySummary>> {
+        const query = new URLSearchParams({
+            limit: "100",
+            search: search.trim(),
+        })
+        const response = await this.request(`/api/governance/virtual-keys?${query.toString()}`)
+        const keys = parseVirtualKeyList(response)
+        if (keys.length >= 100) {
+            throw new Error("Too many Bifrost virtual keys matched the lookup")
+        }
+        return keys
+    }
+
+    async deleteVirtualKey(virtualKeyId: string): Promise<void> {
+        const id = virtualKeyId.trim()
+        if (id.length === 0 || id.length > 200 || id !== virtualKeyId || /[\s/?#]/.test(id)) {
+            throw new Error("Invalid Bifrost virtual key identifier")
+        }
+        try {
+            await this.request(`/api/governance/virtual-keys/${encodeURIComponent(id)}`, "DELETE")
+        } catch (error) {
+            if (error instanceof MissingResource) {
+                return
+            }
+            throw error
+        }
+    }
+
+    async createMcpVirtualKey(input: {
+        readonly name: string
+        readonly description: string
+        readonly mcpClientName: string
+        readonly toolsToExecute: ReadonlyArray<string>
+    }): Promise<BifrostCreatedMcpVirtualKey> {
+        const payload = buildMcpOnlyVirtualKeyPayload(input)
+        const response = await this.request(
+            "/api/governance/virtual-keys",
+            "POST",
+            payload,
+        )
+        return parseCreatedMcpVirtualKey(
+            response,
+            input.name,
+            input.mcpClientName,
+            input.toolsToExecute,
+        )
+    }
+
+    async executeMcpTool(
+        call: BifrostMcpToolCall,
+        options: {
+            readonly virtualKey: Secret
+            readonly signal: AbortSignal
+            readonly timeoutMs: number
+            readonly maxResponseBytes: number
+        },
+    ): Promise<BifrostMcpToolResult> {
+        if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1) {
+            throw new Error("MCP tool execution timeout must be a positive integer")
+        }
+        if (!Number.isSafeInteger(options.maxResponseBytes) || options.maxResponseBytes < 1) {
+            throw new Error("MCP tool response size limit must be a positive integer")
+        }
+        if (options.signal.aborted) {
+            throw new BifrostMcpError("aborted", "MCP tool execution was aborted")
+        }
+
+        const virtualKeyValue = Secret.value(options.virtualKey)
+        if (!virtualKeyValue.startsWith("sk-bf-") || virtualKeyValue.length <= "sk-bf-".length) {
+            throw new Error("Invalid MCP tool execution virtual key")
+        }
+        const payload = buildMcpToolExecutionPayload(call)
+        const controller = new AbortController()
+        let timedOut = false
+        const onAbort = (): void => {
+            controller.abort(options.signal.reason)
+        }
+        options.signal.addEventListener("abort", onAbort, { once: true })
+        const timer = setTimeout(() => {
+            timedOut = true
+            controller.abort()
+        }, options.timeoutMs)
+
+        try {
+            let response: Response
+            try {
+                response = await this.fetchImpl(
+                    `${this.baseURL}/v1/mcp/tool/execute`,
+                    {
+                        method: "POST",
+                        headers: {
+                            "x-bf-vk": virtualKeyValue,
+                            "Content-Type": "application/json",
+                            Accept: "application/json",
+                        },
+                        body: JSON.stringify(payload),
+                        redirect: "error",
+                        signal: controller.signal,
+                    },
+                )
+            } catch {
+                if (options.signal.aborted) {
+                    throw new BifrostMcpError("aborted", "MCP tool execution was aborted")
+                }
+                if (timedOut) {
+                    throw new BifrostMcpError("timeout", "MCP tool execution timed out")
+                }
+                throw new BifrostMcpError("unavailable", "Bifrost MCP tool execution failed")
+            }
+
+            let bodyText: string
+            try {
+                bodyText = await readBoundedResponseText(response, options.maxResponseBytes)
+            } catch (error) {
+                if (error instanceof BifrostMcpError) {
+                    throw error
+                }
+                if (options.signal.aborted) {
+                    throw new BifrostMcpError("aborted", "MCP tool execution was aborted")
+                }
+                if (timedOut) {
+                    throw new BifrostMcpError("timeout", "MCP tool execution timed out")
+                }
+                throw new BifrostMcpError("unavailable", "Bifrost MCP tool response failed")
+            }
+
+            if (!response.ok) {
+                throw new BifrostMcpError(
+                    "http_error",
+                    `Bifrost MCP tool execution returned HTTP ${response.status}`,
+                    response.status,
+                )
+            }
+
+            let parsed: unknown
+            try {
+                parsed = JSON.parse(bodyText)
+            } catch {
+                throw new BifrostMcpError("malformed", "Invalid Bifrost MCP tool execution JSON")
+            }
+            return parseMcpToolExecutionResponse(parsed, call.id)
+        } finally {
+            clearTimeout(timer)
+            options.signal.removeEventListener("abort", onAbort)
+        }
     }
 
     async verifyEndpoint(provider: string, baseURL?: string, customBase?: string) {

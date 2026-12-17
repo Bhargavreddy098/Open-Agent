@@ -18,11 +18,15 @@ use std::sync::Arc;
 
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
+    collapsible::Collapsible,
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
-    spinner::Spinner,
+    skeleton::Skeleton,
+    tag::Tag,
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -234,20 +238,26 @@ impl ProvidersView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if providers.is_empty() {
-            return v_flex()
+            return div()
                 .id("providers-empty")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No providers are available from the sidecar."),
-                )
-                .child(
-                    Button::new("providers-retry")
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                    Empty::new()
+                        .header(
+                            EmptyHeader::new()
+                                .title(EmptyTitle::new().child("No providers available"))
+                                .description(EmptyDescription::new().child(
+                                    "The sidecar reported no providers. Retry or check the runtime.",
+                                )),
+                        )
+                        .content(
+                            EmptyContent::new().child(
+                                Button::new("providers-retry")
+                                    .label("Retry")
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                            ),
+                        ),
                 )
                 .into_any_element();
         }
@@ -266,15 +276,18 @@ impl ProvidersView {
             .collect();
 
         if filtered.is_empty() {
-            return v_flex()
+            return div()
                 .id("providers-search-empty")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No providers match that filter."),
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child("No matching providers"))
+                            .description(
+                                EmptyDescription::new().child("No providers match that filter."),
+                            ),
+                    ),
                 )
                 .into_any_element();
         }
@@ -342,13 +355,16 @@ impl ProvidersView {
                             ),
                         )
                     })
-                    .when(additional_count > 0 && expand_additional, |this| {
+                    .when(additional_count > 0, |this| {
                         this.child(
-                            v_flex()
-                                .id("providers-additional-list")
-                                .test_support()
-                                .gap_2()
-                                .children(additional_rows),
+                            Collapsible::new().open(expand_additional).content(
+                                v_flex()
+                                    .id("providers-additional-list")
+                                    .test_support()
+                                    .w_full()
+                                    .gap_2()
+                                    .children(additional_rows),
+                            ),
                         )
                     }),
             )
@@ -377,6 +393,7 @@ fn render_catalog_row(
         .aria_label(format!("{display_name}: {status_label}"))
         .flex_wrap()
         .test_support()
+        .w_full()
         .justify_between()
         .gap_2()
         .px_3()
@@ -400,13 +417,15 @@ fn render_catalog_row(
             h_flex()
                 .flex_wrap()
                 .gap_2()
+                .items_center()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(if is_connected {
-                            cx.theme().success
+                    Tag::new()
+                        .with_variant(if is_connected {
+                            gpui_kit::component::tag::TagVariant::Success
+                        } else if can_api_key_connect {
+                            gpui_kit::component::tag::TagVariant::Secondary
                         } else {
-                            cx.theme().muted_foreground
+                            gpui_kit::component::tag::TagVariant::Warning
                         })
                         .child(status_label),
                 )
@@ -461,50 +480,60 @@ fn describe_error(error: &TransportError) -> String {
 impl Render for ProvidersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.state {
-            CatalogState::Idle => v_flex()
+            CatalogState::Idle => div()
                 .id("providers-idle")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Load the providers available from the sidecar."),
-                )
-                .child(
-                    Button::new("providers-load")
-                        .label("Load providers")
-                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    Empty::new()
+                        .header(
+                            EmptyHeader::new()
+                                .title(EmptyTitle::new().child("No providers loaded"))
+                                .description(
+                                    EmptyDescription::new()
+                                        .child("Load the providers available from the sidecar."),
+                                ),
+                        )
+                        .content(
+                            EmptyContent::new().child(
+                                Button::new("providers-load")
+                                    .label("Load providers")
+                                    .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                            ),
+                        ),
                 )
                 .into_any_element(),
-            CatalogState::Loading => {
-                let mut row = h_flex().id("providers-loading").test_support().gap_2();
-                if !cx.reduce_motion() {
-                    row = row.child(Spinner::new().small());
-                }
-                row.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Loading providers…"),
+            CatalogState::Loading => div()
+                .id("providers-loading")
+                .test_support()
+                .w_full()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Skeleton::new().h_8().w_full())
+                        .child(Skeleton::new().h_8().w_full())
+                        .child(Skeleton::new().h_8().w_full()),
                 )
-                .into_any_element()
-            }
+                .into_any_element(),
             CatalogState::Loaded(providers) => self.render_loaded(providers, cx).into_any_element(),
-            CatalogState::Failed(message) => v_flex()
+            CatalogState::Failed(message) => div()
                 .id("providers-error")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(message.clone())),
-                )
-                .child(
-                    Button::new("providers-retry")
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Alert::error(
+                            "providers-error-alert",
+                            SharedString::from(message.clone()),
+                        ))
+                        .child(
+                            Button::new("providers-retry")
+                                .label("Retry")
+                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        ),
                 )
                 .into_any_element(),
         };

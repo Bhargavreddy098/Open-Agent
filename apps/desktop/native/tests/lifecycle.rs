@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 
 use openagent_native::contracts::{SidecarLifecycleState, TypedErrorCode};
 use openagent_native::platform::host::HostRuntime;
-use openagent_native::platform::supervisor::{
-    SidecarLaunchConfig, SidecarSupervisor, probe_health,
-};
+use openagent_native::platform::sidecar::{SidecarLaunchConfig, SidecarSupervisor, probe_health};
 
 /// Generous ceiling: a cold Bun start plus TypeScript transpilation is slow.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -209,6 +207,64 @@ fn supervisor_launches_the_real_sidecar_and_stops_it_cleanly() {
         "no listener survives shutdown"
     );
     assert_eq!(supervisor.status().state, SidecarLifecycleState::Stopped);
+}
+
+#[test]
+fn supervisor_applies_hound_env_alongside_managed_gateway_env() {
+    let Some(bun) = find_bun() else {
+        eprintln!("skipped: Bun is not installed on this machine");
+        return;
+    };
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let state_file = directory.path().join("env.state");
+    let entry = write_fixture(
+        directory.path(),
+        r#"state.writeFileSync(statePath, JSON.stringify({
+  gatewayUrl: process.env.BIFROST_MANAGEMENT_URL ?? null,
+  houndUrl: process.env.OPENAGENT_HOUND_URL ?? null,
+  houndGatewayUrl: process.env.OPENAGENT_HOUND_GATEWAY_URL ?? null,
+}))
+setTimeout(() => process.exit(0), 60000)"#,
+        Some(&state_file),
+    );
+
+    let runtime = runtime();
+    let supervisor = SidecarSupervisor::new(config_for(&bun, &entry, directory.path(), 0));
+    supervisor.attach_gateway_env(
+        vec![(
+            "BIFROST_MANAGEMENT_URL".to_owned(),
+            "http://127.0.0.1:18080".to_owned(),
+        )],
+        true,
+    );
+    supervisor.attach_hound_env(vec![
+        (
+            "OPENAGENT_HOUND_URL".to_owned(),
+            "http://127.0.0.1:18765".to_owned(),
+        ),
+        (
+            "OPENAGENT_HOUND_GATEWAY_URL".to_owned(),
+            "http://host.docker.internal:18765/mcp".to_owned(),
+        ),
+    ]);
+
+    runtime
+        .block_on(supervisor.start())
+        .expect("fixture sidecar starts with attached environments");
+    assert!(wait_for(Duration::from_secs(5), || state_file.is_file()));
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_file).expect("env state file"))
+            .expect("env state json");
+    assert_eq!(state["gatewayUrl"], "http://127.0.0.1:18080");
+    assert_eq!(state["houndUrl"], "http://127.0.0.1:18765");
+    assert_eq!(
+        state["houndGatewayUrl"],
+        "http://host.docker.internal:18765/mcp"
+    );
+    runtime
+        .block_on(supervisor.shutdown())
+        .expect("shutdown is clean");
 }
 
 #[test]

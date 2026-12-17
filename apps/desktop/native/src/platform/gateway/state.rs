@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::contracts::{TypedError, TypedErrorCode};
 use crate::platform::gateway::GatewaySecret;
 use crate::platform::gateway::artifact::GatewayArtifactManifest;
-use crate::platform::keychain::KEYRING_SERVICE;
-use crate::platform::token::generate_session_token;
+use crate::platform::secrets::keychain::KEYRING_SERVICE;
+use crate::platform::secrets::token::generate_session_token;
 
 const IDENTITY_FILE: &str = "identity.json";
 const IDENTITY_FORMAT: &str = "openagent-managed-gateway";
@@ -792,7 +792,7 @@ mod tests {
 mod keychain_tests {
     use super::{GatewayCredentials, GatewaySecretStore, OsKeyringGatewaySecretStore};
     use crate::platform::gateway::GatewaySecret;
-    use crate::platform::keychain::KEYRING_SERVICE;
+    use crate::platform::secrets::keychain::KEYRING_SERVICE;
 
     #[test]
     fn os_keyring_round_trips_gateway_bootstrap_credentials() {

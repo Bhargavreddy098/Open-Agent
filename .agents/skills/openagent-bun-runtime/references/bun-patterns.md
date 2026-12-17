@@ -1,11 +1,11 @@
 # OpenAgent Bun Runtime Patterns
 
-Derived from `apps/sidecar/src/server.ts`, `apps/sidecar/src/http.ts`, `apps/sidecar/src/sse.ts`, and `apps/sidecar/src/main.ts`.
+Derived from `apps/sidecar/src/server.ts`, `apps/sidecar/src/http/respond.ts`, `apps/sidecar/src/http/sse.ts`, and `apps/sidecar/src/main.ts`.
 
-## 1. Flat Authenticated Route Handler (`apps/sidecar/src/http.ts` style)
+## 1. Flat Authenticated Route Handler (`apps/sidecar/src/http/respond.ts` style)
 
 ```typescript
-import { readJsonObject, sendError, sendJson } from "../../../apps/sidecar/src/http.ts"
+import { readJsonObject, sendError, sendJson } from "../../../apps/sidecar/src/http/respond.ts"
 
 export const handleExamplePost = async (
   request: Request,

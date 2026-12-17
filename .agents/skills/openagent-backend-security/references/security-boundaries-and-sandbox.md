@@ -1,6 +1,6 @@
 # OpenAgent Security Boundaries & Sandbox Reference
 
-Derived from `apps/sidecar/src/server.ts`, `lifecycle-store.ts`, `model-resolver.ts`, `docker-sandbox-backend.ts`, and `sandbox-manager.ts`.
+Derived from `apps/sidecar/src/server.ts`, `sessions/store.ts`, `agent/model.ts`, `sandbox/docker.ts`, and `sandbox/manager.ts`.
 
 ## 1. Constant-Time Bearer Verification & Origin Guard
 

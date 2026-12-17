@@ -48,7 +48,7 @@ See [references/freehand-acp-and-bridge.md](references/freehand-acp-and-bridge.m
 ## Production Acceptance Checklist
 
 - [ ] `git -C third_party/freehand status --porcelain` is empty; wrapper/patch policy in `integrations/freehand/POLICY.md` respected.
-- [ ] `apps/sidecar/test/freehand-process.test.ts`, `freehand-acp.test.ts`, `freehand-inference-bridge.test.ts`, and `integrations/freehand/test_loopback_relay.py` pass.
+- [ ] `apps/sidecar/test/harness/freehand-process.test.ts`, `freehand-acp.test.ts`, `freehand-inference-bridge.test.ts`, and `integrations/freehand/test_loopback_relay.py` pass.
 - [ ] Zero provider keys, Bifrost keys, or `BIFROST_*` env vars ever enter the Freehand worker process.
 - [ ] `bun run check:arch` passes Freehand index/deep-import/cycle rules.
 

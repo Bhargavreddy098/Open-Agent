@@ -3,28 +3,41 @@ import { execFileSync } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { join } from "node:path"
 import { AI, type AIClient } from "@openagent/ai"
-import { handleAgentRoutes } from "./agent-routes.ts"
-import { AgentRunManager } from "./agent-runtime.ts"
-import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent-tools.ts"
-import type { AgentRuntimeLimits } from "./agent-types.ts"
-import { handleConnectionRoutes } from "./connection-routes.ts"
-import { loadProviderCatalog, managementClient } from "./gateway/catalog-service.ts"
-import { ProviderConnectionService } from "./gateway/connection-service.ts"
-import { SqliteConnectionStore } from "./gateway/connection-store.ts"
+import { handleAgentRoutes } from "./agent/routes.ts"
+import { AgentRunManager } from "./agent/runtime.ts"
+import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent/tools.ts"
+import type { AgentRuntimeLimits } from "./agent/types.ts"
+import { handleDocumentRoutes } from "./documents/routes.ts"
+import { handleGatewayRoutes } from "./gateway/routes.ts"
+import { loadProviderCatalog, managementClient } from "./gateway/catalog.ts"
+import type { BifrostManagementClient } from "./gateway/bifrost/index.ts"
+import { ProviderConnectionService } from "./gateway/connections/service.ts"
+import { SqliteConnectionStore } from "./gateway/connections/store.ts"
 import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard.ts"
-import { sendError, sendJson, type SidecarErrorResponse } from "./http.ts"
-import { handleLifecycleRoutes } from "./lifecycle-routes.ts"
-import { LifecycleStore } from "./lifecycle-store.ts"
+import { sendError, sendJson, type SidecarErrorResponse } from "./http/respond.ts"
+import { handleLifecycleRoutes } from "./sessions/routes.ts"
+import { LifecycleStore } from "./sessions/store.ts"
+import { resolveSidecarModel, type ModelResolverOptions } from "./agent/model.ts"
+import { SidecarRequestError } from "./http/errors.ts"
+import { resolveSecretVault, type SidecarSecretVault } from "./storage/vault.ts"
+import { createSseResponseStream } from "./http/sse.ts"
+import { resolveSidecarDataDir } from "./storage/data-dir.ts"
+import { parseChatStreamPayload, toSdkInputFields } from "./agent/request.ts"
 import {
-  resolveSidecarModel,
-  SidecarRequestError,
-  type ModelResolverOptions,
-} from "./model-resolver.ts"
-import { handleProviderRoutes } from "./provider-routes.ts"
-import { resolveSecretVault, type SidecarSecretVault } from "./secret-vault.ts"
-import { createSseResponseStream } from "./sse.ts"
-import { resolveSidecarDataDir } from "./storage.ts"
-import { parseChatStreamPayload, toSdkInputFields } from "./validation.ts"
+  EMPTY_WEB_CAPABILITY_STATUS,
+  buildWebCapabilityStatus,
+  createHoundBifrostProvider,
+  createWebTools,
+  detectHoundProxyPatch,
+  handleWebAdminRoutes,
+  registerHoundMcp,
+  resolveHoundEnvConfig,
+  resolveHoundProfiles,
+  resolveWebCapabilityEnablement,
+  writeHoundProxyConfig,
+  type WebAdminDependencies,
+  type WebCapabilityStatus,
+} from "./web/index.ts"
 
 export type { SidecarErrorResponse }
 
@@ -51,6 +64,8 @@ export interface SidecarAppOptions {
   readonly agentLimits?: Partial<AgentRuntimeLimits>
   readonly agentToolRegistry?: AgentToolRegistry
   readonly agentRunManager?: AgentRunManager
+  readonly webCapabilities?: WebCapabilityStatus
+  readonly webAdmin?: WebAdminDependencies
 }
 
 export interface SidecarServerOptions {
@@ -213,7 +228,9 @@ export const createSidecarApp = (
   const connections = options.connections
   const resolverOptions: ModelResolverOptions = {
     ...options.resolverOptions,
-    ...(connections ? { resolveCredential: connections.resolveCredential.bind(connections) } : {}),
+    ...(connections && options.resolverOptions?.resolveCredential === undefined
+      ? { resolveCredential: connections.resolveCredential.bind(connections) }
+      : {}),
   }
 
   return async (request: Request): Promise<Response> => {
@@ -240,6 +257,33 @@ export const createSidecarApp = (
         uptimeMs: Math.max(0, Date.now() - startedAt),
       }
       return sendJson(200, healthBody, corsHeaders)
+    }
+
+    if (request.method === "GET" && url.pathname === "/v1/web/capabilities") {
+      return sendJson(
+        200,
+        options.webCapabilities ?? EMPTY_WEB_CAPABILITY_STATUS,
+        corsHeaders,
+      )
+    }
+
+    const documentResponse = await handleDocumentRoutes(request, url, corsHeaders, {
+      houndHome: options.gatewayManagementEnv?.OPENAGENT_HOUND_HOME,
+    })
+    if (documentResponse !== null) {
+      return documentResponse
+    }
+
+    if (options.webAdmin !== undefined) {
+      const webAdminResponse = await handleWebAdminRoutes(
+        request,
+        url,
+        corsHeaders,
+        options.webAdmin,
+      )
+      if (webAdminResponse !== null) {
+        return webAdminResponse
+      }
     }
 
     if (request.method === "POST" && url.pathname === "/v1/chat/stream") {
@@ -271,16 +315,13 @@ export const createSidecarApp = (
       return agentResponse
     }
 
-    if (url.pathname.startsWith("/v1/provider-connections")) {
-      return handleConnectionRoutes(request, url.pathname, corsHeaders, connections)
-    }
-
-    const providerResponse = await handleProviderRoutes(request, url, corsHeaders, {
+    const gatewayResponse = await handleGatewayRoutes(request, url, corsHeaders, {
+      connections,
       loadProviderCatalog: () =>
         loadProviderCatalog(options.gatewayManagementEnv ?? process.env, options.fetchImpl),
     })
-    if (providerResponse !== null) {
-      return providerResponse
+    if (gatewayResponse !== null) {
+      return gatewayResponse
     }
 
     return sendError(
@@ -401,18 +442,21 @@ export const startSidecarServer = async (
   let store: SqliteConnectionStore | undefined
   let connections: ProviderConnectionService | undefined
   let egressGuard: EgressGuardHandle | undefined
+  let gateway: BifrostManagementClient | null = null
+  let gatewayManagementEnv: Readonly<Record<string, string | undefined>> = process.env
+  let gatewayProxyHost = "127.0.0.1"
   try {
-    const gatewayEnv = options.gatewayManagementEnv ?? process.env
-    const gateway = managementClient(gatewayEnv, options.fetchImpl)
+    gatewayManagementEnv = options.gatewayManagementEnv ?? process.env
+    gateway = managementClient(gatewayManagementEnv, options.fetchImpl)
     if (gateway) {
       const vault = resolveSecretVault(options)
-      const gatewayIdentity = gatewayEnv.OPENAGENT_GATEWAY_ID?.trim() || undefined
+      const gatewayIdentity = gatewayManagementEnv.OPENAGENT_GATEWAY_ID?.trim() || undefined
       if (gatewayIdentity !== undefined && !/^[a-f0-9]{32}$/.test(gatewayIdentity)) {
         throw new Error("Invalid managed gateway identity")
       }
       egressGuard = await startEgressGuard()
-      const proxyHost = gatewayIdentity ? "host.docker.internal" : "127.0.0.1"
-      const egressProxyUrl = egressGuard.proxyUrl(proxyHost)
+      gatewayProxyHost = gatewayIdentity ? "host.docker.internal" : "127.0.0.1"
+      const egressProxyUrl = egressGuard.proxyUrl(gatewayProxyHost)
       store = new SqliteConnectionStore(databasePath)
       connections = new ProviderConnectionService(
         store,
@@ -425,7 +469,76 @@ export const startSidecarServer = async (
   } catch {
     await egressGuard?.close()
     egressGuard = undefined
+    gateway = null
     console.error("Provider management or secure storage unavailable")
+  }
+
+  let webCapabilities: WebCapabilityStatus = EMPTY_WEB_CAPABILITY_STATUS
+  let webAdmin: WebAdminDependencies | undefined
+  if (gateway !== null && egressGuard !== undefined) {
+    try {
+      const houndEnv = resolveHoundEnvConfig(gatewayManagementEnv)
+      if (houndEnv !== null) {
+        const profiles = resolveHoundProfiles(gatewayManagementEnv)
+        const egressProxyUrl = egressGuard.proxyUrl("127.0.0.1")
+        const houndHome = gatewayManagementEnv.OPENAGENT_HOUND_HOME?.trim()
+        if (houndHome !== undefined && houndHome.length > 0) {
+          // Hound's crawl and sitemap paths read only its own proxy config, so
+          // point that at the guard before any tool can run.
+          await writeHoundProxyConfig({ houndHome, egressProxyUrl })
+        }
+        const registered = await registerHoundMcp({
+          management: gateway,
+          gatewayUrl: houndEnv.gatewayUrl,
+        })
+        const provider = createHoundBifrostProvider({
+          management: gateway,
+          virtualKey: registered.virtualKey,
+          searchToolName: registered.searchToolName,
+          fetchToolName: registered.fetchToolName,
+          crawlToolName: registered.crawlToolName,
+          screenshotToolName: registered.screenshotToolName,
+          cacheClearToolName: registered.cacheClearToolName,
+          // Hound runs on the host, so it reaches the loopback egress guard
+          // directly even when the Bifrost container uses host.docker.internal.
+          egressProxyUrl,
+        })
+        const screenshotPatchApplied =
+          houndHome !== undefined && houndHome.length > 0 && detectHoundProxyPatch(houndHome)
+        const enablement = resolveWebCapabilityEnablement({
+          providerConfigured: true,
+          egressGuardConfigured: true,
+          profiles,
+          screenshotPatchApplied,
+        })
+        const webTools = createWebTools({
+          enablement,
+          searchProvider: provider,
+          fetchProvider: provider,
+          crawlProvider: provider,
+        })
+        for (const tool of webTools) {
+          if (!agentToolRegistry.has(tool.name)) {
+            agentToolRegistry.register(tool)
+          }
+        }
+        webCapabilities = buildWebCapabilityStatus({
+          configured: true,
+          profiles,
+          enablement,
+        })
+        webAdmin = {
+          screenshotProvider: provider,
+          screenshotEnabled: enablement.screenshot,
+          cacheProvider: provider,
+          egressProxyUrl,
+        }
+      }
+    } catch (error: unknown) {
+      webCapabilities = EMPTY_WEB_CAPABILITY_STATUS
+      const message = error instanceof Error ? error.message : "unknown error"
+      console.error(`Hound web tools unavailable: ${message}`)
+    }
   }
 
   const handler = createSidecarApp({
@@ -440,6 +553,8 @@ export const startSidecarServer = async (
       : {}),
     agentToolRegistry,
     agentRunManager,
+    webCapabilities,
+    ...(webAdmin !== undefined ? { webAdmin } : {}),
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
     getPort: () => boundPort,
   })

@@ -9,7 +9,7 @@ license: OpenAgent-Internal
 ## Scope and Non-Scope
 
 - **In scope:** `Bun.serve` HTTP/SSE lifecycle, loopback binding, bearer/origin guards, streaming (`ReadableStream<Uint8Array>`), request size/timeout bounds, `fetch` timeouts, safe subprocess execution (`spawn` / `execFile`), graceful shutdown, `bun:test`, and Windows sidecar compilation (`bun build --compile` / bundling via `scripts/package-native-windows.ts`).
-- **Out of scope:** SQLite schema & durability (`openagent-sqlite-durability`), Effect v4 & AI SDK internals (`openagent-effect-ai-sdk`), and Rust desktop sidecar supervision (`apps/desktop/native/src/platform/supervisor.rs`).
+- **Out of scope:** SQLite schema & durability (`openagent-sqlite-durability`), Effect v4 & AI SDK internals (`openagent-effect-ai-sdk`), and Rust desktop sidecar supervision (`apps/desktop/native/src/platform/sidecar.rs`).
 - **Installed versions:** Bun `1.4.4`, `@types/bun 1.4.5`.
 
 ## Core Engineering Concepts
@@ -21,7 +21,7 @@ license: OpenAgent-Internal
 
 ## Mandatory Architectural Rules
 
-- **Flat route handlers (`apps/sidecar/AGENTS.md`):** Keep route dispatch linear (`auth/origin check -> parse/validate -> service/store -> try/catch -> sendJson/sendError`) using helpers in `apps/sidecar/src/http.ts`.
+- **Flat route handlers (`apps/sidecar/AGENTS.md`):** Keep route dispatch linear (`auth/origin check -> parse/validate -> service/store -> try/catch -> sendJson/sendError`) using helpers in `apps/sidecar/src/http/respond.ts`.
 - **Single-port readiness & shutdown:** On `SIGINT`/`SIGTERM` or `handle.close()`, clear interval timers (`expirationTimer`), dispose active runs (`agentRunManager.disposeAll()`), stop `Bun.serve` (`await server.stop(true)`), close SQLite stores, and dispose the AI client in nested `try / finally` blocks so cleanup never leaks handles on partial failure.
 - **Route contract parity:** Every sidecar route, SSE event name, and error code must match `docs/architecture/contracts.json` (`ARCH-CONTRACT-*`).
 - **Fetch hygiene:** Every outbound `fetch` uses an explicit `AbortSignal.timeout(...)` or linked request signal, `redirect: "error"` for internal/vault/gateway hops where redirects must not occur, and never forwards raw upstream error bodies to clients.
@@ -52,6 +52,6 @@ See [references/bun-patterns.md](references/bun-patterns.md) for concrete OpenAg
 ## Authoritative References
 
 - [references/bun-patterns.md](references/bun-patterns.md)
-- Sidecar codebase: `apps/sidecar/src/main.ts`, `apps/sidecar/src/server.ts`, `apps/sidecar/src/http.ts`, `apps/sidecar/src/sse.ts`
+- Sidecar codebase: `apps/sidecar/src/main.ts`, `apps/sidecar/src/server.ts`, `apps/sidecar/src/http/respond.ts`, `apps/sidecar/src/http/sse.ts`
 - Packaging script: `scripts/package-native-windows.ts`
 - Bun official documentation: https://bun.sh/docs/api/http , https://bun.sh/docs/api/sqlite , https://bun.sh/docs/cli/test

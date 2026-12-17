@@ -1,6 +1,6 @@
 # Bifrost Lifecycle, Virtual Keys, and Reconciliation
 
-Derived from `apps/sidecar/src/gateway/connection-service.ts`, `apps/sidecar/src/gateway/bifrost/`, and `docs/provider-connections.md`.
+Derived from `apps/sidecar/src/gateway/connections/service.ts`, `apps/sidecar/src/gateway/bifrost/`, and `docs/provider-connections.md`.
 
 ## 1. Scoped Virtual Key Contract (`virtual-keys.ts`)
 
@@ -37,7 +37,7 @@ Inference requests attach the virtual key via the `x-bf-vk` header (`packages/ai
 | `rotate` | Retiring old key pair fails after switch | New key pair active; `pending` holds retired refs | `recover` revokes retired keys and clears `pending` |
 | `disconnect` | Bifrost revocation or vault delete fails | `status: "recovery-required"` + `pending` refs | `recover` finishes revoking owned keys and deleting vault secret |
 
-## 3. Canonical Routing & Inference Gate (`model-resolver.ts`)
+## 3. Canonical Routing & Inference Gate (`agent/model.ts`)
 
 1. Reject `input.baseURL !== undefined || input.provider !== undefined` (`400 INVALID_REQUEST`).
 2. Require `input.connectionId` and `input.model` (`400 MODEL_NOT_CONFIGURED`).

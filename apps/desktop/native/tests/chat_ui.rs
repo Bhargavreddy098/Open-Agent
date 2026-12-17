@@ -1,4 +1,4 @@
-//! UI integration tests for Chat & Agent workflows: model picker (`Ctrl+/`),
+//! UI integration tests for conversation workflows: model picker (`Ctrl+/`),
 //! streaming, Shift+Enter vs Enter, Copy button, Stop/Esc/New Chat cancellation,
 //! rapid stop + next send race isolation, tool expansion, abrupt EOF, restart,
 //! Settings navigation preservation, HTTPS-only links, and long-transcript scroll.
@@ -21,7 +21,6 @@ use openagent_native::transport::sse::SseEvent;
 struct ControlledStream {
     sender: tokio::sync::mpsc::UnboundedSender<StreamItem>,
     request: ChatStreamRequest,
-    path: &'static str,
 }
 
 struct ScriptedChat {
@@ -66,15 +65,10 @@ impl ScriptedChat {
         }
     }
 
-    fn requests(&self) -> Vec<(String, ChatStreamRequest)> {
+    fn requests(&self) -> Vec<ChatStreamRequest> {
         self.streams
             .lock()
-            .map(|guard| {
-                guard
-                    .iter()
-                    .map(|item| (item.path.to_owned(), item.request.clone()))
-                    .collect()
-            })
+            .map(|guard| guard.iter().map(|item| item.request.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -87,7 +81,7 @@ impl ScriptedChat {
 }
 
 impl ChatActions for ScriptedChat {
-    fn start_stream(&self, request: ChatStreamRequest, path: &'static str) -> Option<StreamHandle> {
+    fn start_stream(&self, request: ChatStreamRequest) -> Option<StreamHandle> {
         let (sender, events) = tokio::sync::mpsc::unbounded_channel();
         let (cancel, _cancel_rx) = tokio::sync::oneshot::channel();
         if let Some(reply) = &self.auto_finish_text {
@@ -103,11 +97,7 @@ impl ChatActions for ScriptedChat {
             let _ = sender.send(StreamItem::Ended);
         }
         if let Ok(mut guard) = self.streams.lock() {
-            guard.push(ControlledStream {
-                sender,
-                request,
-                path,
-            });
+            guard.push(ControlledStream { sender, request });
         }
         Some(StreamHandle { events, cancel })
     }
@@ -149,11 +139,13 @@ fn sample_models() -> Vec<ModelOption> {
     vec![
         ModelOption {
             connection_id: "conn-1".to_owned(),
+            provider_id: "openai".to_owned(),
             provider_name: "OpenAI".to_owned(),
             model_id: "gpt-4o".to_owned(),
         },
         ModelOption {
             connection_id: "conn-1".to_owned(),
+            provider_id: "openai".to_owned(),
             provider_name: "OpenAI".to_owned(),
             model_id: "gpt-4o-mini".to_owned(),
         },
@@ -277,13 +269,23 @@ fn shift_enter_inserts_newline_while_enter_streams_markdown_copy_and_usage(
     cx.run_until_parked();
 
     assert_eq!(actions.requests().len(), 1);
-    assert_eq!(actions.requests()[0].0, "/v1/chat/stream");
     assert_eq!(
-        actions.requests()[0].1.prompt.as_deref(),
+        actions.requests()[0].prompt.as_deref(),
         Some("Line 1\nLine 2")
     );
-    assert!(actions.requests()[0].1.messages.is_none());
+    assert!(actions.requests()[0].messages.is_none());
+    assert_eq!(actions.requests()[0].max_turns, Some(24));
 
+    actions.push_event(
+        0,
+        "run-start",
+        r#"{"type":"run-start","runId":"run-chat-1","maxTurns":24,"startedAt":1}"#,
+    );
+    actions.push_event(
+        0,
+        "turn-start",
+        r#"{"type":"turn-start","runId":"run-chat-1","turn":1}"#,
+    );
     actions.push_event(
         0,
         "text-delta",
@@ -291,16 +293,26 @@ fn shift_enter_inserts_newline_while_enter_streams_markdown_copy_and_usage(
     );
     actions.push_event(
         0,
-        "finish",
-        r#"{"type":"finish","finish":{"reason":"stop"},"usage":{"inputTokens":30,"outputTokens":12,"totalTokens":42}}"#,
+        "run-finish",
+        r#"{"type":"run-finish","runId":"run-chat-1","status":"completed","turns":1,"durationMs":12,"usage":{"inputTokens":30,"outputTokens":12,"totalTokens":42}}"#,
     );
     actions.end_stream(0);
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("chat-status").label(), Some("42 tokens"));
+        assert!(window.try_find("mode-chat").is_none());
+        assert!(window.try_find("mode-agent").is_none());
         assert!(window.try_find("copy:req-2").is_some());
+        // Token usage lives in Response details, not in the conversation flow.
+        assert!(window.try_find("detail:total-tokens").is_none());
+        assert!(window.try_find("details-toggle:req-2").is_some());
+        window.click("details-toggle:req-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("detail:total-tokens").label(),
+            Some("Total tokens 42")
+        );
     })
     .unwrap();
 
@@ -313,9 +325,9 @@ fn shift_enter_inserts_newline_while_enter_streams_markdown_copy_and_usage(
     .unwrap();
     cx.run_until_parked();
     assert_eq!(actions.requests().len(), 2);
-    assert!(actions.requests()[1].1.prompt.is_none());
+    assert!(actions.requests()[1].prompt.is_none());
     assert_eq!(
-        actions.requests()[1].1.messages.as_ref().map(Vec::len),
+        actions.requests()[1].messages.as_ref().map(Vec::len),
         Some(3)
     );
 }
@@ -333,7 +345,6 @@ fn stop_and_escape_cancel_agent_run_and_rapid_next_send_ignores_stale_end(cx: &m
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("mode-agent", cx);
         window.click("chat-input", cx);
         window.input("Run 1", cx);
         window.click("send", cx);
@@ -407,7 +418,7 @@ fn stop_and_escape_cancel_agent_run_and_rapid_next_send_ignores_stale_end(cx: &m
 }
 
 #[gpui_kit::test]
-fn agent_mode_tool_details_toggle_and_new_chat_clears_transcript(cx: &mut TestAppContext) {
+fn tool_details_toggle_and_new_chat_clears_transcript(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
@@ -418,7 +429,6 @@ fn agent_mode_tool_details_toggle_and_new_chat_clears_transcript(cx: &mut TestAp
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("mode-agent", cx);
         window.click("chat-input", cx);
         window.input("Inspect", cx);
         window.click("send", cx);
@@ -455,6 +465,14 @@ fn agent_mode_tool_details_toggle_and_new_chat_clears_transcript(cx: &mut TestAp
     cx.run_until_parked();
 
     cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // A completed activity group starts collapsed, naming what it did.
+        assert!(window.try_find("tool:c1:1").is_none());
+        assert_eq!(
+            window.find("activity-toggle:group:c1:1").label(),
+            Some("Ran 1 tool")
+        );
+        window.click("activity-toggle:group:c1:1", cx);
         window.render_frame(cx);
         assert!(window.try_find("tool:c1:1").is_some());
         assert!(window.try_find("tool-detail:c1:1").is_none());
@@ -592,7 +610,12 @@ fn settings_navigation_preserves_stream_and_draft_and_escape_restores_focus(
         assert!(window.try_find("settings-section").is_none());
         assert!(window.try_find("chat-section").is_some());
         assert_eq!(window.find("nav-settings").focused(), Some(true));
-        assert_eq!(window.find("chat-status").label(), Some("19 tokens"));
+        window.click("details-toggle:req-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("detail:total-tokens").label(),
+            Some("Total tokens 19")
+        );
     })
     .unwrap();
 
@@ -686,4 +709,42 @@ fn long_transcript_scrolls_and_returns_to_tail(cx: &mut TestAppContext) {
         assert!(scroller.read(cx).is_following_tail());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn buffered_unicode_reply_paints_before_completion(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(false);
+    });
+    let reply = "Hello 🌱 తెలుగు 🌱 progressive text streaming";
+    let actions = ScriptedChat::auto_reply(reply);
+    let target = ChatTarget::new("conn-1", "gpt-4o");
+    let (handle, view) = open_workspace_with(cx, actions, Some(target));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nav-providers").is_none());
+        window.find_by_label("Attach file");
+        window.click("chat-input", cx);
+        window.input("Hi", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let session = view.read(cx).chat().read(cx).session();
+        let partial = &session.messages()[1].content;
+        assert!(session.is_streaming());
+        assert!(!partial.is_empty() && partial.len() < reply.len() && reply.starts_with(partial));
+    });
+    for _ in 0..8 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    cx.update(|cx| {
+        let session = view.read(cx).chat().read(cx).session();
+        assert_eq!(session.messages()[1].content, reply);
+        assert!(!session.is_streaming());
+    });
 }

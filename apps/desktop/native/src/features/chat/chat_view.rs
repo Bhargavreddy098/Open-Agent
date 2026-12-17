@@ -1,40 +1,50 @@
-//! Chat and Agent view.
+//! Conversation view.
 //!
 //! One entity owns the session, composer input, virtualized scroller, and
-//! searchable model picker. Send starts a stream, Stop/Esc cancels it (and the
-//! server run for Agent), and each streamed event is gated on request identity
-//! so late events from an earlier run can never reach the next message.
+//! searchable model picker. Every send starts an agent run, Stop/Esc cancels
+//! it, and each streamed event is gated on request identity so late events
+//! from an earlier run can never reach the next message.
+//!
+//! Rendering is separated from the state: `presentation` derives what a turn
+//! contains, `turn` lays out one transcript row, `activity` and `sources`
+//! render tool execution and attribution, and `markdown` styles response text.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    alert::Alert,
+    attachment::{
+        Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentMedia,
+        AttachmentStatus, AttachmentTitle,
+    },
     button::{Button, ButtonVariants as _},
-    clipboard::Clipboard,
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    marker::{Marker, MarkerContent, MarkerLoadingStyle},
     message_scroller::{MessageScroller, MessageScrollerState},
     popover::Popover,
-    spinner::Spinner,
-    text::TextView,
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    IntoElement, Render, SharedString, Subscription, TestSupportExt as _, Window, div, px,
+    IntoElement, PathPromptOptions, Render, SharedString, Subscription, TestSupportExt as _,
+    Window, div, px, rems,
 };
 
 use crate::contracts::{
-    AgentToolCallEntry, ChatHistoryMessage, ChatMessage, ChatRole, ChatStreamRequest, ModelOption,
-    SidecarSseError, TokenUsage,
+    ChatHistoryMessage, ChatMessage, ChatRole, ChatStreamRequest, ExtractedDocument, ModelOption,
+    SidecarSseError,
 };
 use crate::features::chat::actions::{ChatActions, StreamItem};
+use crate::features::chat::activity::{ActivityAction, ActivityEvent};
 use crate::features::chat::events::parse_session_event;
-use crate::features::chat::session::{
-    ChatMode, ChatSession, SessionEffect, SessionEvent, StopReason,
-};
+use crate::features::chat::presentation;
+use crate::features::chat::session::{ChatSession, SessionEffect, SessionEvent, StopReason};
+use crate::features::chat::turn::{self, TurnOpenState};
+use crate::platform::assets::provider_svg_bytes;
 use crate::platform::browser::{ExternalUrlOpener, OsExternalUrlOpener};
 use crate::platform::host::HostRuntime;
 use crate::transport::TransportError;
@@ -47,6 +57,7 @@ impl gpui_kit::EventEmitter<OpenProviders> for ChatView {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatTarget {
     pub connection_id: String,
+    pub provider_id: String,
     pub provider_name: String,
     pub model: String,
 }
@@ -58,9 +69,16 @@ impl ChatTarget {
         let provider_name = connection_id.clone();
         Self {
             connection_id,
+            provider_id: String::new(),
             provider_name,
             model: model.into(),
         }
+    }
+
+    /// Sets the canonical provider identifier used to resolve the local brand icon.
+    pub fn with_provider_id(mut self, id: impl Into<String>) -> Self {
+        self.provider_id = id.into();
+        self
     }
 
     /// Sets the user-facing provider label displayed in the model picker trigger.
@@ -70,6 +88,13 @@ impl ChatTarget {
     }
 
     fn display_label(&self) -> String {
+        if self.model.is_empty() {
+            return self.provider_name.clone();
+        }
+        self.model.clone()
+    }
+
+    fn accessible_label(&self) -> String {
         format!("{} / {}", self.provider_name, self.model)
     }
 }
@@ -77,7 +102,14 @@ impl ChatTarget {
 /// Hidden ceiling so an agent run cannot loop forever without the user's say.
 const DEFAULT_MAX_TURNS: u32 = 24;
 
-/// The chat/agent surface.
+/// One local document slot in the composer. At most one document rides a turn.
+enum DocumentSlot {
+    Loading { name: String },
+    Ready(ExtractedDocument),
+    Failed(String),
+}
+
+/// The conversation surface.
 pub struct ChatView {
     session: ChatSession,
     composer: Entity<TextareaState>,
@@ -95,12 +127,20 @@ pub struct ChatView {
     runtime_ready: bool,
     actions: Option<Arc<dyn ChatActions>>,
     url_opener: Arc<dyn ExternalUrlOpener>,
-    /// Expanded tool call `(id, turn)` pairs showing input/output JSON.
-    expanded_tools: HashSet<(String, u32)>,
+    /// Which disclosure surfaces (activity groups, tool details, sources,
+    /// response details) are open. State only; presentation stays derived.
+    open: TurnOpenState,
+    /// Cached transcript snapshot. Rebuilt only when the session revision
+    /// changes, so frames that do not touch the conversation never clone it.
+    snapshot: Option<Arc<Vec<ChatMessage>>>,
+    snapshot_revision: u64,
     /// Sender for the active stream, retained so Stop can signal it.
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
     /// Last transport-level or link validation failure, already safe to display.
     transport_error: Option<String>,
+    /// Local file waiting to ride the next message, if any.
+    document: Option<DocumentSlot>,
+    document_task: Option<gpui_kit::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,8 +183,8 @@ impl ChatView {
     ) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Ask OpenAgent anything…")
-                .auto_grow(2, 5)
+                .placeholder("Ask anything…")
+                .auto_grow(2, 6)
                 .submit_on_enter(true)
         });
         let picker_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
@@ -192,9 +232,13 @@ impl ChatView {
             runtime_ready,
             actions,
             url_opener,
-            expanded_tools: HashSet::new(),
+            open: TurnOpenState::default(),
+            snapshot: None,
+            snapshot_revision: 0,
             cancel: None,
             transport_error: None,
+            document: None,
+            document_task: None,
             _subscriptions: vec![composer_sub, picker_change_sub, picker_enter_sub],
         }
     }
@@ -273,13 +317,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Switches between Chat and Agent. Refused while streaming.
-    pub fn set_mode(&mut self, mode: ChatMode, cx: &mut Context<Self>) {
-        if self.session.set_mode(mode) {
-            cx.notify();
-        }
-    }
-
     /// Toggles the searchable model picker popover (`Ctrl+/` or click).
     pub fn toggle_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.is_streaming() || self.available_models.is_empty() {
@@ -340,6 +377,7 @@ impl ChatView {
     ) {
         self.target = Some(
             ChatTarget::new(option.connection_id.clone(), option.model_id.clone())
+                .with_provider_id(option.provider_id.clone())
                 .with_provider_name(option.provider_name.clone()),
         );
         self.transport_error = None;
@@ -371,14 +409,16 @@ impl ChatView {
     /// Clears the transcript and any active stream.
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.stop(StopReason::User, cx);
+        self.remove_document(cx);
         self.session.reset();
-        self.expanded_tools.clear();
+        self.open.clear();
+        self.snapshot = None;
         self.transport_error = None;
         self.scroller.update(cx, |state, cx| state.reset(0, cx));
         cx.notify();
     }
 
-    /// Handles `Escape` inside Chat: closes an open model picker (returning
+    /// Handles `Escape` inside the conversation: closes an open model picker (returning
     /// focus to the trigger) or stops an active stream (returning focus to the
     /// composer). Returns `true` when it consumed the key.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -398,7 +438,11 @@ impl ChatView {
 impl ChatView {
     /// Starts one request for `prompt`, if the session allows it.
     pub fn send(&mut self, prompt: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.session.can_send() || prompt.trim().is_empty() {
+        if !self.session.can_send() || self.document_loading() {
+            return;
+        }
+        let document = self.attached_document().cloned();
+        if prompt.trim().is_empty() && document.is_none() {
             return;
         }
         let Some(target) = self.target.clone() else {
@@ -419,11 +463,13 @@ impl ChatView {
         };
 
         let history = self.session.history();
-        let mode = self.session.mode();
-        let Some(request_id) =
-            self.session
-                .begin_send(&prompt, &target.connection_id, &target.model, now_millis())
-        else {
+        let Some(request_id) = self.session.begin_send_with_document(
+            &prompt,
+            document.as_ref(),
+            &target.connection_id,
+            &target.model,
+            now_millis(),
+        ) else {
             return;
         };
         self.transport_error = None;
@@ -439,8 +485,8 @@ impl ChatView {
             state.scroll_to_end(cx);
         });
 
-        let request = build_request(&target, &history, &prompt, mode);
-        let Some(handle) = actions.start_stream(request, mode.stream_path()) else {
+        let request = build_request(&target, &history, &prompt, document.as_ref());
+        let Some(handle) = actions.start_stream(request) else {
             self.transport_error = Some("The sidecar is not running yet.".to_owned());
             self.session.stop(StopReason::User);
             self.sync_last_row(cx);
@@ -455,6 +501,86 @@ impl ChatView {
         // send never loses the user's text.
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.document = None;
+        cx.notify();
+    }
+
+    /// The extracted document ready for the next send, if any.
+    pub fn attached_document(&self) -> Option<&ExtractedDocument> {
+        match self.document.as_ref() {
+            Some(DocumentSlot::Ready(document)) => Some(document),
+            _ => None,
+        }
+    }
+
+    fn document_loading(&self) -> bool {
+        matches!(self.document, Some(DocumentSlot::Loading { .. }))
+    }
+
+    /// Opens the platform file picker and attaches the chosen file.
+    pub fn pick_document(&mut self, cx: &mut Context<Self>) {
+        self.transport_error = None;
+        if !self.runtime_ready {
+            self.transport_error = Some("The sidecar is not running yet.".to_owned());
+            cx.notify();
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from("Attach a file")),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.drain(..).next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.attach_document_path(path, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts extraction for one user-picked file path. This is the seam the
+    /// file picker calls, and the entry tests drive without a dialog.
+    pub fn attach_document_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".to_owned());
+        let Some(actions) = self.actions.clone() else {
+            self.document = Some(DocumentSlot::Failed(
+                "The sidecar is not running yet.".to_owned(),
+            ));
+            cx.notify();
+            return;
+        };
+        self.transport_error = None;
+        self.document = Some(DocumentSlot::Loading { name });
+        let receiver = actions.extract_document(path.to_string_lossy().into_owned());
+        self.document_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.document = Some(match outcome {
+                    Ok(Ok(document)) => DocumentSlot::Ready(document),
+                    Ok(Err(error)) => DocumentSlot::Failed(describe_document_error(&error)),
+                    Err(_) => DocumentSlot::Failed("Reading the file was interrupted.".to_owned()),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Drops the pending document or its error.
+    pub fn remove_document(&mut self, cx: &mut Context<Self>) {
+        self.document_task = None;
+        self.document = None;
         cx.notify();
     }
 
@@ -465,23 +591,79 @@ impl ChatView {
         request_id: String,
         cx: &mut Context<Self>,
     ) {
+        let animate = !cx.reduce_motion();
         cx.spawn(async move |this, cx| {
+            let frame = std::time::Duration::from_millis(16);
+            let mut displayed = 0;
             while let Some(item) = events.recv().await {
-                let applied = this.update(cx, |this, cx| {
-                    match item {
-                        StreamItem::Event(event) => {
-                            if let Some(event) = parse_session_event(&event) {
-                                this.apply_session_event(&request_id, event, cx);
-                            }
-                        }
-                        StreamItem::Failed(error) => this.fail_stream(&request_id, &error, cx),
-                        StreamItem::Ended => this.end_stream(&request_id, cx),
+                let event = match item {
+                    StreamItem::Event(raw) => {
+                        let Some(event) = parse_session_event(&raw) else {
+                            continue;
+                        };
+                        event
                     }
-                    cx.notify();
-                });
-                if applied.is_err() {
-                    // The view was released; stop reading.
+                    StreamItem::Failed(error) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.fail_stream(&request_id, &error, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    StreamItem::Ended => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.end_stream(&request_id, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                // Give queued deltas a frame to paint before a buffered reply finishes.
+                if animate && let SessionEvent::TextDelta { id, text } = &event {
+                    let mut remaining = text.as_str();
+                    let step = (text.len() / 24).max(16);
+                    while !remaining.is_empty() {
+                        let end = remaining.ceil_char_boundary(step.min(remaining.len()));
+                        let (part, rest) = remaining.split_at(end);
+                        let applied = this.update(cx, |this, cx| {
+                            if !this.session.is_active_request(&request_id) {
+                                return false;
+                            }
+                            this.apply_session_event(
+                                &request_id,
+                                SessionEvent::TextDelta {
+                                    id: id.clone(),
+                                    text: part.to_owned(),
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                            true
+                        });
+                        if !matches!(applied, Ok(true)) {
+                            return;
+                        }
+                        remaining = rest;
+                        displayed += part.len();
+                        if displayed >= step + events.len() / 4 {
+                            cx.background_executor().timer(frame).await;
+                            displayed = 0;
+                        }
+                    }
+                    continue;
+                }
+                let tool_started = matches!(event, SessionEvent::ToolCall { .. });
+                if this
+                    .update(cx, |this, cx| {
+                        this.apply_session_event(&request_id, event, cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     return;
+                }
+                if animate && tool_started {
+                    cx.background_executor().timer(frame).await;
                 }
             }
         })
@@ -548,7 +730,7 @@ impl ChatView {
         self.cancel = None;
     }
 
-    /// Stops the active request and cancels the server run for Agent.
+    /// Stops the active request and cancels the server run.
     pub fn stop(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
@@ -583,19 +765,52 @@ impl ChatView {
         });
     }
 
-    fn toggle_tool_detail(&mut self, key: (String, u32), msg_ix: usize, cx: &mut Context<Self>) {
-        if !self.expanded_tools.remove(&key) {
-            self.expanded_tools.insert(key);
-        }
+    fn remeasure_transcript(&mut self, cx: &mut Context<Self>) {
         let count = self.session.messages().len();
-        if msg_ix < count {
-            self.scroller.update(cx, |state, cx| {
-                if state.item_count() == count {
-                    state.remeasure_items(msg_ix..msg_ix + 1, cx);
-                }
-            });
+        if count == 0 {
+            return;
         }
+        self.scroller.update(cx, |state, cx| {
+            if state.item_count() == count {
+                let _ = state.remeasure_items(0..count, cx);
+            }
+        });
         cx.notify();
+    }
+
+    /// Applies a disclosure toggle or link open reported by a turn surface.
+    fn on_activity_event(&mut self, event: ActivityEvent, cx: &mut Context<Self>) {
+        match event {
+            ActivityEvent::SetGroup { key, open } => {
+                self.open.groups.insert(key, open);
+                self.remeasure_transcript(cx);
+            }
+            ActivityEvent::ToggleTool(key) => {
+                if !self.open.tools.remove(&key) {
+                    self.open.tools.insert(key);
+                }
+                self.remeasure_transcript(cx);
+            }
+            ActivityEvent::ToggleReasoning(key) => {
+                if !self.open.reasoning.remove(&key) {
+                    self.open.reasoning.insert(key);
+                }
+                self.remeasure_transcript(cx);
+            }
+            ActivityEvent::ToggleSources(message_id) => {
+                if !self.open.sources.remove(&message_id) {
+                    self.open.sources.insert(message_id);
+                }
+                self.remeasure_transcript(cx);
+            }
+            ActivityEvent::ToggleDetails(message_id) => {
+                if !self.open.details.remove(&message_id) {
+                    self.open.details.insert(message_id);
+                }
+                self.remeasure_transcript(cx);
+            }
+            ActivityEvent::OpenUrl(url) => self.open_external_link(&url, cx),
+        }
     }
 
     fn open_external_link(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -604,22 +819,32 @@ impl ChatView {
             cx.notify();
         }
     }
+
+    /// Rebuilds the transcript snapshot only when the session changed.
+    fn transcript_snapshot(&mut self) -> Arc<Vec<ChatMessage>> {
+        let revision = self.session.revision();
+        if self.snapshot_revision == revision
+            && let Some(snapshot) = &self.snapshot
+        {
+            return snapshot.clone();
+        }
+        let snapshot = Arc::new(self.session.messages().to_vec());
+        self.snapshot = Some(snapshot.clone());
+        self.snapshot_revision = revision;
+        snapshot
+    }
+
+    /// Live state of the response still in flight, if any.
+    fn live_status(&self) -> Option<String> {
+        let last = self.session.messages().last()?;
+        if last.role != ChatRole::Assistant {
+            return None;
+        }
+        presentation::live_status(last)
+    }
 }
 
 impl ChatView {
-    fn render_mode_button(&self, mode: ChatMode, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new(SharedString::from(format!(
-            "mode-{}",
-            mode.label().to_lowercase()
-        )))
-        .label(mode.label())
-        .ghost()
-        .small()
-        .selected(self.session.mode() == mode)
-        .disabled(self.session.is_streaming())
-        .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
-    }
-
     fn render_model_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let streaming = self.session.is_streaming();
         let has_models = !self.available_models.is_empty();
@@ -630,18 +855,62 @@ impl ChatView {
             .as_ref()
             .map(ChatTarget::display_label)
             .unwrap_or_else(|| "Select model".to_owned());
+        let trigger_a11y = self
+            .target
+            .as_ref()
+            .map(ChatTarget::accessible_label)
+            .unwrap_or_else(|| "Select model".to_owned());
+        let provider_icon = self
+            .target
+            .as_ref()
+            .map(|target| target.provider_id.as_str())
+            .and_then(provider_svg_bytes);
+
+        let trigger_content = h_flex()
+            .min_w_0()
+            .gap_1p5()
+            .items_center()
+            .child(match provider_icon {
+                Some(bytes) => Icon::default()
+                    .data(bytes)
+                    .small()
+                    .text_color(cx.theme().foreground),
+                None => Icon::new(gpui_kit::assets::IconName::Sparkles)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if self.target.is_some() {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(trigger_label),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
+            );
 
         let trigger = Button::new("model-picker")
-            .label(trigger_label)
-            .icon(IconName::ChevronsUpDown)
-            .outline()
+            .ghost()
             .small()
+            .rounded_full()
+            .selected(self.picker_open)
             .disabled(disabled)
+            .accessibility_label(trigger_a11y)
             .track_focus(&self.picker_trigger_focus)
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.remember_picker_press()))
             .on_click(cx.listener(|this, event, window, cx| {
                 this.on_picker_trigger_clicked(event, window, cx)
-            }));
+            }))
+            .child(trigger_content);
 
         if disabled {
             return trigger.into_any_element();
@@ -654,7 +923,7 @@ impl ChatView {
         let chat_entity = cx.entity().downgrade();
 
         Popover::new("model-picker-popover")
-            .anchor(Anchor::TopLeft)
+            .anchor(Anchor::BottomLeft)
             .open(self.picker_open)
             .on_open_change({
                 let chat_entity = chat_entity.clone();
@@ -728,119 +997,252 @@ impl ChatView {
 
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let streaming = self.session.is_streaming();
-        let can_send = self.target.is_some() && self.runtime_ready;
+        let loading = self.document_loading();
+        let can_send = self.target.is_some() && self.runtime_ready && !loading;
+        let focused = self.composer_focus_handle(cx).is_focused(window);
+
         let toolbar = h_flex()
             .w_full()
             .flex_wrap()
             .gap_2()
+            .px_3()
+            .pb_3()
+            .pt_1()
+            .items_center()
             .justify_between()
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
+                    .items_center()
                     .min_w_0()
                     .child(
-                        h_flex()
-                            .bg(cx.theme().muted)
-                            .rounded(cx.theme().radius)
-                            .p_0p5()
-                            .child(self.render_mode_button(ChatMode::Chat, cx))
-                            .child(self.render_mode_button(ChatMode::Agent, cx)),
+                        Button::new("attach-document")
+                            .icon(gpui_kit::assets::IconName::Paperclip)
+                            .label("Attach")
+                            .tooltip("Attach PDF, text, Markdown, CSV, or JSON")
+                            .accessibility_label("Attach file")
+                            .ghost()
+                            .small()
+                            .disabled(!self.runtime_ready || loading || streaming)
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_document(cx))),
                     )
                     .child(self.render_model_picker(cx)),
             )
             .when(streaming, |this| {
                 this.child(
                     Button::new("stop")
-                        .label("Stop")
-                        .icon(IconName::Close)
+                        .icon(IconName::Square)
+                        .tooltip("Stop")
+                        .accessibility_label("Stop")
                         .outline()
+                        .rounded_full()
                         .on_click(cx.listener(|this, _, _, cx| this.stop(StopReason::User, cx))),
                 )
             })
             .when(!streaming, |this| {
                 this.child(
-                    Button::new("send")
-                        .label("Send")
-                        .icon(IconName::ArrowUp)
-                        .primary()
-                        .disabled(!can_send)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let text = this.composer.read(cx).value();
-                            this.send(text, window, cx);
-                        })),
+                    h_flex().gap_2().items_center().child(
+                        Button::new("send")
+                            .icon(IconName::ArrowUp)
+                            .tooltip("Send message")
+                            .accessibility_label("Send")
+                            .primary()
+                            .rounded_full()
+                            .disabled(!can_send)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let text = this.composer.read(cx).value();
+                                this.send(text, window, cx);
+                            })),
+                    ),
                 )
             });
+
+        let theme = cx.theme();
         v_flex()
             .id("composer")
+            .test_support()
             .w_full()
-            .gap_3()
-            .p_3()
+            .min_w_0()
             .flex_shrink_0()
-            .rounded_xl()
+            .rounded(theme.radius_lg)
             .border_1()
-            .border_color(cx.theme().input)
-            .when(
-                self.composer_focus_handle(cx).is_focused(window),
-                |surface| surface.border_2().border_color(cx.theme().ring),
-            )
-            .bg(cx.theme().background)
-            .shadow_sm()
+            .border_color(if focused { theme.ring } else { theme.border })
+            .bg(theme.muted.opacity(0.5))
+            .when(self.document.is_some(), |this| {
+                this.child(self.render_document_chip(cx))
+            })
             .child(
-                div().id("chat-input").test_support().w_full().child(
-                    Textarea::new(&self.composer)
-                        .appearance(false)
-                        .accessibility_id("chat-input")
-                        .aria_label("Message"),
-                ),
+                div()
+                    .id("chat-input")
+                    .test_support()
+                    .w_full()
+                    .px_4()
+                    .pt_3()
+                    .pb_1()
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .accessibility_id("chat-input")
+                            .aria_label("Message"),
+                    ),
             )
             .child(toolbar)
     }
 
-    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let setup = self.available_models.is_empty() && self.target.is_none();
-        let agent = self.session.mode() == ChatMode::Agent;
-        v_flex()
-            .id("transcript-empty")
-            .test_support()
-            .items_center()
-            .gap_3()
-            .pb_2()
-            .child(gpui_kit::img("brand/openagent-mark.svg").size_12())
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if agent {
-                        "What should we work on?"
+    fn render_document_chip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (icon, label, detail, status) = match self.document.as_ref() {
+            None => return div().into_any_element(),
+            Some(DocumentSlot::Loading { name }) => (
+                gpui_kit::assets::IconName::FileText,
+                format!("Reading {name}"),
+                None,
+                AttachmentStatus::Processing,
+            ),
+            Some(DocumentSlot::Failed(message)) => (
+                gpui_kit::assets::IconName::CircleAlert,
+                "File not attached".to_owned(),
+                Some(message.clone()),
+                AttachmentStatus::Failed,
+            ),
+            Some(DocumentSlot::Ready(document)) => {
+                let pages = match document.pages {
+                    0 => format!("{} characters", document.characters),
+                    1 => "1 page".to_owned(),
+                    count => format!("{count} pages"),
+                };
+                let mut detail = pages;
+                if document.ocr_used {
+                    detail.push_str(" · OCR");
+                }
+                if document.truncated {
+                    detail.push_str(" · first part only");
+                }
+                (
+                    gpui_kit::assets::IconName::FileText,
+                    document.name.clone(),
+                    Some(detail),
+                    AttachmentStatus::Complete,
+                )
+            }
+        };
+        let accessible = match &detail {
+            Some(detail) => format!("{label}, {detail}"),
+            None => label.clone(),
+        };
+        let mut content = AttachmentContent::new().title(AttachmentTitle::new(label));
+        if let Some(detail) = detail {
+            content = content.description(AttachmentDescription::new(detail));
+        }
+        let card = Attachment::new()
+            .id("composer-attachment-card")
+            .status(status)
+            .media(
+                AttachmentMedia::new().child(Icon::new(icon).small().text_color(
+                    if status.is_failed() {
+                        theme.danger
                     } else {
-                        "How can I help?"
-                    }),
+                        theme.muted_foreground
+                    },
+                )),
             )
-            .when(setup, |column| {
-                column.child(
-                    Button::new("setup-provider")
-                        .icon(IconName::Plus)
-                        .label("Connect a provider")
-                        .outline()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenProviders))),
-                )
-            })
-            .when(!setup && self.target.is_none(), |column| {
-                column.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Choose a model to start a conversation."),
-                )
-            })
+            .content(content)
+            .actions(
+                AttachmentActions::new().child(
+                    Button::new("remove-document")
+                        .icon(gpui_kit::assets::IconName::X)
+                        .tooltip("Remove attachment")
+                        .accessibility_label("Remove attachment")
+                        .ghost()
+                        .rounded_full()
+                        .on_click(cx.listener(|this, _, _, cx| this.remove_document(cx))),
+                ),
+            );
+        div()
+            .id("composer-attachment")
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .aria_label(accessible)
+            .mx_3()
+            .mt_3()
+            .min_w_0()
+            .child(card)
+            .into_any_element()
     }
 
-    fn render_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
-        let messages: Arc<Vec<ChatMessage>> = Arc::new(self.session.messages().to_vec());
-        let expanded_tools = self.expanded_tools.clone();
-        let weak_view = cx.entity().downgrade();
+    fn render_welcome(&self, roomy: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let setup = self.available_models.is_empty() && self.target.is_none();
+        let muted = cx.theme().muted_foreground;
 
+        let mut header = EmptyHeader::new()
+            .media(
+                EmptyMedia::new()
+                    .with_variant(gpui_kit::component::empty::EmptyMediaVariant::Icon)
+                    .child(
+                        gpui_kit::img("brand/openagent-mark.svg")
+                            .size_10()
+                            .flex_shrink_0(),
+                    ),
+            )
+            .title(
+                EmptyTitle::new()
+                    .text_2xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child("What should we work on?"),
+            );
+        if roomy {
+            header = header.description(
+                EmptyDescription::new()
+                    .child("Ask a question, research a topic, or attach a file."),
+            );
+        }
+
+        let mut content_column = EmptyContent::new().items_center().gap_3();
+        if setup {
+            content_column = content_column.child(
+                Button::new("setup-provider")
+                    .icon(IconName::Plus)
+                    .label("Connect a provider")
+                    .outline()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenProviders))),
+            );
+        }
+        if !setup && self.target.is_none() {
+            content_column = content_column.child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Choose a model to start a conversation."),
+            );
+        }
+
+        h_flex().w_full().justify_center().px_5().pb_8().child(
+            div()
+                .id("transcript-empty")
+                .test_support()
+                .w_full()
+                .max_w(rems(turn::COLUMN_MAX_WIDTH_REMS))
+                .child(
+                    Empty::new()
+                        .border_0()
+                        .p_0()
+                        .header(header)
+                        .content(content_column),
+                ),
+        )
+    }
+
+    fn render_transcript(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let messages = self.transcript_snapshot();
+        let open = self.open.clone();
+        let weak_view = cx.entity().downgrade();
+        let action: ActivityAction = Arc::new(move |event, window, cx| {
+            let _ = weak_view.update(cx, |this, cx| this.on_activity_event(event, cx));
+            let _ = window;
+        });
+        let fade = cx.theme().background;
         div()
             .id("transcript")
             .role(gpui_kit::Role::List)
@@ -849,37 +1251,89 @@ impl ChatView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(MessageScroller::new(
-                "transcript-scroller",
-                self.scroller.clone(),
-                move |index, _window, cx| {
-                    let Some(message) = messages.get(index) else {
-                        return div().into_any_element();
-                    };
-                    render_message_row(message, index, &expanded_tools, weak_view.clone(), cx)
-                },
-            ))
+            .child(
+                MessageScroller::new(
+                    "transcript-scroller",
+                    self.scroller.clone(),
+                    move |index, window, cx| {
+                        let Some(message) = messages.get(index) else {
+                            return div().into_any_element();
+                        };
+                        turn::render_row(message, &open, &action, window, cx)
+                    },
+                )
+                .with_bottom_fade(fade),
+            )
             .into_any_element()
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let streaming = self.session.is_streaming();
-        let label = match self.session.usage().and_then(TokenUsage::label) {
-            Some(usage) => usage,
-            None if streaming => "Generating…".to_owned(),
-            None => "Ready".to_owned(),
-        };
-
-        h_flex()
+    fn render_live_status(&self, label: String, cx: &gpui_kit::App) -> impl IntoElement {
+        div()
             .id("chat-status")
             .role(gpui_kit::Role::Status)
             .test_support()
             .aria_label(label.clone())
-            .gap_2()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .when(streaming, |this| this.child(Spinner::new().small()))
-            .child(SharedString::from(label))
+            .w_full()
+            .min_w_0()
+            .child(
+                Marker::new()
+                    .loading(!cx.reduce_motion())
+                    .with_loading_style(MarkerLoadingStyle::Spinner)
+                    .content(MarkerContent::new().text(label)),
+            )
+    }
+
+    fn render_transport_error(&self, error: String, cx: &gpui_kit::App) -> impl IntoElement {
+        let _ = cx;
+        div()
+            .id("chat-error")
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .aria_label(error.clone())
+            .w_full()
+            .min_w_0()
+            .child(Alert::error("chat-error-alert", error))
+    }
+
+    fn render_dock(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < window.rem_size() * 44.;
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .id("composer-dock")
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .px(if compact {
+                gpui_kit::rems(0.75).to_pixels(window.rem_size())
+            } else {
+                gpui_kit::rems(1.25).to_pixels(window.rem_size())
+            })
+            .pt_2()
+            .pb_4()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(rems(turn::COLUMN_MAX_WIDTH_REMS))
+                    .min_w_0()
+                    .gap_2()
+                    .when_some(self.live_status(), |column, label| {
+                        column.child(self.render_live_status(label, cx))
+                    })
+                    .when_some(self.transport_error.clone(), |column, error| {
+                        column.child(self.render_transport_error(error, cx))
+                    })
+                    .child(self.render_composer(window, cx))
+                    .when(self.session.messages().is_empty(), |column| {
+                        column.child(
+                            h_flex().w_full().justify_center().child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child("Enter to send   ·   Shift+Enter for a new line"),
+                            ),
+                        )
+                    }),
+            )
     }
 }
 
@@ -887,265 +1341,54 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.session.messages().is_empty();
         let roomy = window.viewport_size().height >= window.rem_size() * 28.;
+        let body = if empty {
+            self.render_welcome(roomy, cx).into_any_element()
+        } else {
+            self.render_transcript(cx)
+        };
+        let dock = self.render_dock(window, cx).into_any_element();
         v_flex()
             .id("chat-section")
             .test_support()
             .size_full()
             .items_center()
-            .px_4()
-            .py_3()
+            .bg(cx.theme().background)
             .child(
                 v_flex()
-                    .h_full()
                     .w_full()
-                    .max_w(gpui_kit::rems(44.))
-                    .gap_3()
+                    .flex_1()
+                    .min_h_0()
                     .justify_center()
-                    .when(empty && roomy, |column| {
-                        column.child(self.render_welcome(cx))
-                    })
-                    .when(!empty, |column| column.child(self.render_transcript(cx)))
-                    .when(
-                        self.session.is_streaming() || self.session.usage().is_some(),
-                        |column| column.child(self.render_status(cx)),
-                    )
-                    .when_some(self.transport_error.clone(), |column, error| {
-                        column.child(
-                            div()
-                                .id("chat-error")
-                                .test_support()
-                                .text_sm()
-                                .text_color(cx.theme().danger)
-                                .child(SharedString::from(error)),
-                        )
-                    })
-                    .child(self.render_composer(window, cx))
-                    .when(empty && roomy, |column| {
-                        column.child(
-                            h_flex()
-                                .justify_center()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Enter to send   ·   Shift+Enter for a new line"),
-                        )
-                    }),
+                    .child(body),
             )
+            .child(dock)
     }
 }
 
-fn render_message_row(
-    message: &ChatMessage,
-    msg_ix: usize,
-    expanded_tools: &HashSet<(String, u32)>,
-    weak_view: gpui_kit::WeakEntity<ChatView>,
-    cx: &gpui_kit::App,
-) -> AnyElement {
-    let is_user = message.role == ChatRole::User;
-    let muted = cx.theme().muted_foreground;
-    let foreground = cx.theme().foreground;
-    let danger = cx.theme().danger;
-    let radius = cx.theme().radius;
-    let row_bg = if is_user {
-        cx.theme().muted
-    } else {
-        cx.theme().background
-    };
-
-    let header = h_flex()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(if is_user { "You" } else { "Assistant" }),
-        )
-        .when(!is_user && !message.content.is_empty(), |this| {
-            this.child(
-                Clipboard::new(SharedString::from(format!("copy:{}", message.id)))
-                    .value(message.content.clone())
-                    .accessibility_label("Copy message"),
-            )
-        });
-
-    let body = if is_user {
-        div()
-            .text_sm()
-            .text_color(foreground)
-            .child(SharedString::from(message.content.clone()))
-            .into_any_element()
-    } else if message.content.is_empty() && message.is_streaming {
-        div()
-            .text_sm()
-            .text_color(muted)
-            .child("…")
-            .into_any_element()
-    } else if message.content.is_empty() {
-        div().into_any_element()
-    } else {
-        let link_view = weak_view.clone();
-        TextView::markdown(
-            SharedString::from(format!("message-body:{}", message.id)),
-            message.content.clone(),
-        )
-        .selectable(true)
-        .on_link_click(move |url, _event, _window, cx| {
-            let url = url.to_string();
-            let _ = link_view.update(cx, |this, cx| {
-                this.open_external_link(&url, cx);
-            });
-        })
-        .into_any_element()
-    };
-
-    v_flex()
-        .id(SharedString::from(format!("message:{}", message.id)))
-        .role(gpui_kit::Role::ListItem)
-        .aria_label(format!(
-            "{} message",
-            if is_user { "User" } else { "Assistant" }
-        ))
-        .test_support()
-        .w_full()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .rounded(radius)
-        .bg(row_bg)
-        .child(header)
-        .child(body)
-        .when(!message.tool_calls.is_empty(), |this| {
-            this.child(
-                v_flex()
-                    .gap_1()
-                    .children(message.tool_calls.iter().map(|tool| {
-                        let expanded = expanded_tools.contains(&(tool.id.clone(), tool.turn));
-                        render_tool_row(tool, msg_ix, expanded, weak_view.clone(), cx)
-                    })),
-            )
-        })
-        .when_some(message.agent_run.clone(), |this, run| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("run-status:{}", message.id)))
-                    .test_support()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(SharedString::from(format!(
-                        "{} · turn {}{}",
-                        run.status.label(),
-                        run.turn,
-                        run.duration_ms
-                            .map(|ms| format!(" · {ms} ms"))
-                            .unwrap_or_default()
-                    ))),
-            )
-        })
-        .when_some(message.error.clone(), |this, error| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("message-error:{}", message.id)))
-                    .test_support()
-                    .text_sm()
-                    .text_color(danger)
-                    .child(SharedString::from(error.message)),
-            )
-        })
-        .into_any_element()
-}
-
-/// One tool row: name, status, and expandable bounded input/output summary.
-fn render_tool_row(
-    tool: &AgentToolCallEntry,
-    msg_ix: usize,
-    expanded: bool,
-    weak_view: gpui_kit::WeakEntity<ChatView>,
-    cx: &gpui_kit::App,
-) -> impl IntoElement {
-    let detail = match (&tool.output, tool.is_error) {
-        (Some(output), Some(true)) => format!("failed: {output}"),
-        (Some(output), _) => format!("done: {output}"),
-        (None, _) => "running…".to_owned(),
-    };
-    let key = (tool.id.clone(), tool.turn);
-    let toggle_label = format!("{} · {}", tool.name, tool.status.label());
-
-    v_flex()
-        .id(SharedString::from(format!(
-            "tool:{}:{}",
-            tool.id, tool.turn
-        )))
-        .test_support()
-        .gap_1()
-        .pl_2()
-        .border_l_2()
-        .border_color(cx.theme().border)
-        .child(
-            h_flex().child(
-                Button::new(SharedString::from(format!(
-                    "tool-toggle:{}:{}",
-                    tool.id, tool.turn
-                )))
-                .label(toggle_label)
-                .ghost()
-                .xsmall()
-                .on_click(move |_, _, cx| {
-                    let key = key.clone();
-                    let _ = weak_view.update(cx, |this, cx| {
-                        this.toggle_tool_detail(key, msg_ix, cx);
-                    });
-                }),
-            ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(truncate(&detail, 240)),
-        )
-        .when(expanded, |this| {
-            let input_text = tool
-                .input
-                .as_ref()
-                .map(|value| truncate(&value.to_string(), 600))
-                .unwrap_or_else(|| "—".to_owned());
-            let output_text = tool
-                .output
-                .as_ref()
-                .map(|value| truncate(&value.to_string(), 600))
-                .unwrap_or_else(|| "—".to_owned());
-            this.child(
-                v_flex()
-                    .id(SharedString::from(format!(
-                        "tool-detail:{}:{}",
-                        tool.id, tool.turn
-                    )))
-                    .test_support()
-                    .gap_1()
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted)
-                    .text_xs()
-                    .child(SharedString::from(format!("Input: {input_text}")))
-                    .child(SharedString::from(format!("Output: {output_text}"))),
-            )
-        })
-}
-
-/// Builds the request for the current mode.
+/// Builds the agent run request.
 ///
-/// Both Chat and Agent send `prompt` on the first turn and `messages` once
-/// history exists, matching the legacy sidecar client contract.
+/// Sends `prompt` on the first turn and `messages` once history exists, with the
+/// agent turn ceiling always applied.
 fn build_request(
     target: &ChatTarget,
     history: &[ChatHistoryMessage],
     prompt: &str,
-    mode: ChatMode,
+    document: Option<&ExtractedDocument>,
 ) -> ChatStreamRequest {
+    let typed = prompt.trim();
+    let content = match document {
+        None => typed.to_owned(),
+        Some(document) if typed.is_empty() => document.model_block(),
+        Some(document) => format!(
+            "{typed}
+
+{}",
+            document.model_block()
+        ),
+    };
     let user_turn = ChatHistoryMessage {
         role: ChatRole::User,
-        content: prompt.trim().to_owned(),
+        content,
     };
 
     let mut request = ChatStreamRequest {
@@ -1154,7 +1397,7 @@ fn build_request(
         system: None,
         prompt: None,
         messages: None,
-        max_turns: None,
+        max_turns: Some(DEFAULT_MAX_TURNS),
         max_duration_ms: None,
         tools: None,
     };
@@ -1167,10 +1410,31 @@ fn build_request(
         request.messages = Some(messages);
     }
 
-    if mode == ChatMode::Agent {
-        request.max_turns = Some(DEFAULT_MAX_TURNS);
-    }
     request
+}
+
+/// Renders a document-extraction failure. A 4xx from the sidecar already
+/// carries a person-readable reason (missing profile, encrypted PDF, no text),
+/// so the machine code prefix is stripped and the reason is shown instead of a
+/// generic HTTP status line.
+fn describe_document_error(error: &TransportError) -> String {
+    use crate::transport::TransportErrorCode;
+    let is_client_error = error
+        .status
+        .is_some_and(|status| (400..500).contains(&status));
+    if error.code == TransportErrorCode::Http && is_client_error {
+        if let Some((prefix, detail)) = error.message.split_once(": ")
+            && !prefix.is_empty()
+            && prefix
+                .chars()
+                .all(|character| character.is_ascii_uppercase() || character == '_')
+            && !detail.trim().is_empty()
+        {
+            return detail.trim().to_owned();
+        }
+        return error.message.clone();
+    }
+    describe_transport_error(error)
 }
 
 /// Renders a transport failure as one short, secret-free sentence.
@@ -1194,16 +1458,6 @@ fn describe_transport_error(error: &TransportError) -> String {
             "The connection dropped before the result was confirmed.".to_owned()
         }
     }
-}
-
-/// Shortens long tool output so one row cannot dominate the transcript.
-fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let mut shortened: String = text.chars().take(limit).collect();
-    shortened.push('…');
-    shortened
 }
 
 fn now_millis() -> u64 {

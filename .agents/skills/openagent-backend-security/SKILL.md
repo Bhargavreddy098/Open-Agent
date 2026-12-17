@@ -9,7 +9,7 @@ license: OpenAgent-Internal
 ## Scope and Non-Scope
 
 - **In scope:** Loopback authentication, origin allowlisting, credential ownership (`HttpSecretVault` ↔ Rust `dev.openagent.desktop` keychain), secret redaction, SSRF prevention, HMAC approval integrity, replay prevention, filesystem/symlink/TOCTOU safety, Docker sandbox containment, prompt-injection boundaries, and fail-closed defaults.
-- **Out of scope:** Rust keychain FFI internals (`apps/desktop/native/src/platform/keychain.rs`) and UI rendering (`gpui-kit-design-guides`).
+- **Out of scope:** Rust keychain FFI internals (`apps/desktop/native/src/platform/secrets/keychain.rs`) and UI rendering (`gpui-kit-design-guides`).
 
 ## Core Engineering Concepts
 
@@ -20,12 +20,12 @@ license: OpenAgent-Internal
 2. **Credential Ownership & Redaction:**
    - Native Rust OS keychain (`dev.openagent.desktop`) is the sole secret store; sidecar reads/writes via authenticated loopback `HttpSecretVault` (`127.0.0.1:<port>`, `redirect: "error"`, `AbortSignal.timeout(10000)`).
    - Wrap keys in `Secret` (`packages/ai/src/core/secret.ts`), reject client payloads containing `apiKey`, `authToken`, `secret`, or `headers.authorization` (`hasForbiddenCredentialFields`), and scrub logs/persistence with `redactText`.
-3. **SSRF & URL Validation (`model-resolver.ts`, `bifrost/client.ts`):**
+3. **SSRF & URL Validation (`agent/model.ts`, `bifrost/client.ts`):**
    - Allow only `https:` or explicit loopback `http:` (`localhost`, `127.0.0.1`, `[::1]`) with empty `username`, `password`, `search`, `hash`, and clean origin paths where required. Disable HTTP redirects (`redirect: "error"`) on internal/management hops.
-4. **Approval Integrity & Replay Prevention (`lifecycle-store.ts`):**
+4. **Approval Integrity & Replay Prevention (`sessions/store.ts`):**
    - Bind each approval to an HMAC-SHA256 fingerprint over canonical JSON of `[workspaceId, sessionId, runId, toolCallId, toolName, args]` using the 32-byte `approval.key`.
    - Enforce expiration (`expiresAt`), single decision transition (`pending -> approved | denied | expired | cancelled`), and reject replay or mismatched tool arguments.
-5. **Filesystem & Docker Sandbox Isolation (`docker-sandbox-backend.ts`, `snapshot-source.ts`, `sandbox-manager.ts`):**
+5. **Filesystem & Docker Sandbox Isolation (`sandbox/docker.ts`, `sandbox/snapshot.ts`, `sandbox/manager.ts`):**
    - `SandboxManager` is the sole sandboxed-command authority (`ARCH-SANDBOX-AUTHORITY`).
    - Verify authorized roots using `lstatSync` + `realpathSync` + `dev`/`ino` identity (`PinnedAuthorizedRoot`) and `SnapshotSource` descriptors to defeat symlink/junction swaps and TOCTOU races.
    - Strip `DOCKER_*` env vars via `DOCKER_CHILD_ENV_ALLOWLIST` so inherited environments cannot redirect the Docker daemon.
@@ -56,5 +56,5 @@ See [references/security-boundaries-and-sandbox.md](references/security-boundari
 ## Authoritative References
 
 - [references/security-boundaries-and-sandbox.md](references/security-boundaries-and-sandbox.md)
-- Security codebase: `apps/sidecar/src/server.ts`, `secret-vault.ts`, `validation.ts`, `lifecycle-store.ts`, `docker-sandbox-backend.ts`, `sandbox-manager.ts`, `snapshot-source.ts`
+- Security codebase: `apps/sidecar/src/server.ts`, `storage/vault.ts`, `agent/request.ts`, `sessions/store.ts`, `sandbox/docker.ts`, `sandbox/manager.ts`, `sandbox/snapshot.ts`
 - OWASP Top 10 & LLM Top 10: https://owasp.org/Top10/ , https://genai.owasp.org/llm-top-10/

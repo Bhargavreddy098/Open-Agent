@@ -1,4 +1,4 @@
-//! Parses raw SSE frames from `/v1/chat/stream` and `/v1/agent/run` into typed
+//! Parses raw SSE frames from `/v1/agent/run` into typed
 //! [`SessionEvent`]s.
 //!
 //! The sidecar sends `event: <type>` with a JSON `data:` payload. Parsing is
@@ -23,6 +23,24 @@ pub fn parse_session_event(event: &SseEvent) -> Option<SessionEvent> {
         "text-delta" => Some(SessionEvent::TextDelta {
             id: text_field(&payload, "id").unwrap_or_default(),
             text: text_field(&payload, "text")?,
+        }),
+        "reasoning-start" => Some(SessionEvent::ReasoningStart {
+            id: text_field(&payload, "id").unwrap_or_else(|| "reasoning-0".to_owned()),
+            turn: number_field(&payload, "turn").map(|value| value as u32),
+        }),
+        "reasoning-delta" => Some(SessionEvent::ReasoningDelta {
+            id: text_field(&payload, "id").unwrap_or_else(|| "reasoning-0".to_owned()),
+            turn: number_field(&payload, "turn").map(|value| value as u32),
+            text: text_field(&payload, "text")?,
+        }),
+        "reasoning-end" => Some(SessionEvent::ReasoningEnd {
+            id: text_field(&payload, "id").unwrap_or_else(|| "reasoning-0".to_owned()),
+            turn: number_field(&payload, "turn").map(|value| value as u32),
+        }),
+        "tool-call-start" => Some(SessionEvent::ToolCallStart {
+            id: text_field(&payload, "id")?,
+            name: text_field(&payload, "name")?,
+            turn: number_field(&payload, "turn").map(|value| value as u32),
         }),
         "finish" => Some(SessionEvent::Finish {
             finish: finish_detail(payload.get("finish")),

@@ -1,6 +1,6 @@
 ---
 name: openagent-bifrost-gateway
-description: Use when modifying Bifrost management APIs, provider catalog, custom providers, upstream keys, scoped virtual keys, model discovery, permission sync, canonical routing IDs, inference resolution, key rotation, revocation, or recovery/reconciliation in apps/sidecar/src/gateway/ or model-resolver.ts.
+description: Use when modifying Bifrost management APIs, provider catalog, custom providers, upstream keys, scoped virtual keys, model discovery, permission sync, canonical routing IDs, inference resolution, key rotation, revocation, or recovery/reconciliation in apps/sidecar/src/gateway/ or agent/model.ts.
 license: OpenAgent-Internal
 ---
 
@@ -8,8 +8,8 @@ license: OpenAgent-Internal
 
 ## Scope and Non-Scope
 
-- **In scope:** `apps/sidecar/src/gateway/` (`catalog-service.ts`, `connection-service.ts`, `connection-contracts.ts`, `connection-schemas.ts`, `connection-store.ts`, `bifrost/*`), `apps/sidecar/src/model-resolver.ts`, `apps/sidecar/src/connection-routes.ts`, and `packages/ai/src/providers/bifrost.ts`.
-- **Out of scope:** OS keychain storage mechanics (`apps/desktop/native/src/platform/vault.rs` & `keychain.rs`), SQLite PRAGMA/transaction fundamentals (`openagent-sqlite-durability`), and Freehand relay/budget ledger (`openagent-freehand-acp`).
+- **In scope:** `apps/sidecar/src/gateway/` (`catalog.ts`, `connections/service.ts`, `connections/contracts.ts`, `connections/schemas.ts`, `connections/store.ts`, `bifrost/*`), `apps/sidecar/src/agent/model.ts`, `apps/sidecar/src/gateway/routes.ts`, and `packages/ai/src/providers/bifrost.ts`.
+- **Out of scope:** OS keychain storage mechanics (`apps/desktop/native/src/platform/secrets/vault.rs` & `keychain.rs`), SQLite PRAGMA/transaction fundamentals (`openagent-sqlite-durability`), and Freehand relay/budget ledger (`openagent-freehand-acp`).
 
 ## Core Engineering Concepts
 
@@ -51,5 +51,5 @@ See [references/bifrost-lifecycle-and-reconciliation.md](references/bifrost-life
 ## Authoritative References
 
 - [references/bifrost-lifecycle-and-reconciliation.md](references/bifrost-lifecycle-and-reconciliation.md)
-- Architecture & specs: `docs/provider-connections.md`, `apps/sidecar/src/gateway/`, `apps/sidecar/src/model-resolver.ts`
+- Architecture & specs: `docs/provider-connections.md`, `apps/sidecar/src/gateway/`, `apps/sidecar/src/agent/model.ts`
 - Bifrost documentation: https://docs.getbifrost.ai/

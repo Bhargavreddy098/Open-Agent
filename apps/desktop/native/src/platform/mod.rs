@@ -11,11 +11,10 @@ pub mod assets;
 pub mod browser;
 pub mod gateway;
 pub mod host;
-pub mod keychain;
+pub mod hound;
 pub mod preferences;
-pub mod supervisor;
-pub mod token;
-pub mod vault;
+pub mod secrets;
+pub mod sidecar;
 
 /// Window title shown in the native title bar.
 pub const WINDOW_TITLE: &str = "OpenAgent";

@@ -1,0 +1,70 @@
+{
+  "capturedAtUtc": "2026-12-17T10:37:31Z",
+  "steps": {
+    "appearanceRadio": {
+      "beforeChecked": false,
+      "darkChecked": true,
+      "afterChecked": true
+    },
+    "shortcuts": {
+      "visible": true,
+      "bounds": {
+        "x": 257.6000061035156,
+        "y": 161.60000610351562,
+        "width": 669.5999755859375,
+        "height": 214.39999389648438
+      }
+    },
+    "settingsBounds": {
+      "x": 253.60000610351562,
+      "y": 157.60000610351562,
+      "width": 677.5999755859375,
+      "height": 856.7999877929688
+    }
+  },
+  "screenshots": [
+    {
+      "ok": true,
+      "path": "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\component-migration-settings-general-dark.png",
+      "width": 1250,
+      "height": 900,
+      "scale": 1.25
+    },
+    {
+      "ok": true,
+      "path": "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\component-migration-settings-providers-dark.png",
+      "width": 1250,
+      "height": 900,
+      "scale": 1.25
+    },
+    {
+      "ok": true,
+      "path": "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\component-migration-settings-connections-dark.png",
+      "width": 1250,
+      "height": 900,
+      "scale": 1.25
+    },
+    {
+      "ok": true,
+      "path": "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\component-migration-settings-web-dark.png",
+      "width": 1250,
+      "height": 900,
+      "scale": 1.25
+    },
+    {
+      "ok": true,
+      "path": "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\component-migration-settings-shortcuts-dark.png",
+      "width": 1250,
+      "height": 900,
+      "scale": 1.25
+    },
+    {
+      "ok": true,
+      "path": "C:\\Users\\bharg\\OneDrive\\Desktop\\Open-Agent-main\\Open-Agent-main\\docs\\gpui-migration\\evidence\\component-migration-chat-light.png",
+      "width": 1250,
+      "height": 900,
+      "scale": 1.25
+    }
+  ],
+  "failures": []
+}

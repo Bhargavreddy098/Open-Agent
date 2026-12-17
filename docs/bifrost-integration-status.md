@@ -57,15 +57,15 @@ Upstream provider (for example TokenRouter)
 | Area | Files |
 | --- | --- |
 | Management API client and boundary validation | `apps/sidecar/src/gateway/bifrost/client.ts`, `schemas.ts`, `providers.ts`, `keys.ts`, `models.ts`, `virtual-keys.ts` |
-| Connection-time egress guard | `apps/sidecar/src/gateway/egress-guard.ts`, `apps/sidecar/test/egress-guard.test.ts`, `apps/sidecar/test/ssrf-runtime.test.ts` |
-| Connection lifecycle, scoped virtual keys, recovery | `apps/sidecar/src/gateway/connection-service.ts`, `connection-contracts.ts`, `connection-schemas.ts` |
-| Connection persistence | `apps/sidecar/src/gateway/connection-store.ts` |
-| HTTP routes | `apps/sidecar/src/connection-routes.ts`, `provider-routes.ts`, `server.ts` |
-| Canonical server-side routing | `apps/sidecar/src/model-resolver.ts` |
+| Connection-time egress guard | `apps/sidecar/src/gateway/egress-guard.ts`, `apps/sidecar/test/gateway/egress-guard.test.ts`, `apps/sidecar/test/gateway/ssrf-runtime.test.ts` |
+| Connection lifecycle, scoped virtual keys, recovery | `apps/sidecar/src/gateway/connections/service.ts`, `connection-contracts.ts`, `connection-schemas.ts` |
+| Connection persistence | `apps/sidecar/src/gateway/connections/store.ts` |
+| HTTP routes | `apps/sidecar/src/gateway/routes.ts`, `provider-routes.ts`, `server.ts` |
+| Canonical server-side routing | `apps/sidecar/src/agent/model.ts` |
 | AI SDK provider | `packages/ai/src/providers/bifrost.ts` |
 | Desktop provider UI | `apps/desktop/native/src/features/providers/connections_view.rs`, `connections.rs` |
 | Desktop runtime readiness UI | `apps/desktop/native/src/features/workspace/mod.rs`, `apps/desktop/native/tests/ui.rs` |
-| Desktop secret vault and host | `apps/desktop/native/src/platform/vault.rs`, `host.rs`, `supervisor.rs` |
+| Desktop secret vault and host | `apps/desktop/native/src/platform/secrets/vault.rs`, `host.rs`, `supervisor.rs` |
 | Managed gateway supervision | `apps/desktop/native/src/platform/gateway.rs`, `gateway/artifact.rs`, `gateway/container.rs`, `gateway/http.rs`, `gateway/state.rs`, `apps/desktop/native/gateway-artifact.json`, `apps/desktop/native/tests/gateway_container.rs` |
 | Governance and related docs | `.agents/skills/openagent-bifrost-gateway/SKILL.md`, `docs/provider-connections.md`, `docs/bifrost-integration-audit.md` |
 
@@ -145,7 +145,7 @@ Use the provider origin in the custom Base URL field, for example `https://api.t
 bun test apps/sidecar/test/bifrost-*.test.ts apps/sidecar/test/provider-*.test.ts
 
 # Live management catalog check (loads local .env first)
-bun test apps/sidecar/test/bifrost-management.live.test.ts
+bun test apps/sidecar/test/gateway/bifrost-management.live.test.ts
 
 # Type and architecture gates
 bun run typecheck
@@ -185,14 +185,14 @@ The current Bifrost code follows the shared repo style defined in `AGENTS.md` an
 - Custom provider URL guidance uses the provider origin and preserves legitimate path prefixes; native and sidecar validators use canonical URL parsing and reject credentials, queries, fragments, malformed hosts, local/private-use hostnames and prohibited IP literals. Sidecar provider updates reject absolute `request_path_overrides`.
 - Every user-endpoint Bifrost provider (custom or Base URL override) receives `proxy_config` pointing at the sidecar-owned HTTP CONNECT egress guard. The guard resolves every hostname at connection time, validates every answer, blocks loopback/private/link-local/unspecified/reserved/CGNAT/documentation/multicast/IPv4-mapped IPv6 and local hostnames, and only dials validated public IP literals. It is re-applied before credential resolution after a restart and fails closed when unavailable.
 - Managed connection records persist `gatewayId = OPENAGENT_GATEWAY_ID`; another managed gateway cannot authorize inference, refresh, rotation, recovery or mutation with them. External scope cannot read or mutate managed records, active external records cannot be reused by a managed gateway, and legacy records lacking `gatewayId` are marked `recovery-required` until explicit recovery cleans up owned keys.
-- Real isolated-container runtime test (`OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/ssrf-runtime.test.ts`) passed against digest-pinned Bifrost v2.6.0: prohibited loopback, mixed DNS, rebind-style and literal loopback destinations produced zero canary connections, an authorized public fixture tunnel discovered models (including prefix preservation `/proxy/v2/v1/models`), and a redirect to a prohibited destination produced zero canary connections.
+- Real isolated-container runtime test (`OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/gateway/ssrf-runtime.test.ts`) passed against digest-pinned Bifrost v2.6.0: prohibited loopback, mixed DNS, rebind-style and literal loopback destinations produced zero canary connections, an authorized public fixture tunnel discovered models (including prefix preservation `/proxy/v2/v1/models`), and a redirect to a prohibited destination produced zero canary connections.
 
 Slice 4 verification runs:
 
 | Command | Result |
 | --- | --- |
-| `bun test apps/sidecar/test/egress-guard.test.ts` | 9 pass, 0 fail, 87 expect |
-| `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/ssrf-runtime.test.ts` | 1 pass, 0 fail, 16 expect |
+| `bun test apps/sidecar/test/gateway/egress-guard.test.ts` | 9 pass, 0 fail, 87 expect |
+| `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/gateway/ssrf-runtime.test.ts` | 1 pass, 0 fail, 16 expect |
 | `bun run --cwd apps/sidecar test` | 170 pass, 8 skip, 0 fail, 1292 expect |
 | `bun run --cwd packages/ai test` | 68 pass, 2 skip, 0 fail, 505 expect |
 | `bun run typecheck` | passed |
@@ -204,11 +204,11 @@ Slice 4 verification runs:
 
 ## Slice 5 Verification Evidence (full live workflow, deterministic startup, release gates)
 
-Opt-in acceptance workflow (`OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1 bun test apps/sidecar/test/bifrost-acceptance.live.test.ts`) passed against an isolated digest-pinned Bifrost v2.6.0 container with temp storage, controlled DNS answers, a local TLS upstream fixture trusted by the container through `SSL_CERT_FILE`, and the real sidecar HTTP routes, egress guard, secret vault, SQLite connection store, and Freehand inference bridge. It verified:
+Opt-in acceptance workflow (`OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1 bun test apps/sidecar/test/gateway/bifrost-acceptance.live.test.ts`) passed against an isolated digest-pinned Bifrost v2.6.0 container with temp storage, controlled DNS answers, a local TLS upstream fixture trusted by the container through `SSL_CERT_FILE`, and the real sidecar HTTP routes, egress guard, secret vault, SQLite connection store, and Freehand inference bridge. It verified:
 
 - Custom provider connect, model discovery, cached model listing and remote refresh through the egress guard.
 - Streaming chat through the real gateway with scoped virtual key auth and no upstream key or virtual key in sidecar responses.
-- Mid-stream client cancellation propagated through the sidecar and Bifrost to the upstream fixture; `apps/sidecar/src/sse.ts` now closes the aborted SSE stream cleanly without closing an already-cancelled controller.
+- Mid-stream client cancellation propagated through the sidecar and Bifrost to the upstream fixture; `apps/sidecar/src/http/sse.ts` now closes the aborted SSE stream cleanly without closing an already-cancelled controller.
 - Sidecar restart against the same gateway identity preserved the connection and re-applied a new egress guard port before inference.
 - Credential rotation removed the old upstream key and virtual key (old virtual key returned 404/401 and the provider key list stayed at one OpenAgent-owned key) while subsequent upstream requests used the rotated key.
 - Freehand inference bridge dispatch through the real gateway reconciled 10 tokens in the run ledger and used the rotated upstream key.
@@ -223,8 +223,8 @@ Slice 5 verification runs:
 
 | Command | Result |
 | --- | --- |
-| `OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1 bun test apps/sidecar/test/bifrost-acceptance.live.test.ts` | 1 pass, 0 fail, 87 expect; ~11.2s |
-| `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/ssrf-runtime.test.ts` | 1 pass, 0 fail, 16 expect |
+| `OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1 bun test apps/sidecar/test/gateway/bifrost-acceptance.live.test.ts` | 1 pass, 0 fail, 87 expect; ~11.2s |
+| `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/gateway/ssrf-runtime.test.ts` | 1 pass, 0 fail, 16 expect |
 | `bun run --cwd apps/sidecar test` | 170 pass, 9 skip, 0 fail, 1292 expect |
 | `bun run --cwd packages/ai test` | 68 pass, 2 skip, 0 fail, 505 expect |
 | `bun run typecheck` | passed for `packages/ai`, `apps/sidecar`, and `scripts` |
@@ -243,14 +243,14 @@ Slice 6 verification runs:
 
 | Command | Result |
 | --- | --- |
-| `bun test apps/sidecar/test/egress-guard.test.ts` | 11 pass, 0 fail, 99 expect |
+| `bun test apps/sidecar/test/gateway/egress-guard.test.ts` | 11 pass, 0 fail, 99 expect |
 | `bun run --cwd apps/sidecar test` | 174 pass, 9 skip, 0 fail, 1320 expect |
 | `bun run --cwd packages/ai test` | 68 pass, 2 skip, 0 fail, 505 expect |
 | `bun run typecheck` | passed for `packages/ai`, `apps/sidecar`, and `scripts` |
 | `bun run lint` | passed lint (145 files), skills (0 violations), architecture (0 fatal, 2 advisory cycles) |
 | `bun test scripts/architecture/architecture.test.ts scripts/skills/skills.test.ts` | 24 pass, 0 fail, 98 expect |
-| `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/ssrf-runtime.test.ts` | 1 pass, 0 fail, 16 expect; ~7.3s |
-| `OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1 bun test apps/sidecar/test/bifrost-acceptance.live.test.ts` | 1 pass, 0 fail, 91 expect; ~10.9s |
+| `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1 bun test apps/sidecar/test/gateway/ssrf-runtime.test.ts` | 1 pass, 0 fail, 16 expect; ~7.3s |
+| `OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1 bun test apps/sidecar/test/gateway/bifrost-acceptance.live.test.ts` | 1 pass, 0 fail, 91 expect; ~10.9s |
 | `cargo fmt --manifest-path apps/desktop/native/Cargo.toml --check` | passed |
 | `cargo clippy --manifest-path apps/desktop/native/Cargo.toml --locked --all-targets -- -D warnings` | passed |
 | `cargo test --manifest-path apps/desktop/native/Cargo.toml --locked --jobs 2` | 156 passed, 0 failed, 1 ignored (opt-in live container test) |

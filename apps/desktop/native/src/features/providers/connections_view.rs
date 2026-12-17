@@ -8,11 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+    form::{Field, Form},
     h_flex,
     input::{Input, InputState},
-    spinner::Spinner,
+    marker::{Marker, MarkerContent},
+    radio::{Radio, RadioGroup},
+    skeleton::Skeleton,
+    tag::{Tag, TagVariant},
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -36,6 +42,7 @@ use crate::platform::preferences::is_valid_alias;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSelected {
     pub connection_id: String,
+    pub provider_id: String,
     pub display_name: String,
     pub model_id: String,
 }
@@ -644,6 +651,7 @@ impl ConnectionsView {
                 for model in models {
                     options.push(ModelOption {
                         connection_id: row.id.clone(),
+                        provider_id: row.provider_id.clone(),
                         provider_name: display_name.clone(),
                         model_id: model.id.clone(),
                     });
@@ -652,6 +660,7 @@ impl ConnectionsView {
                 for model_id in &row.model_ids {
                     options.push(ModelOption {
                         connection_id: row.id.clone(),
+                        provider_id: row.provider_id.clone(),
                         provider_name: display_name.clone(),
                         model_id: model_id.clone(),
                     });
@@ -751,9 +760,11 @@ impl Render for ConnectionsView {
                     div()
                         .id("connections-error-message")
                         .test_support()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(message)),
+                        .w_full()
+                        .child(Alert::error(
+                            "connections-error-message-alert",
+                            SharedString::from(message),
+                        )),
                 )
             })
             .child(self.render_form(cx))
@@ -765,48 +776,58 @@ impl Render for ConnectionsView {
 impl ConnectionsView {
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.state.load {
-            ConnectionsLoad::Idle => v_flex()
+            ConnectionsLoad::Idle => div()
                 .id("connections-idle")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Load the configured connections."),
-                )
-                .child(
-                    Button::new("connections-load")
-                        .label("Load connections")
-                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    Empty::new()
+                        .header(
+                            EmptyHeader::new()
+                                .title(EmptyTitle::new().child("No connections loaded"))
+                                .description(
+                                    EmptyDescription::new()
+                                        .child("Load the configured connections."),
+                                ),
+                        )
+                        .content(
+                            EmptyContent::new().child(
+                                Button::new("connections-load")
+                                    .label("Load connections")
+                                    .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                            ),
+                        ),
                 )
                 .into_any_element(),
-            ConnectionsLoad::Loading => h_flex()
+            ConnectionsLoad::Loading => div()
                 .id("connections-loading")
                 .test_support()
-                .gap_2()
-                .child(Spinner::new().small())
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Loading connections…"),
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Skeleton::new().h_8().w_full())
+                        .child(Skeleton::new().h_8().w_full()),
                 )
                 .into_any_element(),
-            ConnectionsLoad::Failed(message) => v_flex()
+            ConnectionsLoad::Failed(message) => div()
                 .id("connections-error")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(message.clone())),
-                )
-                .child(
-                    Button::new("connections-retry")
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Alert::error(
+                            "connections-error-alert",
+                            SharedString::from(message.clone()),
+                        ))
+                        .child(
+                            Button::new("connections-retry")
+                                .label("Retry")
+                                .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                        ),
                 )
                 .into_any_element(),
             ConnectionsLoad::Loaded(rows) => self.render_rows(rows, cx),
@@ -815,15 +836,18 @@ impl ConnectionsView {
 
     fn render_rows(&self, rows: &[ProviderConnection], cx: &mut Context<Self>) -> AnyElement {
         if rows.is_empty() {
-            return v_flex()
+            return div()
                 .id("connections-empty")
                 .test_support()
-                .gap_2()
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Choose a provider in Providers to add your first connection."),
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child("No connections yet"))
+                            .description(EmptyDescription::new().child(
+                                "Choose a provider in Providers to add your first connection.",
+                            )),
+                    ),
                 )
                 .into_any_element();
         }
@@ -995,12 +1019,13 @@ impl ConnectionsView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(if row.status == "connected" {
-                                cx.theme().success
+                        Tag::new()
+                            .with_variant(if row.status == "connected" {
+                                TagVariant::Success
+                            } else if row.status == "recovery-required" {
+                                TagVariant::Warning
                             } else {
-                                cx.theme().muted_foreground
+                                TagVariant::Secondary
                             })
                             .child(SharedString::from(row.status.clone())),
                     )
@@ -1048,84 +1073,88 @@ impl ConnectionsView {
             } => Some(custom_base_provider.clone()),
             _ => None,
         };
-        let label_color = cx.theme().muted_foreground;
-        let field_label =
-            |label: &'static str| div().text_xs().text_color(label_color).child(label);
-
         let body = if is_delete {
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(if delete_is_custom {
+            Alert::warning(
+                "connection-delete-warning",
+                if delete_is_custom {
                     "This revokes its credentials and permanently removes the provider from OpenAgent and the gateway."
                 } else {
                     "This revokes its credentials and removes the saved connection from OpenAgent."
-                })
-                .into_any_element()
+                },
+            )
+            .into_any_element()
         } else if is_rename {
-            v_flex()
-                .gap_1()
-                .child(field_label("Display name"))
+            Form::vertical()
                 .child(
-                    Input::new(&self.alias_input)
-                        .id("connection-alias")
-                        .aria_label("Display name"),
+                    Field::new().label("Display name").child(
+                        Input::new(&self.alias_input)
+                            .id("connection-alias")
+                            .aria_label("Display name"),
+                    ),
                 )
                 .into_any_element()
         } else if is_custom {
-            v_flex()
-                .gap_2()
+            Form::vertical()
                 .child(
-                    h_flex()
-                        .id("custom-provider-protocol")
-                        .test_support()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(SharedString::from("Protocol"))
-                        .child(self.render_protocol_button(
-                            "openai",
-                            "OpenAI-compatible",
-                            &protocol,
-                            cx,
-                        ))
-                        .child(self.render_protocol_button(
-                            "anthropic",
-                            "Anthropic-compatible",
-                            &protocol,
-                            cx,
-                        )),
+                    Field::new().label("Protocol").child(
+                        RadioGroup::horizontal("custom-provider-protocol-choices")
+                            .selected_index(Some(if protocol.as_deref() == Some("anthropic") {
+                                1
+                            } else {
+                                0
+                            }))
+                            .gap_4()
+                            .child(
+                                Radio::new("custom-protocol:openai")
+                                    .label("OpenAI-compatible")
+                                    .small(),
+                            )
+                            .child(
+                                Radio::new("custom-protocol:anthropic")
+                                    .label("Anthropic-compatible")
+                                    .small(),
+                            )
+                            .on_change(cx.listener(|this, index, _, cx| {
+                                if let FormMode::ConnectCustom {
+                                    custom_base_provider,
+                                } = &mut this.mode
+                                {
+                                    *custom_base_provider = if *index == 1 {
+                                        "anthropic".to_owned()
+                                    } else {
+                                        "openai".to_owned()
+                                    };
+                                    cx.notify();
+                                }
+                            })),
+                    ),
                 )
                 .child(
-                    v_flex().gap_1().child(field_label("Provider ID")).child(
+                    Field::new().label("Provider ID").child(
                         Input::new(&self.custom_id)
                             .id("custom-provider-id")
                             .aria_label("Provider ID"),
                     ),
                 )
                 .child(
-                    v_flex().gap_1().child(field_label("Display name")).child(
+                    Field::new().label("Display name").child(
                         Input::new(&self.custom_name)
                             .id("custom-provider-name")
                             .aria_label("Display name"),
                     ),
                 )
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(field_label("Base URL (provider origin)"))
+                    Field::new()
+                        .label("Base URL (provider origin)")
+                        .description("Use the provider origin, for example https://api.tokenrouter.com. Do not append /v1 unless your provider documents it.")
                         .child(
                             Input::new(&self.custom_base_url)
                                 .id("custom-provider-base-url")
                                 .aria_label("Base URL (provider origin)"),
-                        )
-                        .child(
-                            div().text_xs().child(
-                                "Use the provider origin, for example https://api.tokenrouter.com. Do not append /v1 unless your provider documents it.",
-                            ),
                         ),
                 )
                 .child(
-                    v_flex().gap_1().child(field_label("API key")).child(
+                    Field::new().label("API key").child(
                         Input::new(&self.api_key)
                             .id("connection-api-key")
                             .aria_label("API key"),
@@ -1133,39 +1162,33 @@ impl ConnectionsView {
                 )
                 .into_any_element()
         } else if is_connect {
-            v_flex()
-                .gap_2()
+            Form::vertical()
                 .child(
-                    v_flex().gap_1().child(field_label("API key")).child(
+                    Field::new().label("API key").child(
                         Input::new(&self.api_key)
                             .id("connection-api-key")
                             .aria_label("API key"),
                     ),
                 )
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(field_label("Base URL (provider origin, optional)"))
+                    Field::new()
+                        .label("Base URL (provider origin, optional)")
+                        .description("Leave empty to use the provider default. Overrides use the provider origin, not /v1.")
                         .child(
                             Input::new(&self.custom_base_url)
                                 .id("connection-base-url")
                                 .aria_label("Base URL (provider origin, optional)"),
-                        )
-                        .child(
-                            div().text_xs().child(
-                                "Leave empty to use the provider default. Overrides use the provider origin, not /v1.",
-                            ),
                         ),
                 )
                 .into_any_element()
         } else {
-            v_flex()
-                .gap_1()
-                .child(field_label("API key"))
+            Form::vertical()
                 .child(
-                    Input::new(&self.api_key)
-                        .id("connection-api-key")
-                        .aria_label("API key"),
+                    Field::new().label("API key").child(
+                        Input::new(&self.api_key)
+                            .id("connection-api-key")
+                            .aria_label("API key"),
+                    ),
                 )
                 .into_any_element()
         };
@@ -1210,55 +1233,27 @@ impl ConnectionsView {
             .into_any_element()
     }
 
-    /// One protocol choice for a custom provider.
-    fn render_protocol_button(
-        &self,
-        value: &'static str,
-        label: &'static str,
-        current: &Option<String>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Button::new(SharedString::from(format!("custom-protocol:{value}")))
-            .label(label)
-            .outline()
-            .small()
-            .selected(current.as_deref() == Some(value))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let FormMode::ConnectCustom {
-                    custom_base_provider,
-                } = &mut this.mode
-                {
-                    *custom_base_provider = value.to_owned();
-                    cx.notify();
-                }
-            }))
-    }
-
     fn render_models(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.state.models {
             ModelsState::Idle => div().into_any_element(),
-            ModelsState::Loading => h_flex()
+            ModelsState::Loading => div()
                 .id("models-loading")
                 .test_support()
-                .gap_2()
-                .child(Spinner::new().small())
+                .w_full()
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Loading models…"),
+                    Marker::new()
+                        .loading(true)
+                        .content(MarkerContent::new().text("Loading models…")),
                 )
                 .into_any_element(),
-            ModelsState::Failed(message) => v_flex()
+            ModelsState::Failed(message) => div()
                 .id("models-error")
                 .test_support()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(SharedString::from(message.clone())),
-                )
+                .w_full()
+                .child(Alert::error(
+                    "models-error-alert",
+                    SharedString::from(message.clone()),
+                ))
                 .into_any_element(),
             ModelsState::Loaded {
                 connection_id,
@@ -1299,11 +1294,15 @@ impl ConnectionsView {
                             .child(SharedString::from(format!("Source: {source}"))),
                     )
                     .children(models.iter().map(|model| {
-                        let display_name = self
+                        let matched_row = self
                             .state
                             .rows()
                             .iter()
-                            .find(|row| row.id == *connection_id)
+                            .find(|row| row.id == *connection_id);
+                        let provider_id = matched_row
+                            .map(|row| row.provider_id.clone())
+                            .unwrap_or_else(|| model.provider.clone());
+                        let display_name = matched_row
                             .map(|row| row.display_name.clone())
                             .unwrap_or_else(|| model.provider.clone());
                         let is_connected = self
@@ -1339,6 +1338,7 @@ impl ConnectionsView {
                                     .on_click(cx.listener(move |_this, _, _, cx| {
                                         cx.emit(ModelSelected {
                                             connection_id: conn_id.clone(),
+                                            provider_id: provider_id.clone(),
                                             display_name: display_name.clone(),
                                             model_id: model_id.clone(),
                                         });

@@ -1,40 +1,16 @@
-//! Chat/Agent session state machine.
+//! Conversation session state machine.
 //!
 //! One `ChatSession` owns the transcript, the active request, the active agent
 //! run id, and the streaming status. It is deliberately pure: the view feeds it
 //! parsed stream events and acts on the returned [`SessionEffect`], so the
 //! duplicate-submit, rapid-stop, stale-event, and cancellation rules are tested
-//! without a window.
+//! without a window. Every turn runs through the agent lifecycle.
 
 use crate::contracts::{
-    AgentRunMetadata, AgentRunStatus, AgentRunTerminalStatus, AgentToolCallEntry, ChatMessage,
-    ChatRole, FinishDetail, SidecarSseError, TokenUsage, ToolCallStatus,
+    AgentReasoningEntry, AgentRunMetadata, AgentRunStatus, AgentRunTerminalStatus,
+    AgentToolCallEntry, ChatMessage, ChatRole, ExtractedDocument, FinishDetail, SidecarSseError,
+    TokenUsage, ToolCallStatus,
 };
-
-/// Which endpoint the session talks to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ChatMode {
-    #[default]
-    Chat,
-    Agent,
-}
-
-impl ChatMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            ChatMode::Chat => "Chat",
-            ChatMode::Agent => "Agent",
-        }
-    }
-
-    /// Path of the streaming endpoint for this mode.
-    pub fn stream_path(self) -> &'static str {
-        match self {
-            ChatMode::Chat => "/v1/chat/stream",
-            ChatMode::Agent => "/v1/agent/run",
-        }
-    }
-}
 
 /// Whether a request is currently streaming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,7 +36,7 @@ impl StopReason {
     }
 }
 
-/// A parsed event from the chat or agent SSE stream.
+/// A parsed event from the agent SSE stream.
 ///
 /// Parsing lives with the stream that produced it; the session only reacts to
 /// the typed form, so it never sees raw JSON.
@@ -69,6 +45,24 @@ pub enum SessionEvent {
     TextDelta {
         id: String,
         text: String,
+    },
+    ReasoningStart {
+        id: String,
+        turn: Option<u32>,
+    },
+    ReasoningDelta {
+        id: String,
+        turn: Option<u32>,
+        text: String,
+    },
+    ReasoningEnd {
+        id: String,
+        turn: Option<u32>,
+    },
+    ToolCallStart {
+        id: String,
+        name: String,
+        turn: Option<u32>,
     },
     Finish {
         finish: Option<FinishDetail>,
@@ -132,7 +126,6 @@ pub enum SessionEffect {
 /// its request is still the active one, so a late event from a stopped or
 /// superseded run can never mutate the transcript.
 pub struct ChatSession {
-    mode: ChatMode,
     messages: Vec<ChatMessage>,
     status: SessionStatus,
     /// Identity of the in-flight assistant message, if any.
@@ -145,8 +138,14 @@ pub struct ChatSession {
     has_any_text: bool,
     /// Usage from the latest finished request.
     usage: Option<TokenUsage>,
+    /// Model-facing document text keyed by the user message that attached it,
+    /// so follow-up turns keep the document in history without re-showing it.
+    document_bodies: Vec<(String, String)>,
     /// Monotonic id source; message identity is never positional.
     next_id: u64,
+    /// Bumped on every transcript mutation so a view can cache a snapshot and
+    /// rebuild it only when the conversation actually changed.
+    revision: u64,
 }
 
 impl Default for ChatSession {
@@ -158,7 +157,6 @@ impl Default for ChatSession {
 impl ChatSession {
     pub fn new() -> Self {
         Self {
-            mode: ChatMode::Chat,
             messages: Vec::new(),
             status: SessionStatus::Idle,
             active_request: None,
@@ -166,12 +164,15 @@ impl ChatSession {
             turn_text_started: false,
             has_any_text: false,
             usage: None,
+            document_bodies: Vec::new(),
             next_id: 0,
+            revision: 0,
         }
     }
 
-    pub fn mode(&self) -> ChatMode {
-        self.mode
+    /// Monotonic counter of transcript changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn messages(&self) -> &[ChatMessage] {
@@ -195,18 +196,9 @@ impl ChatSession {
         self.active_request.as_deref() == Some(request_id)
     }
 
-    /// True while a request is in flight; send and mode switch are refused.
+    /// True while a request is in flight; send is refused.
     pub fn is_streaming(&self) -> bool {
         self.status == SessionStatus::Streaming
-    }
-
-    /// Switches mode. Refused mid-stream so an active run keeps its endpoint.
-    pub fn set_mode(&mut self, mode: ChatMode) -> bool {
-        if self.is_streaming() || self.mode == mode {
-            return false;
-        }
-        self.mode = mode;
-        true
     }
 
     /// Clears the transcript and any active request.
@@ -216,6 +208,7 @@ impl ChatSession {
         self.active_request = None;
         self.active_run_id = None;
         self.usage = None;
+        self.revision += 1;
     }
 
     /// Appends a user message and a streaming assistant placeholder, and marks
@@ -231,8 +224,24 @@ impl ChatSession {
         model_id: &str,
         started_at: u64,
     ) -> Option<String> {
+        self.begin_send_with_document(prompt, None, provider_id, model_id, started_at)
+    }
+
+    /// Starts one turn, optionally with a local document the user attached.
+    ///
+    /// The transcript keeps the typed prompt and a chip summary; the model gets
+    /// the prompt followed by the document block, and later turns reuse the
+    /// stored block so follow-up questions still see the document.
+    pub fn begin_send_with_document(
+        &mut self,
+        prompt: &str,
+        document: Option<&ExtractedDocument>,
+        provider_id: &str,
+        model_id: &str,
+        started_at: u64,
+    ) -> Option<String> {
         let prompt = prompt.trim();
-        if self.is_streaming() || prompt.is_empty() {
+        if self.is_streaming() || (prompt.is_empty() && document.is_none()) {
             return None;
         }
 
@@ -246,16 +255,17 @@ impl ChatSession {
             request_id: request_id.clone(),
             started_at,
         };
-        let agent_run = match self.mode {
-            ChatMode::Agent => Some(AgentRunMetadata::starting()),
-            ChatMode::Chat => None,
-        };
-
-        self.messages.push(ChatMessage::user(user_id, prompt));
+        let mut user_message = ChatMessage::user(user_id, prompt);
+        if let Some(document) = document {
+            user_message.attachments.push(document.attachment());
+            self.document_bodies
+                .push((user_message.id.clone(), document.model_block()));
+        }
+        self.messages.push(user_message);
         self.messages.push(ChatMessage::assistant_streaming(
             request_id.clone(),
             metadata,
-            agent_run,
+            Some(AgentRunMetadata::starting()),
         ));
         self.status = SessionStatus::Streaming;
         self.active_request = Some(request_id.clone());
@@ -263,6 +273,7 @@ impl ChatSession {
         self.turn_text_started = false;
         self.has_any_text = false;
         self.usage = None;
+        self.revision += 1;
         Some(request_id)
     }
 
@@ -283,12 +294,34 @@ impl ChatSession {
     pub fn history(&self) -> Vec<crate::contracts::ChatHistoryMessage> {
         self.messages
             .iter()
-            .filter(|message| !message.is_streaming && !message.content.trim().is_empty())
+            .filter(|message| {
+                !message.is_streaming
+                    && (!message.content.trim().is_empty() || !message.attachments.is_empty())
+            })
             .map(|message| crate::contracts::ChatHistoryMessage {
                 role: message.role,
-                content: message.content.clone(),
+                content: self.model_content(message),
             })
             .collect()
+    }
+
+    /// Transcript text plus any attached document block for the model.
+    fn model_content(&self, message: &ChatMessage) -> String {
+        let body = self
+            .document_bodies
+            .iter()
+            .find(|(id, _)| id == &message.id)
+            .map(|(_, body)| body.as_str());
+        match body {
+            None => message.content.clone(),
+            Some(body) if message.content.trim().is_empty() => body.to_owned(),
+            Some(body) => format!(
+                "{}
+
+{body}",
+                message.content
+            ),
+        }
     }
 }
 
@@ -304,9 +337,17 @@ impl ChatSession {
         let Some(index) = self.active_index(request_id) else {
             return SessionEffect::None;
         };
+        self.revision += 1;
 
         match event {
             SessionEvent::TextDelta { text, .. } => self.apply_text(index, &text),
+            SessionEvent::ReasoningStart { id, turn } => {
+                self.apply_reasoning_start(index, id, turn)
+            }
+            SessionEvent::ReasoningDelta { id, turn, text } => {
+                self.apply_reasoning_delta(index, id, turn, &text)
+            }
+            SessionEvent::ReasoningEnd { id, turn } => self.apply_reasoning_end(index, id, turn),
             SessionEvent::Finish { usage, .. } => self.apply_finish(index, usage),
             SessionEvent::Error(error) => self.apply_error(index, error),
             SessionEvent::RunStart {
@@ -316,6 +357,9 @@ impl ChatSession {
                 started_at,
             } => self.apply_run_start(index, run_id, max_turns, max_duration_ms, started_at),
             SessionEvent::TurnStart { turn, run_id } => self.apply_turn_start(index, turn, run_id),
+            SessionEvent::ToolCallStart { id, name, turn } => {
+                self.apply_tool_call_start(index, id, name, turn)
+            }
             SessionEvent::ToolCall {
                 id,
                 name,
@@ -371,8 +415,7 @@ impl ChatSession {
         if text.is_empty() {
             return SessionEffect::None;
         }
-        let insert_break =
-            self.mode == ChatMode::Agent && !self.turn_text_started && self.has_any_text;
+        let insert_break = !self.turn_text_started && self.has_any_text;
         self.turn_text_started = true;
         self.has_any_text = true;
         let message = &mut self.messages[index];
@@ -385,8 +428,11 @@ impl ChatSession {
     }
 
     fn apply_finish(&mut self, index: usize, usage: Option<TokenUsage>) -> SessionEffect {
-        self.usage = usage;
-        self.messages[index].is_streaming = false;
+        self.usage = usage.clone();
+        let message = &mut self.messages[index];
+        message.usage = usage;
+        message.is_streaming = false;
+        finalize_reasoning(&mut message.reasoning_steps);
         self.finish_stream();
         SessionEffect::StreamEnded
     }
@@ -399,6 +445,7 @@ impl ChatSession {
             message.agent_run = Some(run.mark_errored());
         }
         finalize_tools(&mut message.tool_calls, "Stream failed");
+        finalize_reasoning(&mut message.reasoning_steps);
         self.finish_stream();
         SessionEffect::StreamEnded
     }
@@ -453,11 +500,133 @@ impl ChatSession {
         if let (Some(run), Some(turn)) = (message.agent_run.as_mut(), turn) {
             run.turn = turn;
         }
+        finalize_reasoning(&mut message.reasoning_steps);
+        SessionEffect::None
+    }
+
+    fn apply_reasoning_start(
+        &mut self,
+        index: usize,
+        id: String,
+        turn: Option<u32>,
+    ) -> SessionEffect {
+        let message = &mut self.messages[index];
+        let resolved_turn = turn.unwrap_or_else(|| current_turn(message));
+        let already_exists = message
+            .reasoning_steps
+            .iter()
+            .any(|step| step.id == id && step.turn == resolved_turn);
+        if !already_exists {
+            message.reasoning_steps.push(AgentReasoningEntry {
+                id,
+                turn: resolved_turn,
+                text: String::new(),
+                is_complete: false,
+                started_at: now_millis(),
+                finished_at: None,
+                text_offset: message.content.len(),
+            });
+        }
+        SessionEffect::None
+    }
+
+    fn apply_reasoning_delta(
+        &mut self,
+        index: usize,
+        id: String,
+        turn: Option<u32>,
+        text: &str,
+    ) -> SessionEffect {
+        if text.is_empty() {
+            return SessionEffect::None;
+        }
+        let message = &mut self.messages[index];
+        let resolved_turn = turn.unwrap_or_else(|| current_turn(message));
+        match message
+            .reasoning_steps
+            .iter_mut()
+            .find(|step| step.id == id && step.turn == resolved_turn)
+        {
+            Some(existing) => existing.text.push_str(text),
+            None => message.reasoning_steps.push(AgentReasoningEntry {
+                id,
+                turn: resolved_turn,
+                text: text.to_owned(),
+                is_complete: false,
+                started_at: now_millis(),
+                finished_at: None,
+                text_offset: message.content.len(),
+            }),
+        }
+        SessionEffect::None
+    }
+
+    fn apply_reasoning_end(
+        &mut self,
+        index: usize,
+        id: String,
+        turn: Option<u32>,
+    ) -> SessionEffect {
+        let message = &mut self.messages[index];
+        let current = current_turn(message);
+        let finished_at = now_millis();
+        let matched = match turn {
+            Some(turn) => message
+                .reasoning_steps
+                .iter_mut()
+                .find(|step| step.id == id && step.turn == turn),
+            None => message
+                .reasoning_steps
+                .iter_mut()
+                .rev()
+                .find(|step| step.id == id && (!step.is_complete || step.turn == current)),
+        };
+        if let Some(step) = matched {
+            step.is_complete = true;
+            if step.finished_at.is_none() {
+                step.finished_at = Some(finished_at);
+            }
+        }
         SessionEffect::None
     }
 }
 
 impl ChatSession {
+    fn apply_tool_call_start(
+        &mut self,
+        index: usize,
+        id: String,
+        name: String,
+        turn: Option<u32>,
+    ) -> SessionEffect {
+        let message = &mut self.messages[index];
+        let resolved_turn = turn.unwrap_or_else(|| current_turn(message));
+        let exists = message
+            .tool_calls
+            .iter()
+            .any(|tool| tool.id == id && tool.turn == resolved_turn);
+        if !exists {
+            message.tool_calls.push(AgentToolCallEntry {
+                id,
+                turn: resolved_turn,
+                name,
+                input: None,
+                output: None,
+                is_error: None,
+                provider_executed: None,
+                status: ToolCallStatus::Running,
+                started_at: now_millis(),
+                finished_at: None,
+                text_offset: message.content.len(),
+            });
+        }
+        if let Some(run) = message.agent_run.as_mut() {
+            run.status = AgentRunStatus::RunningTools;
+            run.turn = run.turn.max(resolved_turn);
+        }
+        SessionEffect::None
+    }
+
     fn apply_tool_call(
         &mut self,
         index: usize,
@@ -469,28 +638,32 @@ impl ChatSession {
     ) -> SessionEffect {
         let message = &mut self.messages[index];
         let resolved_turn = turn.unwrap_or_else(|| current_turn(message));
-        let entry = AgentToolCallEntry {
-            id: id.clone(),
-            turn: resolved_turn,
-            name,
-            input,
-            output: None,
-            is_error: None,
-            provider_executed,
-            status: ToolCallStatus::Running,
-            started_at: now_millis(),
-            finished_at: None,
-        };
 
-        // A repeated call id within one turn replaces the row; a new turn
-        // appends, so history is never collapsed.
+        // Preserve `started_at` and `text_offset` when `tool-call-start`
+        // already anchored the entry earlier in the stream.
         match message
             .tool_calls
             .iter_mut()
             .find(|tool| tool.id == id && tool.turn == resolved_turn)
         {
-            Some(existing) => *existing = entry,
-            None => message.tool_calls.push(entry),
+            Some(existing) => {
+                existing.name = name;
+                existing.input = input;
+                existing.provider_executed = provider_executed;
+            }
+            None => message.tool_calls.push(AgentToolCallEntry {
+                id,
+                turn: resolved_turn,
+                name,
+                input,
+                output: None,
+                is_error: None,
+                provider_executed,
+                status: ToolCallStatus::Running,
+                started_at: now_millis(),
+                finished_at: None,
+                text_offset: message.content.len(),
+            }),
         }
 
         if let Some(run) = message.agent_run.as_mut() {
@@ -518,6 +691,7 @@ impl ChatSession {
             ToolCallStatus::Complete
         };
         let finished_at = now_millis();
+        let text_offset = message.content.len();
 
         match find_tool_index(&message.tool_calls, &id, turn, current) {
             Some(match_index) => {
@@ -538,6 +712,7 @@ impl ChatSession {
                 status,
                 started_at: finished_at,
                 finished_at: Some(finished_at),
+                text_offset,
             }),
         }
 
@@ -553,8 +728,9 @@ impl ChatSession {
     }
 
     fn apply_run_finish(&mut self, index: usize, fields: RunFinishFields) -> SessionEffect {
-        self.usage = fields.usage;
+        self.usage = fields.usage.clone();
         let message = &mut self.messages[index];
+        message.usage = fields.usage;
         let run_id = fields.run_id.or_else(|| {
             message
                 .agent_run
@@ -593,6 +769,7 @@ impl ChatSession {
             run.finish = fields.finish;
         }
         finalize_tools(&mut message.tool_calls, tool_reason);
+        finalize_reasoning(&mut message.reasoning_steps);
         if let Some(error) = run_error {
             message.error = Some(error);
         }
@@ -620,6 +797,7 @@ impl ChatSession {
                 message.agent_run = Some(run);
             }
             finalize_tools(&mut message.tool_calls, reason.message());
+            finalize_reasoning(&mut message.reasoning_steps);
             if reason == StopReason::Restart {
                 message.error = Some(SidecarSseError {
                     kind: "restart".to_owned(),
@@ -632,6 +810,7 @@ impl ChatSession {
         }
 
         self.finish_stream();
+        self.revision += 1;
         run_id
     }
 
@@ -703,6 +882,17 @@ fn finalize_tools(tool_calls: &mut [AgentToolCallEntry], reason: &str) {
             tool.output = Some(serde_json::json!({ "error": reason }));
         }
         tool.finished_at = Some(finished_at);
+    }
+}
+
+/// Closes any in-flight reasoning segments when a turn, run, or stream settles.
+fn finalize_reasoning(steps: &mut [AgentReasoningEntry]) {
+    let finished_at = now_millis();
+    for step in steps.iter_mut().filter(|step| step.is_in_flight()) {
+        step.is_complete = true;
+        if step.finished_at.is_none() {
+            step.finished_at = Some(finished_at);
+        }
     }
 }
 

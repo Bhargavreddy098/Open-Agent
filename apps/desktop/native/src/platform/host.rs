@@ -18,9 +18,10 @@ use crate::contracts::{
 };
 use crate::platform::gateway::container::ContainerGatewayConfig;
 use crate::platform::gateway::{GatewayLaunchConfig, GatewayStartupPlan, GatewaySupervisor};
-use crate::platform::keychain::{OsKeyringSecretStore, SecretStore};
-use crate::platform::supervisor::{SidecarLaunchConfig, SidecarSupervisor};
-use crate::platform::vault::VaultServer;
+use crate::platform::hound::HoundSupervisor;
+use crate::platform::secrets::keychain::{OsKeyringSecretStore, SecretStore};
+use crate::platform::secrets::vault::VaultServer;
+use crate::platform::sidecar::{SidecarLaunchConfig, SidecarSupervisor};
 
 /// How long a graceful exit waits for the Bun child before giving up.
 const CHILD_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -31,6 +32,9 @@ const GATEWAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long a graceful exit waits for the vault listener to close.
 const VAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long a graceful exit waits for Hound to terminate its process tree.
+const HOUND_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
+
 /// Two worker threads are enough for one child, one listener, and health probes.
 const HOST_WORKER_THREADS: usize = 2;
 
@@ -39,6 +43,9 @@ pub struct HostRuntime {
     runtime: Runtime,
     supervisor: Arc<SidecarSupervisor>,
     gateway: Option<Arc<GatewaySupervisor>>,
+    hound: StdMutex<Option<Arc<HoundSupervisor>>>,
+    start_hound: bool,
+    hound_gateway_host: &'static str,
     vault: StdMutex<Option<Arc<VaultServer>>>,
     connection: StdMutex<Option<SidecarConnection>>,
     status: watch::Sender<HostStatus>,
@@ -47,7 +54,7 @@ pub struct HostRuntime {
 impl HostRuntime {
     /// Starts the host and returns immediately; connection happens in the background.
     pub fn launch(config: SidecarLaunchConfig) -> Result<Arc<Self>, TypedError> {
-        Self::launch_with_startup_plan(config, GatewayStartupPlan::Disabled)
+        Self::launch_with_startup_plan(config, GatewayStartupPlan::Disabled, false)
     }
 
     /// Starts the host with an optional app-owned gateway launch plan.
@@ -59,7 +66,7 @@ impl HostRuntime {
             Some(gateway) => GatewayStartupPlan::Managed(gateway),
             None => GatewayStartupPlan::Disabled,
         };
-        Self::launch_with_startup_plan(config, plan)
+        Self::launch_with_startup_plan(config, plan, false)
     }
 
     /// Starts the host with an explicit managed container gateway (tests/live).
@@ -70,21 +77,26 @@ impl HostRuntime {
         Self::launch_with_startup_plan(
             config,
             GatewayStartupPlan::ManagedContainer(Box::new(gateway)),
+            false,
         )
     }
 
     /// Launches with the launch plan discovered from the running executable.
     pub fn launch_default() -> Result<Arc<Self>, TypedError> {
-        Self::launch_with_startup_plan(
-            SidecarLaunchConfig::resolve()?,
-            GatewayStartupPlan::resolve_default(),
-        )
+        let config = SidecarLaunchConfig::resolve()?;
+        let plan = GatewayStartupPlan::resolve_default();
+        Self::launch_with_startup_plan(config, plan, true)
     }
 
     fn launch_with_startup_plan(
         config: SidecarLaunchConfig,
         gateway_plan: GatewayStartupPlan,
+        start_hound: bool,
     ) -> Result<Arc<Self>, TypedError> {
+        let hound_gateway_host = match &gateway_plan {
+            GatewayStartupPlan::ManagedContainer(_) => "host.docker.internal",
+            _ => "127.0.0.1",
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(HOST_WORKER_THREADS)
             .enable_all()
@@ -147,6 +159,9 @@ impl HostRuntime {
             runtime,
             supervisor: supervisor.clone(),
             gateway: gateway.clone(),
+            hound: StdMutex::new(None),
+            start_hound,
+            hound_gateway_host,
             vault: StdMutex::new(None),
             connection: StdMutex::new(None),
             status: status.clone(),
@@ -240,6 +255,7 @@ impl HostRuntime {
     pub fn shutdown_blocking(&self) {
         let supervisor = self.supervisor.clone();
         let gateway = self.gateway.clone();
+        let hound = self.hound.lock().ok().and_then(|mut slot| slot.take());
         let vault = self.vault.lock().ok().and_then(|slot| slot.clone());
 
         let child_outcome = self.runtime.block_on(async {
@@ -250,6 +266,16 @@ impl HostRuntime {
             Ok(Err(error)) => Some(error.message),
             Err(_) => Some("Timed out waiting for the sidecar to exit".to_owned()),
         };
+
+        let hound_outcome = match hound {
+            Some(hound) => self.runtime.block_on(async {
+                tokio::time::timeout(HOUND_SHUTDOWN_TIMEOUT, hound.shutdown()).await
+            }),
+            None => Ok(()),
+        };
+        if hound_outcome.is_err() {
+            eprintln!("[host] timed out waiting for Hound to stop");
+        }
 
         let gateway_status = match gateway {
             Some(gateway) => {
@@ -349,17 +375,50 @@ impl HostRuntime {
             }
         }
 
-        if let Some(gateway) = self.gateway.clone() {
-            match gateway.start().await {
-                Ok(()) => match gateway.sidecar_env().await {
-                    Ok(env) => self.supervisor.attach_gateway_env(env, true),
+        let gateway = self.gateway.clone();
+        let start_hound = self.start_hound;
+        let hound_gateway_host = self.hound_gateway_host;
+        let gateway_future = async move {
+            let mut env = Vec::new();
+            if let Some(gateway) = gateway {
+                match gateway.start().await {
+                    Ok(()) => match gateway.sidecar_env().await {
+                        Ok(values) => env = values,
+                        Err(error) => {
+                            eprintln!("[host] managed gateway environment unavailable: {error}");
+                        }
+                    },
                     Err(error) => {
-                        eprintln!("[host] managed gateway environment unavailable: {error}");
+                        eprintln!("[host] managed gateway failed to start: {error}");
                     }
-                },
-                Err(error) => {
-                    eprintln!("[host] managed gateway failed to start: {error}");
                 }
+            }
+            env
+        };
+        let hound_future = async move {
+            if !start_hound {
+                return None;
+            }
+            match HoundSupervisor::start_managed(hound_gateway_host).await {
+                Ok(supervisor) => Some(Arc::new(supervisor)),
+                Err(error) => {
+                    eprintln!(
+                        "[host] Hound MCP unavailable: {}",
+                        sanitize_detail(&error.message)
+                    );
+                    None
+                }
+            }
+        };
+        let (gateway_env, hound) = tokio::join!(gateway_future, hound_future);
+        if !gateway_env.is_empty() {
+            self.supervisor.attach_gateway_env(gateway_env, true);
+        }
+        if let Some(hound) = hound {
+            self.supervisor.attach_hound_env(hound.sidecar_env());
+            hound.start_supervision();
+            if let Ok(mut slot) = self.hound.lock() {
+                *slot = Some(hound);
             }
         }
 

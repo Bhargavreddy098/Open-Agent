@@ -14,6 +14,7 @@
     "check:arch": "bun run scripts/architecture/check.ts",
     "desktop:test": "cargo test --manifest-path apps/desktop/native/Cargo.toml --locked",
     "desktop:package": "bun run scripts/package-native-windows.ts",
+    "provision:hound": "bun run scripts/provision-hound.ts",
     "test": "bun test"
   },
   "devDependencies": {

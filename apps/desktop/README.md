@@ -6,19 +6,21 @@ Native Windows desktop client for OpenAgent, built in Rust on [GPUI Kit](https:/
 
 The sidebar collapses to icons when space is limited. On wide windows, use the panel toggle beside OpenAgent to collapse or expand it. New chat clears the current conversation and draft. The app holds one conversation at a time.
 
-Open **Models & providers** to choose a provider. Connect opens the form in **Connections**, where you can also manage existing connections and models. The composer groups Chat and Agent mode, model selection and Send. Press Ctrl+/ to open model selection.
+Open **Models & providers** to choose a provider. Connect opens the form in **Connections**, where you can also manage existing connections and models. The composer holds model selection and Send/Stop. Every message runs through the agent lifecycle, so the assistant can answer directly or use tools when needed. Press Ctrl+/ to open model selection.
 
 Open **Settings** with Ctrl+, to change appearance, check runtime health or review shortcuts. Escape dismisses the top dialog. Your conversation and draft stay in place while Settings is open.
 
 ## What the desktop owns
 
 - `src/platform/host.rs` — `HostRuntime`, composing the loopback vault bridge, the supervised Bun sidecar connection, preferences, OS keychain access, and the validated URL opener.
-- `src/platform/supervisor.rs` — `SidecarSupervisor` child-process lifecycle, readiness probing, health polling, backoff, and shutdown of the `apps/sidecar` Bun runtime.
-- `src/platform/keychain.rs` — Windows Credential Manager persistence under service `dev.openagent.desktop` (account `provider:<providerId>`). Credentials never appear in UI state, preferences, or logs.
-- `src/platform/vault.rs` — loopback HTTP vault bridge handing resolved credentials to the sidecar per session.
+- `src/platform/sidecar.rs` — `SidecarSupervisor` child-process lifecycle, readiness probing, health polling, backoff, and shutdown of the `apps/sidecar` Bun runtime.
+- `src/platform/secrets/keychain.rs` — Windows Credential Manager persistence under service `dev.openagent.desktop` (account `provider:<providerId>`). Credentials never appear in UI state, preferences, or logs.
+- `src/platform/secrets/vault.rs` — loopback HTTP vault bridge handing resolved credentials to the sidecar per session.
 - `src/platform/browser.rs` — `https:`-only `ExternalUrlOpener`.
+- `src/platform/secrets/` — `keychain.rs` (OS keychain), `vault.rs` (vault bridge), `token.rs` (session secrets).
+- `src/platform/gateway/` — managed Bifrost gateway supervision, artifact verification, container ownership, and credentials.
 - `src/transport/` — authenticated loopback HTTP/SSE client for the sidecar.
-- `src/features/` — Chat/Agent, Models & Providers, Settings and Connections views (GPUI Kit components only).
+- `src/features/` — Conversation, Models & Providers, Settings and Connections views (GPUI Kit components only).
 - `assets/` — app icon (`icons/icon.ico`, embedded by `build.rs`), brand mark, 23 provider SVGs, and `LICENSE.txt`.
 
 Nothing under `apps/desktop` imports `@openagent/ai`, speaks provider HTTP, or runs container/sandbox logic; that stays in `apps/sidecar`. See [AGENTS.md](AGENTS.md) for the normative GPUI Kit/Rust guide reading list and [docs/frontend-architecture.md](../../docs/frontend-architecture.md) for the layer catalog.

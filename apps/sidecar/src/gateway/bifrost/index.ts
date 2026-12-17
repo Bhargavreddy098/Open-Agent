@@ -28,3 +28,17 @@ export type {
     BifrostSyncVirtualKeyInput,
 } from "./contracts.ts"
 export { validateProviderBaseURL, validateCustomProviderId, validateCustomBaseProvider, validateKeyId, validateModelPermissions } from "./schemas.ts"
+
+export {
+    HOUND_MCP_CLIENT_NAME,
+    HOUND_MCP_ALLOWED_TOOLS,
+    HOUND_VIRTUAL_KEY_NAME,
+    HOUND_TOOL_EXECUTION_TIMEOUT_SECONDS,
+    BifrostMcpError,
+    bifrostMcpToolName,
+    type BifrostMcpClientSummary,
+    type BifrostCreateMcpClientInput,
+    type BifrostMcpToolCall,
+    type BifrostMcpToolResult,
+    type BifrostCreatedMcpVirtualKey,
+} from "./mcp.ts"

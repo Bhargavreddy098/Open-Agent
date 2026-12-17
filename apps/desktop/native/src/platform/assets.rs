@@ -8,6 +8,31 @@ use std::borrow::Cow;
 use gpui_kit::assets::Assets as KitAssets;
 use gpui_kit::{AssetSource, Result, SharedString};
 
+// These GPUI Kit Lucide icons are outside the default embedded subset.
+const CHAT_ICONS: &[(&str, &[u8])] = &[
+    (
+        "icons/paperclip.svg",
+        include_bytes!("../../assets/icons/paperclip.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
+    (
+        "icons/square-pen.svg",
+        include_bytes!("../../assets/icons/square-pen.svg"),
+    ),
+    (
+        "icons/keyboard.svg",
+        include_bytes!("../../assets/icons/keyboard.svg"),
+    ),
+    (
+        "icons/message-square.svg",
+        include_bytes!("../../assets/icons/message-square.svg"),
+    ),
+    (
+        "icons/sparkles.svg",
+        include_bytes!("../../assets/icons/sparkles.svg"),
+    ),
+];
+
 const BRAND_PREFIX: &str = "brand/";
 const OPENAGENT_MARK_PATH: &str = "brand/openagent-mark.svg";
 
@@ -134,7 +159,7 @@ const PROVIDER_SVGS: &[(&str, &str, &[u8])] = &[
     ),
 ];
 
-const OPENAGENT_MARK_BYTES: &[u8] = include_bytes!("../../assets/openagent-mark.svg");
+const OPENAGENT_MARK_BYTES: &[u8] = include_bytes!("../../assets/brand/openagent-mark.svg");
 
 /// Resolves bundled SVG bytes for a canonical catalog provider ID.
 ///
@@ -190,6 +215,9 @@ impl AssetSource for OpenAgentAssets {
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some((_, bytes)) = CHAT_ICONS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         KitAssets.load(path)
     }
 
@@ -203,6 +231,11 @@ impl AssetSource for OpenAgentAssets {
                 if svg_path.starts_with(path) {
                     results.push(SharedString::from(*svg_path));
                 }
+            }
+        }
+        for (name, _) in CHAT_ICONS {
+            if name.starts_with(path) {
+                results.push(SharedString::from(*name));
             }
         }
         results.sort();

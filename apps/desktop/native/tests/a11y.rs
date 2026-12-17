@@ -104,11 +104,7 @@ fn the_contrast_contract_raises_the_stock_theme_but_never_dims_a_tokens_hue(
 struct NoopChatActions;
 
 impl ChatActions for NoopChatActions {
-    fn start_stream(
-        &self,
-        _request: ChatStreamRequest,
-        _path: &'static str,
-    ) -> Option<StreamHandle> {
+    fn start_stream(&self, _request: ChatStreamRequest) -> Option<StreamHandle> {
         None
     }
 
@@ -243,8 +239,6 @@ fn keyboard_only_navigation_reaches_every_primary_control_with_visible_focus(
     let candidates = [
         "nav-chat",
         "nav-settings",
-        "mode-chat",
-        "mode-agent",
         "model-picker",
         "new-chat",
         "chat-input",
@@ -316,15 +310,21 @@ fn escape_closes_settings_and_returns_focus_to_the_settings_trigger(cx: &mut Tes
         );
 
         // Tab into the Settings controls: Escape must work from there, not
-        // only from the shell's own focus handle.
-        window.press("tab", cx);
-        window.press("tab", cx);
-        window.press("tab", cx);
-        assert_eq!(
-            window.find("appearance-light").focused(),
-            Some(true),
-            "Tab reaches the first Settings control"
-        );
+        // only from the shell's own focus handle. The Settings menu button
+        // count depends on which panels the shell composed, so tab until the
+        // first General control is reached rather than hard-coding a count.
+        let mut reached_control = false;
+        for _ in 0..8 {
+            let focused_radio = ["appearance-light", "appearance-dark", "appearance-system"]
+                .into_iter()
+                .any(|id| window.try_find(id).and_then(|slot| slot.focused()) == Some(true));
+            if focused_radio {
+                reached_control = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(reached_control, "Tab reaches the first Settings control");
 
         window.press("escape", cx);
         window.render_frame(cx);
@@ -404,6 +404,7 @@ fn the_model_picker_trigger_exposes_its_click_action_and_closes_on_a_second_pres
                 chat.set_available_models(
                     vec![ModelOption {
                         connection_id: "conn-1".to_owned(),
+                        provider_id: "openai".to_owned(),
                         provider_name: "OpenAI".to_owned(),
                         model_id: "gpt-4o".to_owned(),
                     }],

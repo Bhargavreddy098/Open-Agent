@@ -19,9 +19,10 @@ use tokio::net::TcpStream;
 
 pub use crate::contracts::ConnectionProvider;
 use crate::contracts::{
-    AgentRunCancelResult, ConnectionInput, DiscoveredModelCatalog, ProviderCatalogEntry,
-    ProviderCatalogResponse, ProviderConnection, ProviderConnectionsResponse, RotateKeyInput,
-    SidecarConnection, SidecarErrorResponse, TypedError, TypedErrorCode, sanitize_detail,
+    AgentRunCancelResult, ConnectionInput, DiscoveredModelCatalog, ExtractedDocument,
+    ProviderCatalogEntry, ProviderCatalogResponse, ProviderConnection, ProviderConnectionsResponse,
+    RotateKeyInput, SidecarConnection, SidecarErrorResponse, TypedError, TypedErrorCode,
+    WebCapabilityStatus, sanitize_detail,
 };
 
 /// Ceiling for one read request/response round trip.
@@ -358,6 +359,73 @@ pub async fn fetch_connections(
 ) -> Result<Vec<ProviderConnection>, TransportError> {
     let raw: ProviderConnectionsResponse = get_json(provider, "/v1/provider-connections").await?;
     validate_connections(raw)
+}
+
+/// Fetches `GET /v1/web/capabilities` and checks the reported shape.
+pub async fn fetch_web_capabilities(
+    provider: &dyn ConnectionProvider,
+) -> Result<WebCapabilityStatus, TransportError> {
+    let status: WebCapabilityStatus = get_json(provider, "/v1/web/capabilities").await?;
+    validate_web_capabilities(status)
+}
+
+/// Reads one user-picked local document through `POST /v1/documents/extract`.
+///
+/// The path is sent as-is; the sidecar validates it, refuses paths inside
+/// OpenAgent's own data, and extracts text inside the managed Hound venv.
+pub async fn extract_document(
+    provider: &dyn ConnectionProvider,
+    path: &str,
+) -> Result<ExtractedDocument, TransportError> {
+    let body = serde_json::json!({ "path": path }).to_string();
+    let document: ExtractedDocument =
+        send_write(provider, "POST", "/v1/documents/extract", Some(&body)).await?;
+    validate_extracted_document(document)
+}
+
+/// Rejects document payloads the sidecar could not have produced.
+pub fn validate_extracted_document(
+    document: ExtractedDocument,
+) -> Result<ExtractedDocument, TransportError> {
+    let content_chars = document.content.chars().count();
+    let invalid = document.name.trim().is_empty()
+        || document.name.len() > 255
+        || document.content.trim().is_empty()
+        || document.characters as usize != content_chars
+        || content_chars > 60_000
+        || document.characters > document.total_characters
+        || document.truncated != (document.total_characters > document.characters)
+        || !(0.0..=1.0).contains(&document.quality_score);
+    if invalid {
+        return Err(TransportError::new(
+            TransportErrorCode::InvalidPayload,
+            "The sidecar returned an unexpected document payload",
+        ));
+    }
+    Ok(document)
+}
+
+/// Rejects capability snapshots the sidecar could not have produced.
+pub fn validate_web_capabilities(
+    status: WebCapabilityStatus,
+) -> Result<WebCapabilityStatus, TransportError> {
+    if status.provider != "hound" || status.engine_version.trim().is_empty() {
+        return Err(TransportError::new(
+            TransportErrorCode::InvalidPayload,
+            "The sidecar returned an unexpected web capability snapshot",
+        ));
+    }
+    if status
+        .profiles
+        .iter()
+        .any(|profile| profile.trim().is_empty() || profile.len() > 32)
+    {
+        return Err(TransportError::new(
+            TransportErrorCode::InvalidPayload,
+            "The sidecar returned an unexpected web capability snapshot",
+        ));
+    }
+    Ok(status)
 }
 
 /// Validates the connections payload against the sidecar contract.
