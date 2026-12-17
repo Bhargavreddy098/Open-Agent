@@ -1,9 +1,12 @@
 import {
   assertValidHostPolicy,
+  createToolchainSecurityPolicy,
   defaultSecurityPolicy,
+  DIGEST_PINNED_IMAGE_PATTERN,
   SandboxBackend,
   SandboxError,
   SandboxErrorCode,
+  type ApprovedWorkspaceApply,
   type CapabilityProbeResult,
   type ExecuteOptions,
   type ProvisionOptions,
@@ -12,7 +15,10 @@ import {
   type SandboxContainerStatus,
   type SandboxExecutionResult,
   type SandboxSecurityPolicy,
+  type WorkspaceDiff,
+  type WorkspaceFileChange,
 } from "./backend.ts"
+import { DockerSandboxBackend, type DockerCliRunner } from "./docker.ts"
 
 interface ActiveRunEntry {
   identity: SandboxContainerIdentity
@@ -31,6 +37,49 @@ interface PendingProvisionEntry {
 }
 
 const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
+
+export interface DockerSandboxManagerOptions {
+  readonly workspaceRoot: string
+  readonly dockerContext: string
+  readonly dockerExecutable?: string
+  readonly dockerConfigDir?: string
+  readonly stagingRoot?: string
+  readonly image?: string
+  readonly policy?: SandboxSecurityPolicy
+  readonly runner?: DockerCliRunner
+  readonly maxSnapshotEntries?: number
+  readonly maxSnapshotBytes?: number
+}
+
+/**
+ * Composition factory for the run sandbox. Uses the digest-pinned toolchain
+ * policy and image by default while preserving the same host isolation flags.
+ */
+export const createDockerSandboxManager = (
+  options: DockerSandboxManagerOptions,
+): SandboxManager => {
+  const basePolicy = options.policy ?? createToolchainSecurityPolicy()
+  const image = options.image ?? basePolicy.image
+  if (!DIGEST_PINNED_IMAGE_PATTERN.test(image)) {
+    throw new SandboxError(
+      SandboxErrorCode.PolicyViolation,
+      `Sandbox image must be pinned by @sha256 digest: ${image}`,
+      "createDockerSandboxManager",
+    )
+  }
+  const policy = Object.freeze({ ...basePolicy, image })
+  const backend = new DockerSandboxBackend(options.dockerContext, {
+    image,
+    authorizedWorkspaceRoot: options.workspaceRoot,
+    ...(options.runner !== undefined ? { runner: options.runner } : {}),
+    ...(options.dockerExecutable !== undefined ? { dockerExecutable: options.dockerExecutable } : {}),
+    ...(options.dockerConfigDir !== undefined ? { dockerConfigDir: options.dockerConfigDir } : {}),
+    ...(options.stagingRoot !== undefined ? { stagingRoot: options.stagingRoot } : {}),
+    ...(options.maxSnapshotEntries !== undefined ? { maxSnapshotEntries: options.maxSnapshotEntries } : {}),
+    ...(options.maxSnapshotBytes !== undefined ? { maxSnapshotBytes: options.maxSnapshotBytes } : {}),
+  })
+  return new SandboxManager(backend, policy)
+}
 
 /**
  * SandboxManager — host-owned lifecycle manager inside the trusted Bun sidecar.
@@ -202,6 +251,37 @@ export class SandboxManager {
       if (err instanceof SandboxError) throw err
       throw new SandboxError(SandboxErrorCode.ExecutionFailed, `Failed to execute command in sandbox: ${String(err)}`, context)
     }
+  }
+
+  async inspectWorkingCopyDiff(runId: string): Promise<WorkspaceDiff> {
+    const entry = this.activeRuns.get(runId)
+    const blocked = this.executionBlock(runId, entry)
+    if (blocked) await blocked
+    if (!entry) {
+      throw new SandboxError(
+        SandboxErrorCode.ContainerNotFound,
+        `No sandbox container found for run ${runId}`,
+        "SandboxManager.inspectWorkingCopyDiff",
+      )
+    }
+    return this.backend.inspectWorkingCopyDiff(entry.identity.containerId)
+  }
+
+  async applyApprovedWorkingCopyChanges(
+    runId: string,
+    approval: ApprovedWorkspaceApply,
+  ): Promise<ReadonlyArray<WorkspaceFileChange>> {
+    const entry = this.activeRuns.get(runId)
+    const blocked = this.executionBlock(runId, entry)
+    if (blocked) await blocked
+    if (!entry) {
+      throw new SandboxError(
+        SandboxErrorCode.ContainerNotFound,
+        `No sandbox container found for run ${runId}`,
+        "SandboxManager.applyApprovedWorkingCopyChanges",
+      )
+    }
+    return this.backend.applyApprovedWorkingCopyChanges(entry.identity.containerId, approval)
   }
 
   private disposedError(runId: string): SandboxError {

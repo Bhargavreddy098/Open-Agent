@@ -101,11 +101,15 @@
       "ownerSymbol": "SandboxManager",
       "ownerLayer": "sidecar",
       "persistence": "none",
-      "consumerContract": "SandboxManager is the sole sandboxed-command authority; not yet wired into the agent run composition",
-      "status": "partial",
+      "consumerContract": "SandboxManager is the sole sandboxed-command authority, wired into AgentRunManager run composition through server configuration; each sandboxed run gets a host-owned writable working copy of a verified snapshot, and changes reach the host workspace only after an approved diff digest applies cleanly.",
+      "status": "implemented",
       "evidence": [
         "apps/sidecar/src/sandbox/manager.ts",
-        "apps/sidecar/test/sandbox/sandbox.test.ts"
+        "apps/sidecar/src/sandbox/docker.ts",
+        "apps/sidecar/src/sandbox/working-copy.ts",
+        "apps/sidecar/test/sandbox/sandbox.test.ts",
+        "apps/sidecar/test/sandbox/working-copy.test.ts",
+        "apps/sidecar/test/agent/sandbox-run.test.ts"
       ]
     },
     {
@@ -119,7 +123,7 @@
       "status": "deferred",
       "evidence": [],
       "deferred": {
-        "reason": "No workspace runtime; only sandbox workspacePath/snapshot-source.",
+        "reason": "Sandbox working copy, diff inspection and approved apply exist inside the sandbox seam; a file-tool workspace runtime and desktop diff/apply consumer do not exist yet.",
         "accountableOwner": "Sidecar maintainers",
         "reviewTrigger": "First file-editing tool",
         "targetFoundation": "Workspace foundation"

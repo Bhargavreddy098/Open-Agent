@@ -143,11 +143,11 @@ describe("Feature 007 Sandbox Offline Security & Lifecycle Tests", () => {
     expect(args).not.toContain("seccomp=unconfined")
     expect(args.join(" ")).not.toContain("/var/run/docker.sock")
 
-    // The workspace is mounted through --mount (not -v) and is read-only.
+    // The workspace is mounted through --mount (not -v) as a writable working copy.
     const mountArg = args[args.indexOf("--mount") + 1] ?? ""
     expect(mountArg).toContain("type=bind")
     expect(mountArg).toContain("target=/workspace")
-    expect(mountArg).toContain("readonly")
+    expect(mountArg).not.toContain("readonly")
     expect(args).not.toContain("-v")
     // Swap must be capped at the memory limit.
     expect(args[args.indexOf("--memory-swap") + 1]).toBe(
@@ -321,10 +321,10 @@ describe("Feature 007 Sandbox Offline Security & Lifecycle Tests", () => {
       code: SandboxErrorCode.EngineUnavailable,
     })
 
-    // Post-provision inspection rejecting writable mount triggers immediate cleanup
+    // Post-provision inspection rejecting a read-only working copy mount triggers immediate cleanup
     const docker = new FakeDocker()
     docker.inspectPatch = (container) => {
-      container.mountReadOnly = false
+      container.mountReadOnly = true
     }
     const badMountManager = new SandboxManager(makeBackend(root, docker), policy)
     await badMountManager.initialize()

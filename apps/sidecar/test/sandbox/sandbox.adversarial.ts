@@ -469,7 +469,7 @@ findings.push(
       const docker = new FakeDocker()
       docker.failRemove = true
       docker.inspectPatch = (container) => {
-        container.mountReadOnly = false
+        container.mountReadOnly = true
       }
       const backend = makeBackend(root, docker)
       let message = ""

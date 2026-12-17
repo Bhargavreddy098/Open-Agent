@@ -8,6 +8,14 @@ export const PINNED_ALPINE_IMAGE =
 export const PINNED_ALPINE_IMAGE_ID =
   "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd"
 
+/**
+ * Digest-pinned Debian toolchain image built from `toolchain.Dockerfile`
+ * (bash, git, python3, ripgrep, jq, sed, awk, coreutils, node, bun, UID/GID 1000).
+ * `PINNED_ALPINE_IMAGE` stays for the existing minimal runtime security tests.
+ */
+export const PINNED_TOOLCHAIN_IMAGE =
+  "openagent-sandbox-toolchain@sha256:1f92b2fc3984a714934b890afbe2ad937a1b499fd5dc6ce3a76f1b360fd55a4c"
+
 export const DIGEST_PINNED_IMAGE_PATTERN =
   /^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$/
 
@@ -73,6 +81,16 @@ export const createHostSecurityPolicy = (): SandboxSecurityPolicy =>
   })
 
 /**
+ * Digest-pinned toolchain policy for run composition. Same isolation flags as the
+ * minimal runtime policy; only the digest-pinned image changes.
+ */
+export const createToolchainSecurityPolicy = (): SandboxSecurityPolicy =>
+  Object.freeze({
+    ...createHostSecurityPolicy(),
+    image: PINNED_TOOLCHAIN_IMAGE,
+  })
+
+/**
  * Default security policy — maximal isolation, frozen at runtime.
  */
 export const defaultSecurityPolicy: SandboxSecurityPolicy = createHostSecurityPolicy()
@@ -126,6 +144,25 @@ export interface ProvisionResult {
   readonly identity: SandboxContainerIdentity
   readonly endpoint: string
   readonly readyToken?: string
+}
+
+export type WorkspaceFileChangeKind = "added" | "modified" | "deleted"
+
+export interface WorkspaceFileChange {
+  readonly path: string
+  readonly kind: WorkspaceFileChangeKind
+  readonly size: number
+  readonly sha256: string
+}
+
+export interface WorkspaceDiff {
+  readonly runId: string
+  readonly digest: string
+  readonly files: ReadonlyArray<WorkspaceFileChange>
+}
+
+export interface ApprovedWorkspaceApply {
+  readonly diffDigest: string
 }
 
 export enum SandboxErrorCode {
@@ -294,4 +331,26 @@ export abstract class SandboxBackend {
   abstract verifyCapabilities(): Promise<CapabilityProbeResult[]>
 
   abstract isAvailable(): Promise<boolean>
+
+  async inspectWorkingCopyDiff(containerId: string): Promise<WorkspaceDiff> {
+    void containerId
+    throw new SandboxError(
+      SandboxErrorCode.PolicyViolation,
+      "Sandbox backend does not support working copy diff inspection",
+      "SandboxBackend.inspectWorkingCopyDiff",
+    )
+  }
+
+  async applyApprovedWorkingCopyChanges(
+    containerId: string,
+    approval: ApprovedWorkspaceApply,
+  ): Promise<ReadonlyArray<WorkspaceFileChange>> {
+    void containerId
+    void approval
+    throw new SandboxError(
+      SandboxErrorCode.PolicyViolation,
+      "Sandbox backend does not support approved working copy apply",
+      "SandboxBackend.applyApprovedWorkingCopyChanges",
+    )
+  }
 }

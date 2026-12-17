@@ -12,6 +12,7 @@ import {
   SandboxBackend,
   SandboxError,
   SandboxErrorCode,
+  type ApprovedWorkspaceApply,
   type CapabilityProbeResult,
   type ExecuteOptions,
   type ProvisionOptions,
@@ -20,17 +21,20 @@ import {
   type SandboxContainerStatus,
   type SandboxExecutionResult,
   type SandboxSecurityPolicy,
+  type WorkspaceDiff,
+  type WorkspaceFileChange,
 } from "./backend.ts"
 import { openSnapshotRoot, type SnapshotSource } from "./snapshot.ts"
+import { applyApprovedWorkspaceChanges, computeWorkspaceDiff } from "./working-copy.ts"
 
 const CONTEXT_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const CONTAINER_ID_PATTERN = /^agent-run-[a-zA-Z0-9_-]{4,96}$/
 const TRUNCATION_NOTICE = "\n[output truncated]"
 
-/** Host-owned staging directory for immutable workspace snapshots. */
+/** Host-owned staging directory for verified baseline snapshots and writable working copies. */
 const SNAPSHOT_ROOT_DIRECTORY = "openagent-sandbox-snapshots"
-/** Marker the container must echo back before a snapshot is trusted. */
+/** Marker the container must echo back before a working copy is trusted. */
 const SNAPSHOT_NONCE_FILE = ".openagent-snapshot-nonce"
 const DEFAULT_MAX_SNAPSHOT_ENTRIES = 4096
 const DEFAULT_MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
@@ -191,15 +195,25 @@ interface DockerContainerInspect {
   readonly Mounts?: ReadonlyArray<DockerMountInspect>
 }
 
+interface OwnedWorkspace {
+  readonly rootDir: string
+  readonly baselineDir: string
+  readonly workingDir: string
+  readonly requestedPath: string
+  readonly canonicalTarget: string
+}
+
 interface OwnedContainer {
   readonly createdAt: number
   readonly policy: SandboxSecurityPolicy
-  readonly snapshotDir: string | undefined
+  readonly runId: string
+  readonly workspace: OwnedWorkspace | undefined
 }
 
 interface WorkspaceSnapshot {
   readonly rootDir: string
-  readonly workspaceDir: string
+  readonly baselineDir: string
+  readonly workingDir: string
   readonly nonce: string
 }
 
@@ -679,11 +693,11 @@ export class DockerSandboxBackend extends SandboxBackend {
 
   /**
    * Build the exact argument vector for `docker run` without executing it.
-   * The mount source is always an immutable snapshot under host control.
+   * The mount source is always a host-owned writable working copy, never the host project.
    */
   buildCreateArgs(
     containerId: string,
-    snapshotWorkspace: string,
+    workingCopyPath: string,
     policy: SandboxSecurityPolicy,
   ): ReadonlyArray<string> {
     assertValidHostPolicy(policy, "DockerSandboxBackend.buildCreateArgs")
@@ -701,17 +715,17 @@ export class DockerSandboxBackend extends SandboxBackend {
         "DockerSandboxBackend.buildCreateArgs",
       )
     }
-    if (!path.isAbsolute(snapshotWorkspace)) {
+    if (!path.isAbsolute(workingCopyPath)) {
       throw new SandboxError(
         SandboxErrorCode.PolicyViolation,
-        `Workspace snapshot must be an absolute path: ${snapshotWorkspace}`,
+        `Workspace working copy must be an absolute path: ${workingCopyPath}`,
         "DockerSandboxBackend.buildCreateArgs",
       )
     }
-    if (snapshotWorkspace.includes(",") || snapshotWorkspace.includes("\0")) {
+    if (workingCopyPath.includes(",") || workingCopyPath.includes("\0")) {
       throw new SandboxError(
         SandboxErrorCode.PolicyViolation,
-        "Workspace snapshot path contains a forbidden character",
+        "Workspace working copy path contains a forbidden character",
         "DockerSandboxBackend.buildCreateArgs",
       )
     }
@@ -745,7 +759,7 @@ export class DockerSandboxBackend extends SandboxBackend {
       "--workdir",
       this.workspaceMountPath,
       "--mount",
-      `type=bind,source=${snapshotWorkspace},target=${this.workspaceMountPath},readonly`,
+      `type=bind,source=${workingCopyPath},target=${this.workspaceMountPath}`,
       this.containerImage,
       "/bin/sh",
       "-c",
@@ -848,11 +862,18 @@ export class DockerSandboxBackend extends SandboxBackend {
     this.activeContainers.set(containerId, {
       createdAt: Date.now(),
       policy: options.policy,
-      snapshotDir: snapshot.rootDir,
+      runId: options.runId,
+      workspace: {
+        rootDir: snapshot.rootDir,
+        baselineDir: snapshot.baselineDir,
+        workingDir: snapshot.workingDir,
+        requestedPath: options.workspacePath,
+        canonicalTarget,
+      },
     })
 
     try {
-      const createArgs = this.buildCreateArgs(containerId, snapshot.workspaceDir, options.policy)
+      const createArgs = this.buildCreateArgs(containerId, snapshot.workingDir, options.policy)
       // Let Docker finish creation before removal so the daemon cannot create a late container.
       const startRes = await this.runDockerCli(createArgs, 30_000, {
         maxOutputBytes: options.policy.maxOutputBytes,
@@ -957,9 +978,11 @@ export class DockerSandboxBackend extends SandboxBackend {
   }
 
   /**
-   * Copy the authorized workspace into a host-owned snapshot directory. The container
-   * only ever mounts this snapshot, so a directory swap in the authorized root cannot
-   * redirect what the daemon mounts.
+   * Copy the authorized workspace into an immutable baseline snapshot, then
+   * clone that host-owned snapshot into a writable working copy. The container
+   * only ever mounts the working copy, so a directory swap in the authorized
+   * root cannot redirect what the daemon mounts and the host project is never
+   * mounted read-write.
    */
   private async stageWorkspaceSnapshot(
     requestedWorkspacePath: string,
@@ -967,16 +990,15 @@ export class DockerSandboxBackend extends SandboxBackend {
   ): Promise<WorkspaceSnapshot> {
     const base = await this.ensureStagingRoot()
     const rootDir = await fs.mkdtemp(path.join(base, "snapshot-"))
-    const workspaceDir = path.join(rootDir, "workspace")
-    // The staging root is host-private (0700); entries inside only need to be
-    // traversable by the non-root container user.
+    const baselineDir = path.join(rootDir, "baseline")
+    const workingDir = path.join(rootDir, "working")
     const nonce = randomUUID()
 
     try {
-      await fs.mkdir(workspaceDir, { recursive: true, mode: 0o755 })
+      await fs.mkdir(baselineDir, { recursive: true, mode: 0o755 })
       this.assertPinnedAuthorizedRoot()
       try {
-        await this.copySnapshotTree(canonicalTarget, workspaceDir)
+        await this.copySnapshotTree(canonicalTarget, baselineDir)
       } catch (err: unknown) {
         if (err instanceof SandboxError) throw err
         throw new SandboxError(
@@ -986,7 +1008,16 @@ export class DockerSandboxBackend extends SandboxBackend {
         )
       }
       this.assertPinnedAuthorizedRoot()
-      await fs.writeFile(path.join(workspaceDir, SNAPSHOT_NONCE_FILE), nonce, {
+      if (process.platform !== "win32") {
+        await this.setReadOnlyTree(baselineDir)
+      }
+      const rootLease = this.openPinnedRoot()
+      try {
+        await this.copyTrustedTree(baselineDir, workingDir, true)
+      } finally {
+        rootLease.close()
+      }
+      await fs.writeFile(path.join(workingDir, SNAPSHOT_NONCE_FILE), nonce, {
         encoding: "utf8",
         mode: 0o644,
       })
@@ -1000,23 +1031,100 @@ export class DockerSandboxBackend extends SandboxBackend {
       if (normalizeForContainment(recheck.canonicalTarget) !== normalizeForContainment(canonicalTarget)) {
         throw new SandboxError(
           SandboxErrorCode.PolicyViolation,
-          "Workspace changed while the sandbox snapshot was being created",
+          "Workspace changed while the sandbox working copy was being created",
           "DockerSandboxBackend.stageWorkspaceSnapshot",
         )
       }
 
-      const resolvedSnapshot = stripWindowsExtendedPrefix(await fs.realpath(workspaceDir))
-      if (!isContainedPath(base, resolvedSnapshot)) {
+      const resolvedBaseline = stripWindowsExtendedPrefix(await fs.realpath(baselineDir))
+      const resolvedWorking = stripWindowsExtendedPrefix(await fs.realpath(workingDir))
+      if (!isContainedPath(base, resolvedBaseline) || !isContainedPath(base, resolvedWorking)) {
         throw new SandboxError(
           SandboxErrorCode.PolicyViolation,
-          "Workspace snapshot escaped the staging root",
+          "Workspace working copy escaped the staging root",
           "DockerSandboxBackend.stageWorkspaceSnapshot",
         )
       }
-      return { rootDir, workspaceDir: resolvedSnapshot, nonce }
+      return { rootDir, baselineDir: resolvedBaseline, workingDir: resolvedWorking, nonce }
     } catch (err: unknown) {
       await this.purgeSnapshot(rootDir)
       throw err
+    }
+  }
+
+  private async setReadOnlyTree(directory: string): Promise<void> {
+    const entries = await fs.readdir(directory)
+    for (const name of entries) {
+      const fullPath = path.join(directory, name)
+      const stat = await fs.lstat(fullPath)
+      if (stat.isDirectory()) {
+        await this.setReadOnlyTree(fullPath)
+        await fs.chmod(fullPath, 0o555)
+      } else if (stat.isFile()) {
+        await fs.chmod(fullPath, 0o444)
+      }
+    }
+    await fs.chmod(directory, 0o555)
+  }
+
+  private async copyTrustedTree(sourceDir: string, targetDir: string, makeWritable: boolean): Promise<void> {
+    const context = "DockerSandboxBackend.copyTrustedTree"
+    let entries = 0
+    let bytes = 0
+    await fs.mkdir(targetDir, { recursive: true, mode: 0o777 })
+    if (makeWritable && process.platform !== "win32") {
+      await fs.chmod(targetDir, 0o777)
+    }
+    const walk = async (source: string, target: string): Promise<void> => {
+      const children = await fs.readdir(source)
+      for (const name of children) {
+        if (name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0")) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot contains an invalid entry name", context)
+        }
+        entries += 1
+        if (entries > this.maxSnapshotEntries) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot exceeds the entry limit", context)
+        }
+        const sourcePath = path.join(source, name)
+        const targetPath = path.join(target, name)
+        const stat = await fs.lstat(sourcePath)
+        if (stat.isSymbolicLink()) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot contains a symbolic link", context)
+        }
+        if (stat.isDirectory()) {
+          await fs.mkdir(targetPath, { mode: 0o777 })
+          if (makeWritable && process.platform !== "win32") {
+            await fs.chmod(targetPath, 0o777)
+          }
+          await walk(sourcePath, targetPath)
+          continue
+        }
+        if (!stat.isFile()) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot contains an unsupported entry", context)
+        }
+        bytes += stat.size
+        if (bytes > this.maxSnapshotBytes) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot exceeds the byte limit", context)
+        }
+        const content = await fs.readFile(sourcePath)
+        if (content.length !== stat.size) {
+          throw new SandboxError(SandboxErrorCode.PolicyViolation, "Workspace snapshot file changed", context)
+        }
+        await fs.writeFile(targetPath, content, { mode: makeWritable ? 0o666 : 0o644, flag: "wx" })
+        if (makeWritable && process.platform !== "win32") {
+          await fs.chmod(targetPath, 0o666)
+        }
+      }
+    }
+    try {
+      await walk(sourceDir, targetDir)
+    } catch (err: unknown) {
+      if (err instanceof SandboxError) throw err
+      throw new SandboxError(
+        SandboxErrorCode.PolicyViolation,
+        `Workspace working copy could not be created: ${String(err)}`,
+        context,
+      )
     }
   }
 
@@ -1193,15 +1301,24 @@ export class DockerSandboxBackend extends SandboxBackend {
     const mounts = info.Mounts ?? []
     const bindMounts = mounts.filter((mount) => mount.Type === "bind")
     const workspaceMount = bindMounts[0]
+    const mountSource = workspaceMount?.Source ?? ""
+    const sourceInsideHostRoot =
+      mountSource.length > 0 && isContainedPath(this.pinnedRoot.canonicalRoot, mountSource)
+    const sourceMatchesWorkingCopy =
+      mountSource.length > 0 &&
+      normalizeForContainment(mountSource) === normalizeForContainment(snapshot.workingDir)
     if (
       bindMounts.length !== 1 ||
       workspaceMount === undefined ||
       workspaceMount.Destination !== this.workspaceMountPath ||
-      workspaceMount.RW !== false
+      workspaceMount.RW !== true ||
+      mountSource.length === 0 ||
+      sourceInsideHostRoot ||
+      (process.platform !== "win32" && !sourceMatchesWorkingCopy)
     ) {
       throw new SandboxError(
         SandboxErrorCode.PolicyViolation,
-        `Container ${containerId} must expose exactly one read-only workspace bind mount`,
+        `Container ${containerId} must expose exactly one writable host-owned working copy bind mount`,
         "DockerSandboxBackend.verifyProvisionedContainer",
       )
     }
@@ -1229,9 +1346,13 @@ export class DockerSandboxBackend extends SandboxBackend {
       )
     }
     try {
-      await fs.rm(path.join(snapshot.workspaceDir, SNAPSHOT_NONCE_FILE), { force: true })
+      await fs.rm(path.join(snapshot.workingDir, SNAPSHOT_NONCE_FILE), { force: true })
     } catch (rmErr: unknown) {
-      void rmErr
+      throw new SandboxError(
+        SandboxErrorCode.ProvisionFailed,
+        `Failed to remove snapshot nonce from working copy: ${rmErr instanceof Error ? rmErr.message : String(rmErr)}`,
+        "DockerSandboxBackend.verifyProvisionedContainer",
+      )
     }
 
     // Prove seccomp is active for this container rather than trusting policy text.
@@ -1474,14 +1595,14 @@ export class DockerSandboxBackend extends SandboxBackend {
         containerId,
       )
     }
-    if (owned.snapshotDir !== undefined) {
+    if (owned.workspace !== undefined) {
       try {
-        await this.purgeSnapshot(owned.snapshotDir)
+        await this.purgeSnapshot(owned.workspace.rootDir)
       } catch (err: unknown) {
         this.leakedContainers.add(containerId)
         throw new SandboxError(
           SandboxErrorCode.ExecutionFailed,
-          `Failed to purge snapshot for container ${containerId}: ${String(err)}`,
+          `Failed to purge working copy for container ${containerId}: ${String(err)}`,
           "DockerSandboxBackend.dispose",
           containerId,
         )
@@ -1490,6 +1611,63 @@ export class DockerSandboxBackend extends SandboxBackend {
     this.leakedContainers.delete(containerId)
     this.activeContainers.delete(containerId)
     this.retiredContainers.add(containerId)
+  }
+
+  override async inspectWorkingCopyDiff(containerId: string): Promise<WorkspaceDiff> {
+    const owned = this.assertOwnedContainer(containerId, "DockerSandboxBackend.inspectWorkingCopyDiff")
+    if (this.invalidatedContainers.has(containerId)) {
+      throw new SandboxError(SandboxErrorCode.Disposed, `Sandbox container ${containerId} has been invalidated`)
+    }
+    const workspace = owned.workspace
+    if (workspace === undefined) {
+      throw new SandboxError(
+        SandboxErrorCode.PolicyViolation,
+        `Sandbox container ${containerId} has no working copy`,
+        "DockerSandboxBackend.inspectWorkingCopyDiff",
+      )
+    }
+    return computeWorkspaceDiff({
+      runId: owned.runId,
+      baselineDir: workspace.baselineDir,
+      workingDir: workspace.workingDir,
+      limits: { maxEntries: this.maxSnapshotEntries, maxBytes: this.maxSnapshotBytes },
+    })
+  }
+
+  override async applyApprovedWorkingCopyChanges(
+    containerId: string,
+    approval: ApprovedWorkspaceApply,
+  ): Promise<ReadonlyArray<WorkspaceFileChange>> {
+    const context = "DockerSandboxBackend.applyApprovedWorkingCopyChanges"
+    const owned = this.assertOwnedContainer(containerId, context)
+    if (this.invalidatedContainers.has(containerId)) {
+      throw new SandboxError(SandboxErrorCode.Disposed, `Sandbox container ${containerId} has been invalidated`)
+    }
+    const workspace = owned.workspace
+    if (workspace === undefined) {
+      throw new SandboxError(SandboxErrorCode.PolicyViolation, `Sandbox container ${containerId} has no working copy`, context)
+    }
+    this.assertPinnedAuthorizedRoot()
+    const current = await authorizeWorkspaceDirectory(
+      workspace.requestedPath,
+      this.pinnedRoot.configuredPath,
+      context,
+    )
+    if (normalizeForContainment(current.canonicalTarget) !== normalizeForContainment(workspace.canonicalTarget)) {
+      throw new SandboxError(
+        SandboxErrorCode.PolicyViolation,
+        "Workspace changed after the sandbox working copy was created",
+        context,
+      )
+    }
+    return applyApprovedWorkspaceChanges({
+      runId: owned.runId,
+      baselineDir: workspace.baselineDir,
+      workingDir: workspace.workingDir,
+      hostWorkspaceDir: workspace.canonicalTarget,
+      approval,
+      limits: { maxEntries: this.maxSnapshotEntries, maxBytes: this.maxSnapshotBytes },
+    })
   }
 
   async verifyCapabilities(): Promise<CapabilityProbeResult[]> {
@@ -1697,7 +1875,8 @@ export class DockerSandboxBackend extends SandboxBackend {
     this.activeContainers.set(containerId, {
       createdAt: Date.now(),
       policy: defaultSecurityPolicy,
-      snapshotDir: undefined,
+      runId: "probe",
+      workspace: undefined,
     })
     const startRes = await this.runDockerCli(
       [

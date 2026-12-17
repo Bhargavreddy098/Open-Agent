@@ -5,6 +5,8 @@ Reference record of the working tree inspected for the Freehand integration audi
 > **Post-015A correction (2026-12-17).** Sections 3 and 4 record the pre-015A snapshot. Current state: the model/tool loop moved unchanged into `apps/sidecar/src/agent/engine.ts` behind an internal execution contract injected once in `server.ts`; `AgentRunManager` owns only run lifecycle, tools declare capability metadata and the gate no longer exempts an argument named `tool`. No other route, SSE or schema behavior changed.
 >
 > **Post-015C correction (2026-12-17).** `POST /v1/chat/stream`, `handleChatStreamRoute`, `createSseResponseStream`, `parseChatStreamPayload` and the stale `ChatStreamPayload` naming are removed; tests now run against `/v1/agent/run` and an authenticated request to the removed route returns 404. `formatSseFrame` and `normalizeSseError` remain for the agent runtime. Contracts list no Chat route and no legacy unused error codes.
+>
+> **Post-016A correction (2026-12-17).** `SandboxManager` is wired into run composition through `server.ts` and `AgentRunManager`; configured runs provision a host-owned writable working copy over a verified baseline snapshot with diff inspection and approved-digest apply. `PINNED_TOOLCHAIN_IMAGE` pins the Debian toolchain image from `sandbox/toolchain.Dockerfile`. `layers.json` sets `sandboxIntegrated: true`; `realToolsEnabled` and `permissionEnginePresent` stay false until 016C. There is still no Bash tool.
 
 ## 1. Checkout state
 
@@ -59,7 +61,7 @@ Contracts: `docs/architecture/contracts.json` lists the mounted routes including
 3. Per turn it streams model events, emits them as SSE with `runId` and `turn`, records a checkpoint, then executes tool calls through `validateAndExecuteToolCall` and emits `tool-result`. SSE event types: `run-start`, `turn-start`, model events, `turn-finish`, `tool-result`, `run-finish`. Terminal statuses: `completed`, `max_turns`, `timeout`, `cancelled`, `error`.
 4. Cancellation: `POST /v1/agent/runs/:id/cancel`, client disconnect, or duration timeout abort the `AbortController`; a single `run-finish` is emitted.
 
-Registered tools (non-test): only `web_search`, `web_fetch`, `web_crawl` when Hound is provisioned. `fixture_echo` is test-only behind `enableFixtureTools`. There is no Bash tool, no file tool, no Git tool. Real tool registration passes `ARCH-READINESS-REAL-TOOL` only because the gate exempts a registration whose argument text is `tool`; `layers.json` still declares `readiness.realToolsEnabled: false`, `sandboxIntegrated: false`, `permissionEnginePresent: false`.
+Registered tools (non-test): only `web_search`, `web_fetch`, `web_crawl` when Hound is provisioned. `fixture_echo` is test-only behind `enableFixtureTools`. There is no Bash tool, no file tool, no Git tool. `layers.json` now declares `readiness.realToolsEnabled: false`, `sandboxIntegrated: true`, `permissionEnginePresent: false`; `requiredBeforeRealTools` lists `permission-decision-seam` and `workspace-runtime`. Configured runs provision a run sandbox through `AgentRunManager`; without sandbox configuration a run has no sandbox.
 
 Obsolete Chat pipeline state after 015C:
 
@@ -76,7 +78,7 @@ Unwired subsystems:
 
 | Subsystem | Code | Consumer |
 | --- | --- | --- |
-| Docker sandbox | `sandbox/{backend,manager,docker,snapshot}.ts` | None outside `sandbox/` and its tests. `agent/runtime.ts` and `server.ts` never import `SandboxManager`. |
+| Docker sandbox | `sandbox/{backend,manager,docker,snapshot,working-copy}.ts` | Wired into `AgentRunManager` and `server.ts` in 016A when sandbox configuration is present. No tool executes commands in it yet; Bash tool bridge is 016B. |
 | Approvals | `LifecycleStore.requestApproval/decideApproval/validateApproval`, routes in `sessions/routes.ts` | No code creates an approval request. `grep` for approval creation outside store and routes returns nothing. |
 | Checkpoint restore | `LifecycleStore.recover`, checkpoint routes | No desktop or runtime caller restores workspace files; checkpoints are recorded data only. |
 | Lifetime sessions | `/v1/sessions`, `/v1/runs`, `/v1/sessions/:id/events` | Desktop never calls them. Desktop sends its own transcript as `messages` and no `sessionId`. |
@@ -159,8 +161,8 @@ No user-selectable harness, mode selector or Freehand activation flag exists. Th
 ## 9. Drift and hygiene findings
 
 1. `docs/freehand/feature-parity.md`, `docs/freehand/implementation-roadmap.md`, `docs/freehand/baseline-5.0.md` and `specs/014-*` describe the tree before the domain-folder refactor, before Hound web tools, documents, the unified conversation lifecycle, and the GPUI desktop redesign. Path names in those documents are stale (`agent-runtime.ts`, `connection-routes.ts`, `model-resolver.ts`, `apps/desktop/src`).
-2. `docs/architecture/ownership.json` marks `freehand-*` entries `implemented`, but the harness is disconnected from the run path. `permission-decisions` and `workspace-runtime` remain `deferred`, which matches the code.
-3. `ARCH-READINESS-REAL-TOOL` exempts a tool registration whose argument text is `tool`, and Hound web tools are registered through `for (const tool of webTools) registry.register(tool)`. Network-only tools therefore register while `realToolsEnabled` is false and without sandbox wiring.
-4. `apps/sidecar/src/sandbox/docker.ts` (1,788 lines) and the rest of `sandbox/` have no production importer. Sandbox tests exercise the module directly.
+2. `docs/architecture/ownership.json` marks `freehand-*` entries `implemented`, but the harness is disconnected from the run path. `permission-decisions` and `workspace-runtime` remain `deferred`; `sandbox-execution` is `implemented` and wired after 016A.
+3. Corrected in 015A: `ARCH-READINESS-REAL-TOOL` resolves declared tool capability metadata structurally and no longer exempts an argument named `tool`.
+4. Corrected in 016A: `apps/sidecar/src/sandbox/docker.ts` is imported by `sandbox/manager.ts`, and `SandboxManager` is wired into run composition through `server.ts` and `AgentRunManager`.
 5. `packages/ai/test` is not green on this machine while the root `.env` points live tests at the running Bifrost and the model is missing there.
 6. The desktop keeps chat sessions in memory and has no session restore. `/v1/sessions` and run history are durable in the sidecar but unreadable from the product.

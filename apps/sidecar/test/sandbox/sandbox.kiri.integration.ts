@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -8,7 +8,7 @@ import {
   findDockerExecutableOnPath,
 } from "../../src/sandbox/docker.ts"
 import {
-  createHostSecurityPolicy,
+  createToolchainSecurityPolicy,
   SandboxError,
   SandboxErrorCode,
 } from "../../src/sandbox/backend.ts"
@@ -34,14 +34,16 @@ writeFileSync(join(outsideCanaryDir, "host-secret.txt"), "HOST_CANARY_DO_NOT_REA
 const junctionPath = join(junctionRoot, "outside-junction")
 symlinkSync(outsideCanaryDir, junctionPath, process.platform === "win32" ? "junction" : "dir")
 
-const policy = createHostSecurityPolicy()
+const policy = createToolchainSecurityPolicy()
 const backend = new DockerSandboxBackend("kiri", {
+  image: policy.image,
   authorizedWorkspaceRoot: authorizedRoot,
   dockerExecutable,
 })
 const manager = new SandboxManager(backend, policy)
 
 const junctionBackend = new DockerSandboxBackend("kiri", {
+  image: policy.image,
   authorizedWorkspaceRoot: junctionRoot,
   dockerExecutable,
 })
@@ -117,7 +119,7 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
     let checked = false
     scan.mockImplementation(async (file, content, options) => {
       await write(file, content, options)
-      if (typeof file === "string" && file.endsWith("held.txt")) {
+      if (!checked && typeof file === "string" && file.endsWith("held.txt")) {
         expect(() => renameSync(workspace, `${workspace}-renamed`)).toThrow()
         checked = true
       }
@@ -157,6 +159,7 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
 
   test("remediation waits for verified provisioning to unwind on cancellation", async () => {
     const gatedBackend = new DockerSandboxBackend("kiri", {
+      image: policy.image,
       authorizedWorkspaceRoot: authorizedRoot,
       dockerExecutable,
     })
@@ -203,7 +206,7 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
     expect(probes.filter((probe) => !probe.enforced)).toEqual([])
   }, 60_000)
 
-  test("2. provisioned container enforces UID/GID, caps, no-new-privs, seccomp, cgroups, network, ro root/workspace, and rw /tmp persistence", async () => {
+  test("2. provisioned container enforces UID/GID, caps, no-new-privs, seccomp, cgroups, network, ro root, writable working copy, and rw /tmp persistence", async () => {
     const runId = `${runPrefix}-sec`
     createdRunIds.push(runId)
     const { identity } = await manager.provisionRun(runId, authorizedRoot)
@@ -238,14 +241,15 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
     expect(cgroupRes.stdout).toContain("50000 100000")
     expect(cgroupRes.stdout).toContain("256")
 
-    // Authorized workspace is readable, read-only, and host canary outside is absent
+    // The host-owned working copy is readable and writable inside the container.
     const wsRead = await manager.executeInRun(runId, ["/bin/cat", "/workspace/authorized.txt"])
     expect(wsRead.exitCode).toBe(0)
     expect(wsRead.stdout).toBe("AUTHORIZED_WORKSPACE_OK")
 
-    const wsWrite = await manager.executeInRun(runId, ["/bin/touch", "/workspace/write-fail"])
-    expect(wsWrite.exitCode).not.toBe(0)
-    expect(wsWrite.stderr).toContain("Read-only file system")
+    const wsWrite = await manager.executeInRun(runId, ["/bin/touch", "/workspace/write-ok"])
+    expect(wsWrite.exitCode).toBe(0)
+    const wsList = await manager.executeInRun(runId, ["/bin/ls", "/workspace/write-ok"])
+    expect(wsList.exitCode).toBe(0)
 
     const rootWrite = await manager.executeInRun(runId, ["/bin/touch", "/root-write-fail"])
     expect(rootWrite.exitCode).not.toBe(0)
@@ -271,6 +275,7 @@ describe("Feature 007 Real Kiri Integration Verification", () => {
     await manager.disposeRun(runId)
     const afterDispose = await manager.getRunStatus(runId)
     expect(afterDispose.status).toBe("disposed")
+    expect(existsSync(join(authorizedRoot, "write-ok"))).toBe(false)
   }, 60_000)
 
   test("3. independent runs are isolated and unauthorized junction/traversal mounts are rejected", async () => {

@@ -1,10 +1,10 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { AI, type AIClient } from "@openagent/ai"
 import { handleAgentRoutes } from "./agent/routes.ts"
-import { AgentRunManager } from "./agent/runtime.ts"
+import { AgentRunManager, type AgentRunSandbox } from "./agent/runtime.ts"
 import { createSdkExecutionEngine } from "./agent/engine.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent/tools.ts"
 import type { AgentRuntimeLimits } from "./agent/types.ts"
@@ -17,6 +17,7 @@ import { SqliteConnectionStore } from "./gateway/connections/store.ts"
 import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard.ts"
 import { sendError, sendJson, type SidecarErrorResponse } from "./http/respond.ts"
 import { handleLifecycleRoutes } from "./sessions/routes.ts"
+import { createDockerSandboxManager, type DockerSandboxManagerOptions } from "./sandbox/manager.ts"
 import { LifecycleStore } from "./sessions/store.ts"
 import type { ModelResolverOptions } from "./agent/model.ts"
 import { SidecarRequestError } from "./http/errors.ts"
@@ -63,6 +64,7 @@ export interface SidecarAppOptions {
   readonly agentLimits?: Partial<AgentRuntimeLimits>
   readonly agentToolRegistry?: AgentToolRegistry
   readonly agentRunManager?: AgentRunManager
+  readonly sandbox?: AgentRunSandbox
   readonly webCapabilities?: WebCapabilityStatus
   readonly webAdmin?: WebAdminDependencies
 }
@@ -80,6 +82,7 @@ export interface SidecarServerOptions {
   readonly agentTools?: ReadonlyArray<HostAgentTool>
   readonly enableFixtureTools?: boolean
   readonly agentLimits?: Partial<AgentRuntimeLimits>
+  readonly sandbox?: DockerSandboxManagerOptions
 }
 
 export interface SidecarServerHandle {
@@ -180,6 +183,7 @@ export const createSidecarApp = (
       engine: createSdkExecutionEngine({ client, toolRegistry: agentToolRegistry }),
       toolRegistry: agentToolRegistry,
       ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
+      ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
     })
 
   const connections = options.connections
@@ -363,6 +367,29 @@ const ensureLifecycleStorage = (
   return { databasePath, approvalFingerprintKey }
 }
 
+const resolveSandboxOptionsFromEnv = (
+  env: Readonly<Record<string, string | undefined>>,
+): DockerSandboxManagerOptions | undefined => {
+  const workspaceRoot = env.OPENAGENT_SANDBOX_WORKSPACE?.trim()
+  if (workspaceRoot === undefined || workspaceRoot.length === 0) {
+    return undefined
+  }
+  const dockerExecutable = env.OPENAGENT_DOCKER_PATH?.trim()
+  if (dockerExecutable === undefined || dockerExecutable.length === 0 || !isAbsolute(dockerExecutable)) {
+    throw new Error(
+      "OPENAGENT_SANDBOX_WORKSPACE requires OPENAGENT_DOCKER_PATH to be an absolute Docker CLI path",
+    )
+  }
+  const dockerContext = env.OPENAGENT_DOCKER_CONTEXT?.trim() || "default"
+  const stagingRoot = env.OPENAGENT_SANDBOX_STAGING_ROOT?.trim()
+  return {
+    workspaceRoot,
+    dockerExecutable,
+    dockerContext,
+    ...(stagingRoot !== undefined && stagingRoot.length > 0 ? { stagingRoot } : {}),
+  }
+}
+
 /**
  * Starts the Bun HTTP/SSE server bound strictly to 127.0.0.1.
  */
@@ -385,11 +412,20 @@ export const startSidecarServer = async (
   lifecycle.reconcile()
   lifecycle.expireApprovals()
 
+  const sandboxOptions = options.sandbox ?? resolveSandboxOptionsFromEnv(process.env)
+  let sandbox: AgentRunSandbox | undefined
+  if (sandboxOptions !== undefined) {
+    const sandboxManager = createDockerSandboxManager(sandboxOptions)
+    await sandboxManager.initialize()
+    sandbox = { manager: sandboxManager, workspacePath: sandboxOptions.workspaceRoot }
+  }
+
   const agentRunManager = new AgentRunManager({
     lifecycle,
     engine: createSdkExecutionEngine({ client, toolRegistry: agentToolRegistry }),
     toolRegistry: agentToolRegistry,
     ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
+    ...(sandbox !== undefined ? { sandbox } : {}),
   })
 
   let store: SqliteConnectionStore | undefined

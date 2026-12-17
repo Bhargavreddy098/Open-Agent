@@ -19,6 +19,7 @@ import {
   type AgentTurnFinishEvent,
 } from "./types.ts"
 import type { LifecycleStore } from "../sessions/store.ts"
+import type { SandboxManager } from "../sandbox/manager.ts"
 import { SidecarRequestError } from "../http/errors.ts"
 import { formatSseFrame, normalizeSseError, type SidecarSseError } from "../http/sse.ts"
 
@@ -32,11 +33,17 @@ interface ActiveAgentRun {
   readonly completionPromise: Promise<void>
 }
 
+export interface AgentRunSandbox {
+  readonly manager: SandboxManager
+  readonly workspacePath: string
+}
+
 export interface AgentRunManagerOptions {
   readonly engine: AgentExecutionEngine
   readonly toolRegistry: AgentToolRegistry
   readonly limits?: Partial<AgentRuntimeLimits>
   readonly lifecycle?: LifecycleStore
+  readonly sandbox?: AgentRunSandbox
 }
 
 export interface StartAgentRunOptions {
@@ -63,12 +70,14 @@ export class AgentRunManager {
   private readonly terminalStatuses = new Map<string, AgentRunTerminalStatus>()
 
   private readonly lifecycle: LifecycleStore | undefined
+  private readonly sandbox: AgentRunSandbox | undefined
 
   constructor(options: AgentRunManagerOptions) {
     this.lifecycle = options.lifecycle
     this.engine = options.engine
     this.toolRegistry = options.toolRegistry
     this.limits = resolveAgentRuntimeLimits(options.limits)
+    this.sandbox = options.sandbox
   }
 
   get activeRunCount(): number {
@@ -114,6 +123,12 @@ export class AgentRunManager {
     } finally {
       if (!activeRun.abortController.signal.aborted) {
         activeRun.abortController.abort(createAbortError(`Agent run ${cause}`))
+      }
+      if (this.sandbox !== undefined) {
+        void this.sandbox.manager.cancelRun(activeRun.runId).catch((cleanupError: unknown) => {
+          const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+          console.error(`Sandbox cancellation failed for run ${activeRun.runId}: ${message}`)
+        })
       }
     }
   }
@@ -229,6 +244,13 @@ export class AgentRunManager {
           }
           safeEnqueue("run-start", runStartEvent)
 
+          if (this.sandbox !== undefined) {
+            await this.sandbox.manager.provisionRun(runId, this.sandbox.workspacePath)
+          }
+          if (abortController.signal.aborted) {
+            throw createAbortError(requestSignalReason(abortController.signal))
+          }
+
           const outcome = await this.engine.run(
             {
               runId,
@@ -291,6 +313,19 @@ export class AgentRunManager {
           }
         } finally {
           cleanupResources()
+
+          let sandboxCleanupError: unknown
+          if (this.sandbox !== undefined) {
+            try {
+              await this.sandbox.manager.disposeRun(runId)
+            } catch (error: unknown) {
+              sandboxCleanupError = error
+            }
+          }
+          if (sandboxCleanupError !== undefined) {
+            terminalStatus = "error"
+            terminalError = normalizeSseError(sandboxCleanupError)
+          }
 
           if (terminalStatus === undefined) {
             if (abortController.signal.aborted) {
@@ -405,5 +440,11 @@ export class AgentRunManager {
     if (active.length > 0) {
       await Promise.allSettled(active.map((run) => run.completionPromise))
     }
+    if (this.sandbox !== undefined) {
+      await this.sandbox.manager.reapLeakedContainers()
+    }
   }
 }
+
+const requestSignalReason = (signal: AbortSignal): unknown =>
+  signal.reason ?? new Error("Agent run aborted")

@@ -84,9 +84,11 @@ apps/sidecar/src/
 │   │   └── schemas.ts        Connection input schemas
 │   └── bifrost/              Bifrost management client: keys, models, providers, MCP, virtual keys
 ├── sandbox/                  Sandboxed workspace execution
-│   ├── backend.ts            SandboxBackend interface
-│   ├── manager.ts            SandboxManager: sole owner of backend composition and lifecycle
+│   ├── backend.ts            SandboxBackend interface, pinned images, working-copy types
+│   ├── manager.ts            SandboxManager and compose factory: sole backend composition/lifecycle owner
 │   ├── docker.ts             Docker implementation (imported only by the manager)
+│   ├── working-copy.ts       Working-copy diff inspection and approved apply safety
+│   ├── toolchain.Dockerfile  Build recipe for the digest-pinned Debian toolchain image
 │   └── snapshot.ts           TOCTOU-safe workspace snapshot reader
 ├── storage/                  Process-level storage and credential access
 │   ├── data-dir.ts           Resolves the sidecar data directory
@@ -110,7 +112,7 @@ apps/sidecar/test/
 ├── agent/                    agent.test.ts, providers.test.ts
 ├── sessions/                 lifecycle-store.test.ts, lifecycle-runtime.test.ts (full-process recovery)
 ├── gateway/                  Bifrost suite, egress guard, SSRF runtime, provider route contracts, fixtures
-├── sandbox/                  Sandbox behavior, hardening, remediation, adversarial harness
+├── sandbox/                  Sandbox behavior, hardening, remediation, working copy, live Kiri, adversarial harness
 ├── web/                      Web tools, admin, contracts, live Hound
 ├── harness/                  Freehand ACP, process supervision, inference bridge
 ├── documents/                Document extraction

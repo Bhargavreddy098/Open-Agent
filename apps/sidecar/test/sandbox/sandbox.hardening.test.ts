@@ -115,7 +115,7 @@ describe("Feature 007 hardening regression tests (F-01..F-13)", () => {
     expect(backend.getAuthorizedWorkspaceRoot().toLowerCase()).toBe(root.toLowerCase())
   })
 
-  test("F-03 the container mounts an immutable snapshot, so source tampering cannot change its view", async () => {
+  test("F-03 the container mounts a host-owned working copy, so source tampering cannot change its view", async () => {
     const { root, child } = makeWorkspace("f03")
     const docker = new FakeDocker()
     const backend = makeBackend(root, docker)
@@ -309,7 +309,7 @@ describe("Feature 007 hardening regression tests (F-01..F-13)", () => {
     const docker = new FakeDocker()
     docker.failRemove = true
     docker.inspectPatch = (container) => {
-      container.mountReadOnly = false
+      container.mountReadOnly = true
     }
     const backend = makeBackend(root, docker)
 
