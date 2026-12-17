@@ -1,4 +1,4 @@
-import { AIError, type AIClient, type ModelRecord, type RequestInput } from "@openagent/ai"
+import { AIError } from "@openagent/ai"
 
 export interface SidecarSseError {
   readonly kind: string
@@ -49,70 +49,3 @@ export const normalizeSseError = (error: unknown): SidecarSseError => {
   }
 }
 
-/**
- * Creates a cancellable SSE ReadableStream wrapping client.stream(...) with AbortSignal propagation.
- */
-export const createSseResponseStream = (options: {
-  readonly client: AIClient
-  readonly model: ModelRecord<"language", Record<string, unknown>>
-  readonly input: Pick<RequestInput, "prompt" | "messages" | "system">
-  readonly requestSignal: AbortSignal
-}): ReadableStream<Uint8Array> => {
-  const abortController = new AbortController()
-  let streamClosed = false
-  const handleRequestAbort = () => {
-    abortController.abort(options.requestSignal.reason)
-  }
-
-  if (options.requestSignal.aborted) {
-    abortController.abort(options.requestSignal.reason)
-  } else {
-    options.requestSignal.addEventListener("abort", handleRequestAbort, { once: true })
-  }
-
-  const cleanupSignal = () => {
-    options.requestSignal.removeEventListener("abort", handleRequestAbort)
-  }
-
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      try {
-        const stream = options.client.stream(
-          { model: options.model, ...options.input },
-          { signal: abortController.signal },
-        )
-
-        for await (const event of stream) {
-          if (abortController.signal.aborted || streamClosed) {
-            break
-          }
-          controller.enqueue(formatSseFrame(event.type, event))
-        }
-      } catch (error) {
-        if (!abortController.signal.aborted && !streamClosed) {
-          const payload = normalizeSseError(error)
-          try {
-            controller.enqueue(formatSseFrame("error", payload))
-          } catch (enqueueError: unknown) {
-            void enqueueError
-          }
-        }
-      } finally {
-        cleanupSignal()
-        if (!streamClosed) {
-          streamClosed = true
-          try {
-            controller.close()
-          } catch (closeError: unknown) {
-            void closeError
-          }
-        }
-      }
-    },
-    cancel(reason?: unknown) {
-      streamClosed = true
-      abortController.abort(reason)
-      cleanupSignal()
-    },
-  })
-}

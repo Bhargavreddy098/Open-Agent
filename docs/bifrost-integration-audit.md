@@ -41,7 +41,7 @@ This audit treated prior "PASS" reports and green suites as hypotheses. Every cl
 | Freehand bridge token | Sidecar harness | Freehand relay → `inference-bridge` | Gateway, desktop |
 | Egress guard proxy credential | Sidecar random per-launch token, passed as Bifrost provider `proxy_config.username` / `proxy_config.password` | Bifrost CONNECT to sidecar egress guard | Desktop UI/DTOs, SQLite, logs, Freehand |
 
-No global virtual key path remains for inference: `model-resolver.ts` `resolveSidecarModel` for `/v1/chat/stream` and `/v1/agent/run` requires `connectionId` and resolves that connection's VK. The legacy global-key provider routes were removed in this audit (BIF-02).
+No global virtual key path remains for inference: `agent/model.ts` `resolveSidecarModel` for `/v1/agent/run` requires `connectionId` and resolves that connection's VK. The legacy global-key provider routes were removed in this audit (BIF-02).
 
 ## 3. Request / credential flow (connect → chat)
 
@@ -50,7 +50,7 @@ Connect (`POST /v1/provider-connections`):
 2. `connection-service.connect`: discovery precheck against Bifrost; vault stores upstream key (`provider:<uuid>`); Bifrost `POST /api/providers` (custom) + `POST /api/providers/{p}/keys`; `discoverModels` (`POST refresh-models`, checks redacted key `enabled && status === "success"`, then `GET /api/models?provider&keys&limit=0`); creates scoped VK (`allowed_models = discovered`, `key_ids = [upstreamKeyId]`, `allow_all_keys:false`); vault stores VK (`vk:<id>`); SQLite row becomes `connected`.
 3. Failures roll back owned artifacts (keys/VK/provider) and leave `cleanupPending` for recovery; no secret is echoed in errors (mapped to safe messages).
 
-Chat (`POST /v1/chat/stream`, `/v1/agent/run`):
+Inference (`POST /v1/agent/run`):
 1. Sidecar validates body: rejects `provider`/`baseURL` overrides, requires `connectionId` + `model`.
 2. `resolveCredential(connectionId, model)` rejects stale/disabled/unknown/not-allowed models; loads VK from vault only (fail-closed).
 3. `@openagent/ai` `bifrost` provider sends `x-bf-vk: <scoped VK>`, no `Authorization`, to `BIFROST_BASE_URL`; SSE text/reasoning/usage/tool-call and mid-stream error events are surfaced.

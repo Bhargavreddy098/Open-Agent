@@ -1,19 +1,12 @@
-import {
-  Message,
-  type AIClient,
-  type AssistantContentPart,
-  type AssistantMessage,
-  type MediaAsset,
-  type ModelRecord,
-  type StreamEvent,
-  type ToolResultPart,
-  type Usage,
-} from "@openagent/ai"
+import { Message, type AssistantMessage, type ModelRecord, type Usage } from "@openagent/ai"
 import {
   AgentToolRegistry,
   createAbortError,
-  validateAndExecuteToolCall,
 } from "./tools.ts"
+import {
+  mergeUsage,
+  type AgentExecutionEngine,
+} from "./engine.ts"
 import {
   isAgentRunTerminalStatus,
   resolveAgentRuntimeLimits,
@@ -23,9 +16,7 @@ import {
   type AgentRunStartEvent,
   type AgentRunTerminalStatus,
   type AgentRuntimeLimits,
-  type AgentToolResultEvent,
   type AgentTurnFinishEvent,
-  type AgentTurnStartEvent,
 } from "./types.ts"
 import type { LifecycleStore } from "../sessions/store.ts"
 import { SidecarRequestError } from "../http/errors.ts"
@@ -42,7 +33,7 @@ interface ActiveAgentRun {
 }
 
 export interface AgentRunManagerOptions {
-  readonly client: AIClient
+  readonly engine: AgentExecutionEngine
   readonly toolRegistry: AgentToolRegistry
   readonly limits?: Partial<AgentRuntimeLimits>
   readonly lifecycle?: LifecycleStore
@@ -59,85 +50,13 @@ export interface StartAgentRunOptions {
   readonly requestSignal: AbortSignal
 }
 
-const sumOptionalNumbers = (a: number | undefined, b: number | undefined): number | undefined => {
-  if (a === undefined && b === undefined) {
-    return undefined
-  }
-  return (a ?? 0) + (b ?? 0)
-}
-
-const mergeUsage = (acc: Usage | undefined, next: Usage | undefined): Usage | undefined => {
-  if (next === undefined) {
-    return acc
-  }
-  if (acc === undefined) {
-    return next
-  }
-  const inputTokens = sumOptionalNumbers(acc.inputTokens, next.inputTokens)
-  const outputTokens = sumOptionalNumbers(acc.outputTokens, next.outputTokens)
-  const totalTokens = sumOptionalNumbers(acc.totalTokens, next.totalTokens)
-  const reasoningTokens = sumOptionalNumbers(acc.reasoningTokens, next.reasoningTokens)
-  const cacheReadInputTokens = sumOptionalNumbers(
-    acc.cacheReadInputTokens,
-    next.cacheReadInputTokens,
-  )
-  const cacheWriteInputTokens = sumOptionalNumbers(
-    acc.cacheWriteInputTokens,
-    next.cacheWriteInputTokens,
-  )
-  const contextTokens = next.contextTokens ?? acc.contextTokens
-  return {
-    ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(totalTokens !== undefined ? { totalTokens } : {}),
-    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-    ...(cacheReadInputTokens !== undefined ? { cacheReadInputTokens } : {}),
-    ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
-    ...(contextTokens !== undefined ? { contextTokens } : {}),
-  }
-}
-
-const reconstructAssistantMessage = (parts: {
-  readonly reasoningOrder: ReadonlyArray<string>
-  readonly reasoningBuffers: ReadonlyMap<string, string>
-  readonly textOrder: ReadonlyArray<string>
-  readonly textBuffers: ReadonlyMap<string, string>
-  readonly mediaAssets: ReadonlyArray<MediaAsset>
-  readonly toolCalls: ReadonlyArray<Extract<StreamEvent, { readonly type: "tool-call" }>>
-}): AssistantMessage => {
-  const content: Array<AssistantContentPart> = []
-  for (const id of parts.reasoningOrder) {
-    const text = parts.reasoningBuffers.get(id) ?? ""
-    if (text.length > 0) {
-      content.push({ type: "reasoning", text })
-    }
-  }
-  for (const id of parts.textOrder) {
-    const text = parts.textBuffers.get(id) ?? ""
-    if (text.length > 0) {
-      content.push({ type: "text", text })
-    }
-  }
-  for (const asset of parts.mediaAssets) {
-    content.push({ type: "media", media: asset, mediaType: asset.mediaType })
-  }
-  for (const tc of parts.toolCalls) {
-    content.push({
-      type: "tool-call",
-      id: tc.id,
-      name: tc.name,
-      input: tc.input,
-      ...(tc.providerExecuted !== undefined ? { providerExecuted: tc.providerExecuted } : {}),
-    })
-  }
-  return Message.assistant(content)
-}
-
 /**
- * Sidecar-owned Core Agent Runtime coordinating observe-reason-act loops over client.stream().
+ * Sidecar-owned application run lifecycle: run identity, session association,
+ * limits, timers, cancellation, SSE delivery, persistence and terminal status.
+ * Model/tool orchestration lives behind the injected execution engine.
  */
 export class AgentRunManager {
-  private readonly client: AIClient
+  private readonly engine: AgentExecutionEngine
   readonly toolRegistry: AgentToolRegistry
   readonly limits: AgentRuntimeLimits
   private readonly activeRuns = new Map<string, ActiveAgentRun>()
@@ -147,7 +66,7 @@ export class AgentRunManager {
 
   constructor(options: AgentRunManagerOptions) {
     this.lifecycle = options.lifecycle
-    this.client = options.client
+    this.engine = options.engine
     this.toolRegistry = options.toolRegistry
     this.limits = resolveAgentRuntimeLimits(options.limits)
   }
@@ -214,7 +133,6 @@ export class AgentRunManager {
     )
     const toolDefinitions = this.toolRegistry.toToolDefinitions(options.tools)
     const allowedToolNames = new Set(toolDefinitions.map((tool) => tool.name))
-    const executedToolCallIds = new Set<string>()
 
     const abortController = new AbortController()
     let resolveCompletion!: () => void
@@ -311,190 +229,58 @@ export class AgentRunManager {
           }
           safeEnqueue("run-start", runStartEvent)
 
-          const conversationMessages: Array<Message> = [...options.messages]
-
-          while (terminalStatus === undefined) {
-            if (abortController.signal.aborted) {
-              break
-            }
-
-            currentTurn += 1
-            lifecycle?.transition(runId, "running_model")
-            activeRun.status = "running_model"
-            const turnStartEvent: AgentTurnStartEvent = {
-              type: "turn-start",
+          const outcome = await this.engine.run(
+            {
               runId,
-              turn: currentTurn,
-            }
-            safeEnqueue("turn-start", turnStartEvent)
-
-            const textBuffers = new Map<string, string>()
-            const textOrder: Array<string> = []
-            const reasoningBuffers = new Map<string, string>()
-            const reasoningOrder: Array<string> = []
-            const mediaAssets: Array<MediaAsset> = []
-            const streamedToolCalls: Array<Extract<StreamEvent, { readonly type: "tool-call" }>> = []
-
-            let turnFinish: AgentTurnFinishEvent["finish"] | undefined
-            let turnUsage: Usage | undefined
-            let turnExplicitMessage: AssistantMessage | undefined
-
-            const modelStream = this.client.stream(
-              {
-                model: options.model,
-                messages: conversationMessages,
-                ...(options.system !== undefined ? { system: options.system } : {}),
-                ...(toolDefinitions.length > 0 ? { tools: toolDefinitions } : {}),
+              model: options.model,
+              messages: options.messages,
+              ...(options.system !== undefined ? { system: options.system } : {}),
+              maxTurns: effectiveMaxTurns,
+              toolDefinitions,
+              allowedToolNames,
+              signal: abortController.signal,
+            },
+            {
+              emit: (eventName, data) => {
+                safeEnqueue(eventName, data)
               },
-              { signal: abortController.signal },
-            )
-
-            for await (const event of modelStream) {
-              if (abortController.signal.aborted) {
-                break
-              }
-
-              switch (event.type) {
-                case "text-start":
-                  if (!textBuffers.has(event.id)) {
-                    textBuffers.set(event.id, "")
-                    textOrder.push(event.id)
-                  }
-                  break
-                case "text-delta":
-                  if (!textBuffers.has(event.id)) {
-                    textBuffers.set(event.id, "")
-                    textOrder.push(event.id)
-                  }
-                  textBuffers.set(event.id, (textBuffers.get(event.id) ?? "") + event.text)
-                  break
-                case "reasoning-start":
-                  if (!reasoningBuffers.has(event.id)) {
-                    reasoningBuffers.set(event.id, "")
-                    reasoningOrder.push(event.id)
-                  }
-                  break
-                case "reasoning-delta":
-                  if (!reasoningBuffers.has(event.id)) {
-                    reasoningBuffers.set(event.id, "")
-                    reasoningOrder.push(event.id)
-                  }
-                  reasoningBuffers.set(
-                    event.id,
-                    (reasoningBuffers.get(event.id) ?? "") + event.text,
-                  )
-                  break
-                case "media":
-                  mediaAssets.push(event.asset)
-                  break
-                case "tool-call":
-                  streamedToolCalls.push(event)
-                  break
-                case "finish":
-                  turnFinish = event.finish
-                  turnUsage = event.usage
-                  turnExplicitMessage = event.message
-                  continue
-                default:
-                  break
-              }
-
-              safeEnqueue(event.type, {
-                ...event,
-                runId,
-                turn: currentTurn,
-              })
-            }
-
-            if (abortController.signal.aborted) {
-              break
-            }
-
-            const assistantMsg =
-              turnExplicitMessage ??
-              reconstructAssistantMessage({
-                reasoningOrder,
-                reasoningBuffers,
-                textOrder,
-                textBuffers,
-                mediaAssets,
-                toolCalls: streamedToolCalls,
-              })
-
-            const calls = Message.toolCalls(assistantMsg).filter((tc) => !tc.providerExecuted)
-            const resolvedFinish = turnFinish ?? {
-              reason: calls.length > 0 ? "tool-calls" : "stop",
-            }
-            totalUsage = mergeUsage(totalUsage, turnUsage)
-            lastFinish = resolvedFinish
-            lastMessage = assistantMsg
-
-            const turnFinishEvent: AgentTurnFinishEvent = {
-              type: "turn-finish",
-              runId,
-              turn: currentTurn,
-              finish: resolvedFinish,
-              ...(turnUsage !== undefined ? { usage: turnUsage } : {}),
-            }
-            lifecycle?.recordMessage(runId, { role: "assistant", content: Message.text(assistantMsg) })
-            if (!abortController.signal.aborted && lifecycle) {
-              lifecycle.saveCheckpoint(runId, {
-                turn: currentTurn,
-                conversation: [...conversationMessages, assistantMsg]
-                  .filter(message => message.role === "user" || message.role === "assistant")
-                  .map(message => ({ role: message.role, content: Message.text(message) })),
-                toolResults: lifecycle.toolResults(runId),
-              })
-            }
-            safeEnqueue("turn-finish", turnFinishEvent)
-
-            if (calls.length === 0 || resolvedFinish.reason === "length") {
-              terminalStatus = "completed"
-              break
-            }
-
-            if (currentTurn >= effectiveMaxTurns) {
-              terminalStatus = "max_turns"
-              break
-            }
-
-            lifecycle?.transition(runId, "running_tools")
-            activeRun.status = "running_tools"
-            conversationMessages.push(assistantMsg)
-
-            const toolResults: Array<ToolResultPart> = []
-            for (const call of calls) {
-              if (abortController.signal.aborted) {
-                break
-              }
-              const result = await validateAndExecuteToolCall(
-                call,
-                this.toolRegistry,
-                allowedToolNames,
-                abortController.signal,
-                executedToolCallIds,
-              )
-              lifecycle?.recordTool(runId, result.id, result.name, result.isError ?? false)
-              if (abortController.signal.aborted) {
-                break
-              }
-              toolResults.push(result)
-              const toolResultEvent: AgentToolResultEvent = {
-                type: "tool-result",
-                runId,
-                turn: currentTurn,
-                id: result.id,
-                name: result.name,
-                output: result.output,
-                isError: result.isError ?? false,
-              }
-              safeEnqueue("tool-result", toolResultEvent)
-            }
-
-            if (abortController.signal.aborted) {
-              break
-            }
-            conversationMessages.push(Message.tool(toolResults))
+              onStatus: (status) => {
+                lifecycle?.transition(runId, status)
+                activeRun.status = status
+              },
+              onTurnStart: (turn) => {
+                currentTurn = turn
+              },
+              onTurnResolved: (resolution) => {
+                totalUsage = mergeUsage(totalUsage, resolution.usage)
+                lastFinish = resolution.finish
+                lastMessage = resolution.message
+              },
+              recordAssistantMessage: (message) => {
+                lifecycle?.recordMessage(runId, {
+                  role: "assistant",
+                  content: Message.text(message),
+                })
+              },
+              saveCheckpoint: (checkpoint) => {
+                if (!lifecycle) {
+                  return
+                }
+                lifecycle.saveCheckpoint(runId, {
+                  turn: checkpoint.turn,
+                  conversation: checkpoint.conversation
+                    .filter(message => message.role === "user" || message.role === "assistant")
+                    .map(message => ({ role: message.role, content: Message.text(message) })),
+                  toolResults: lifecycle.toolResults(runId),
+                })
+              },
+              recordToolResult: (result) => {
+                lifecycle?.recordTool(runId, result.id, result.name, result.isError ?? false)
+              },
+            },
+          )
+          if (outcome.terminalStatus !== undefined) {
+            terminalStatus = outcome.terminalStatus
           }
         } catch (error: unknown) {
           if (abortController.signal.aborted) {

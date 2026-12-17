@@ -1,6 +1,6 @@
-# Freehand integration (OpenAgent Phase 1: dependency and locked environment)
+# Freehand integration (pinned dependency and locked environment)
 
-Freehand is embedded as the Agent-mode harness via ACP. This folder records the
+Freehand is the internal, sole production agent harness for OpenAgent, reached via ACP through the internal agent execution contract. OpenAgent is agent-only with one unified prompt path and no Chat mode or harness selector. This folder records the
 pinned, reproducible install and what the protocol handshake actually returns.
 
 ## Pinned facts

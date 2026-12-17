@@ -1,4 +1,6 @@
 > **Historical record.** This specification documents work completed before the Phase 9 desktop cutover (2026-12-15). Any React/Astryx/Vite/Tauri desktop presentation it describes was removed from the repository; current governance lives in [AGENTS.md](../AGENTS.md), [docs/frontend-architecture.md](../docs/frontend-architecture.md), and `docs/architecture/*.json`. See [specs/README.md](../README.md) for what remains live.
+>
+> **Amended 2026-12-17 (agent-only).** OpenAgent has no Chat mode, no Agent mode selector and no user-facing Freehand feature. Freehand is the target sole internal production harness. The harness is disconnected from production only until the 015 engine boundary and rollout gates land. Test paths moved to `apps/sidecar/test/harness/` and `agent/model.ts`. See [the parity matrix](../../docs/freehand/feature-parity.md) and [the revised plan](../../docs/freehand/audit/05-implementation-plan.md).
 
 # Feature Specification: Freehand ACP and private inference bridge
 

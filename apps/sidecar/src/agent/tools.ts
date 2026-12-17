@@ -19,12 +19,45 @@ export interface HostAgentToolContext {
   readonly callId?: string
 }
 
+export const AGENT_TOOL_CAPABILITY_KINDS = [
+  "host-fixture",
+  "host-network",
+  "sandbox",
+] as const
+
+export type AgentToolCapabilityKind = (typeof AGENT_TOOL_CAPABILITY_KINDS)[number]
+
+/**
+ * Declares the execution capability a tool needs. This metadata is structural:
+ * the architecture gate and the registry enforce readiness from it, never from
+ * the name of the variable a tool happens to be registered from. It is a
+ * declaration of resource class, not a runtime authorization grant.
+ */
+export interface AgentToolCapability {
+  readonly kind: AgentToolCapabilityKind
+}
+
 export interface HostAgentTool {
   readonly name: string
   readonly description: string
   readonly parameters: Record<string, unknown>
+  readonly capability: AgentToolCapability
   readonly parseInput: (raw: unknown) => ToolInputParseResult
   readonly execute: (input: unknown, context: HostAgentToolContext) => Promise<unknown>
+}
+
+const isKnownCapabilityKind = (value: unknown): value is AgentToolCapabilityKind =>
+  typeof value === "string" && (AGENT_TOOL_CAPABILITY_KINDS as ReadonlyArray<string>).includes(value)
+
+const assertToolCapability = (toolName: string, capability: unknown): AgentToolCapability => {
+  if (typeof capability !== "object" || capability === null) {
+    throw new Error(`Agent tool "${toolName}" must declare execution capability metadata`)
+  }
+  const kind = (capability as { readonly kind?: unknown }).kind
+  if (!isKnownCapabilityKind(kind)) {
+    throw new Error(`Agent tool "${toolName}" declares an unknown execution capability kind`)
+  }
+  return { kind }
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
@@ -91,6 +124,7 @@ export class AgentToolRegistry {
     if (trimmed.length === 0 || trimmed !== tool.name) {
       throw new Error(`Invalid agent tool name "${tool.name}"`)
     }
+    assertToolCapability(tool.name, (tool as { readonly capability?: unknown }).capability)
     this.tools.set(tool.name, tool)
   }
 
@@ -152,6 +186,7 @@ const isFixtureEchoInput = (value: unknown): value is FixtureEchoInput =>
 export const fixtureEchoTool: HostAgentTool = {
   name: "fixture_echo",
   description: "Deterministic test fixture tool that echoes input text.",
+  capability: { kind: "host-fixture" },
   parameters: {
     type: "object",
     properties: {

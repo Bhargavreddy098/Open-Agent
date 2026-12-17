@@ -3,19 +3,19 @@ import { SidecarRequestError } from "../http/errors.ts"
 
 const VALID_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
-export interface ChatInputTextPart {
+export interface AgentInputTextPart {
   readonly type: "text"
   readonly text: string
 }
 
-export interface ChatInputMessage {
+export interface AgentInputMessage {
   readonly role: "user" | "assistant" | "system"
-  readonly content: string | ReadonlyArray<ChatInputTextPart>
+  readonly content: string | ReadonlyArray<AgentInputTextPart>
 }
 
-export interface ChatStreamPayload {
+interface AgentBasePayload {
   readonly prompt?: string
-  readonly messages?: ReadonlyArray<ChatInputMessage>
+  readonly messages?: ReadonlyArray<AgentInputMessage>
   readonly system?: string
   readonly connectionId?: string
   readonly provider?: string
@@ -23,7 +23,7 @@ export interface ChatStreamPayload {
   readonly baseURL?: string
 }
 
-export interface AgentRunPayload extends ChatStreamPayload {
+export interface AgentRunPayload extends AgentBasePayload {
   readonly sessionId?: string
   readonly maxTurns?: number
   readonly maxDurationMs?: number
@@ -119,12 +119,12 @@ const extractMessageTextParts = (content: unknown, index: number): string => {
   return combined
 }
 
-const validateMessages = (raw: unknown): ReadonlyArray<ChatInputMessage> => {
+const validateMessages = (raw: unknown): ReadonlyArray<AgentInputMessage> => {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new SidecarRequestError(400, "INVALID_REQUEST", "messages must be a non-empty array")
   }
 
-  const parsed: Array<ChatInputMessage> = []
+  const parsed: Array<AgentInputMessage> = []
   for (let i = 0; i < raw.length; i += 1) {
     const entry = raw[i]
     if (!isRecord(entry)) {
@@ -147,9 +147,9 @@ const validateMessages = (raw: unknown): ReadonlyArray<ChatInputMessage> => {
   return parsed
 }
 
-const parseBaseChatRequest = (
+const parseBaseAgentRequest = (
   rawText: string,
-): { readonly decoded: Record<string, unknown>; readonly payload: ChatStreamPayload } => {
+): { readonly decoded: Record<string, unknown>; readonly payload: AgentBasePayload } => {
   let decoded: unknown
   try {
     decoded = JSON.parse(rawText) as unknown
@@ -250,12 +250,6 @@ const parseBaseChatRequest = (
   }
 }
 
-/**
- * Parses and validates raw JSON for POST /v1/chat/stream against ChatStreamPayload rules.
- */
-export const parseChatStreamPayload = (rawText: string): ChatStreamPayload =>
-  parseBaseChatRequest(rawText).payload
-
 const parsePositiveIntegerField = (value: unknown, fieldName: string): number | undefined => {
   if (value === undefined) {
     return undefined
@@ -274,7 +268,7 @@ const parsePositiveIntegerField = (value: unknown, fieldName: string): number | 
  * Parses and validates raw JSON for POST /v1/agent/run against AgentRunPayload rules.
  */
 export const parseAgentRunPayload = (rawText: string): AgentRunPayload => {
-  const { decoded, payload } = parseBaseChatRequest(rawText)
+  const { decoded, payload } = parseBaseAgentRequest(rawText)
   const sessionId = decoded.sessionId
   if (sessionId !== undefined && (typeof sessionId !== "string" || sessionId.length === 0 || sessionId.length > 128)) {
     throw new SidecarRequestError(400, "INVALID_REQUEST", "Invalid session ID")
@@ -320,11 +314,8 @@ export const parseAgentRunPayload = (rawText: string): AgentRunPayload => {
   }
 }
 
-/**
- * Converts validated ChatStreamPayload fields into @openagent/ai RequestInput prompt/messages/system fields.
- */
-export const toSdkInputFields = (
-  payload: ChatStreamPayload,
+const toSdkInputFields = (
+  payload: AgentBasePayload,
 ): Pick<RequestInput, "prompt" | "messages" | "system"> => {
   if (payload.prompt !== undefined) {
     return {
@@ -368,10 +359,10 @@ export const toSdkInputFields = (
 }
 
 /**
- * Converts validated ChatStreamPayload fields into canonical initial Message[] and optional system prompt.
+ * Converts validated agent run payload fields into canonical initial Message[] and optional system prompt.
  */
 export const toAgentInitialInput = (
-  payload: ChatStreamPayload,
+  payload: AgentRunPayload,
 ): { readonly messages: ReadonlyArray<Message>; readonly system?: string } => {
   const sdkInput = toSdkInputFields(payload)
   const messages: ReadonlyArray<Message> =

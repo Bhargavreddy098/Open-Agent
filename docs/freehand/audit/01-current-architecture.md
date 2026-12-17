@@ -2,16 +2,20 @@
 
 Reference record of the working tree inspected for the Freehand integration audit. Every statement below was read from source or measured by a command in this session. Historical reports are treated as claims to verify, not facts.
 
+> **Post-015A correction (2026-12-17).** Sections 3 and 4 record the pre-015A snapshot. Current state: the model/tool loop moved unchanged into `apps/sidecar/src/agent/engine.ts` behind an internal execution contract injected once in `server.ts`; `AgentRunManager` owns only run lifecycle, tools declare capability metadata and the gate no longer exempts an argument named `tool`. No other route, SSE or schema behavior changed.
+>
+> **Post-015C correction (2026-12-17).** `POST /v1/chat/stream`, `handleChatStreamRoute`, `createSseResponseStream`, `parseChatStreamPayload` and the stale `ChatStreamPayload` naming are removed; tests now run against `/v1/agent/run` and an authenticated request to the removed route returns 404. `formatSseFrame` and `normalizeSseError` remain for the agent runtime. Contracts list no Chat route and no legacy unused error codes.
+
 ## 1. Checkout state
 
 | Item | Value |
 | --- | --- |
 | Branch | `feature/freehand-integration` |
 | HEAD | `eeb0bff99c90a6839d82fa735a9b5537ee22fec7ae5d43149e1432e1ced96fcf` |
-| Working tree | Uncommitted. 181 entries in `git status --porcelain`: 110 tracked files modified or deleted, plus untracked new directories (`apps/sidecar/src/{agent,documents,web,http,sandbox,sessions,storage}`, new Rust modules, `integrations/hound`, `docs/web-intelligence`, `docs/gpui-migration/phase-10` and `phase-11`). |
+| Working tree | Uncommitted. 181 entries in `git status --porcelain` before this documentation pass: 110 tracked files modified or deleted, plus untracked new directories (`apps/sidecar/src/{agent,documents,web,http,sandbox,sessions,storage}`, new Rust modules, `integrations/hound`, `docs/web-intelligence`, `docs/gpui-migration/phase-10` and `phase-11`). |
 | Diff shape | `git diff --stat HEAD` reports 2,694 insertions and 20,608 deletions across 110 files. Most deletions are files moved into domain folders (for example `agent-runtime.ts` moved to `agent/runtime.ts`, `lifecycle-store.ts` to `sessions/store.ts`). |
 | Upstream Freehand | Git submodule `third_party/freehand` pinned at `67a968330f376e5b3791e2778caf27cd908c5781`, version `freehand-ai 0.1.5`, MIT. |
-| Scratch files | `apps/sidecar/.tmp-live-admin.ts`, `.tmp-probe-mcp.ts`, `.tmp-probe-retry.ts`, `.tmp-probe-shot.ts`, `.tmp-hound-admin.log` are untracked leftovers at the sidecar root. |
+| Scratch files | Removed in P-01 cleanup (`apps/sidecar/.tmp-live-admin.ts`, `.tmp-probe-mcp.ts`, `.tmp-probe-retry.ts`, `.tmp-probe-shot.ts`, `.tmp-hound-admin.log`); reviewed work committed on `feature/freehand-integration`. |
 
 ## 2. Layers
 
@@ -33,10 +37,9 @@ Dependency gate: `scripts/architecture/check.ts` with `docs/architecture/{layers
 | 2 | Web capability status | `GET /v1/web/capabilities` | `web/capabilities.ts` |
 | 3 | Documents | `POST /v1/documents/extract` | `documents/routes.ts`, `documents/extract.ts` |
 | 4 | Web admin | `/v1/web/cache/clear`, `/v1/web/screenshot`, `/v1/web/version` | `web/admin.ts` |
-| 5 | Chat | `POST /v1/chat/stream` | `http/sse.ts`, `agent/request.ts`, `agent/model.ts` |
-| 6 | Sessions, runs, checkpoints, approvals | `/v1/sessions`, `/v1/sessions/:id/{draft,state,events,checkpoints}`, `/v1/runs`, `/v1/runs/:id/{interrupt,recover}`, `/v1/checkpoints/:id`, `/v1/approvals`, `/v1/approvals/:id/decisions` | `sessions/routes.ts`, `sessions/store.ts` |
-| 7 | Agent | `POST /v1/agent/run`, `POST /v1/agent/runs/:id/cancel` | `agent/routes.ts`, `agent/runtime.ts`, `agent/tools.ts` |
-| 8 | Gateway | `GET /v1/providers/catalog`, `/v1/provider-connections` CRUD, models, refresh, rotate, recover, delete | `gateway/routes.ts`, `gateway/catalog.ts`, `gateway/connections/*`, `gateway/bifrost/*`, `gateway/egress-guard.ts` |
+| 5 | Sessions, runs, checkpoints, approvals | `/v1/sessions`, `/v1/sessions/:id/{draft,state,events,checkpoints}`, `/v1/runs`, `/v1/runs/:id/{interrupt,recover}`, `/v1/checkpoints/:id`, `/v1/approvals`, `/v1/approvals/:id/decisions` | `sessions/routes.ts`, `sessions/store.ts` |
+| 6 | Agent | `POST /v1/agent/run`, `POST /v1/agent/runs/:id/cancel` | `agent/routes.ts`, `agent/runtime.ts`, `agent/tools.ts` |
+| 7 | Gateway | `GET /v1/providers/catalog`, `/v1/provider-connections` CRUD, models, refresh, rotate, recover, delete | `gateway/routes.ts`, `gateway/catalog.ts`, `gateway/connections/*`, `gateway/bifrost/*`, `gateway/egress-guard.ts` |
 
 `startSidecarServer` wires:
 
@@ -45,7 +48,7 @@ Dependency gate: `scripts/architecture/check.ts` with `docs/architecture/{layers
 - When Bifrost management env is present: `SqliteConnectionStore` on the same database, `ProviderConnectionService`, and the loopback HTTP CONNECT `EgressGuard` with a per-launch Basic credential.
 - When Hound env is present: Hound MCP registration through Bifrost (virtual key + explicit tool allowlist), `web_search`, `web_fetch`, `web_crawl` tools registered into the same `AgentToolRegistry`.
 
-Contracts drift: `docs/architecture/contracts.json` lists 31 routes. It does not list `/v1/web/capabilities`, the three `/v1/web/*` admin routes, or `/v1/documents/extract`. `errorCodes` still carries legacy entries (`PLUGIN_NOT_FOUND`, `AUTH_FLOW_NOT_FOUND`, OAuth and device-flow codes) for routes that no longer exist.
+Contracts: `docs/architecture/contracts.json` lists the mounted routes including the web and document routes. After 015C it no longer lists `POST /v1/chat/stream`, and the legacy unused error codes (`PLUGIN_NOT_FOUND`, `AUTH_FLOW_NOT_FOUND`, OAuth and device-flow codes) are removed.
 
 ## 4. Agent execution path as built
 
@@ -57,6 +60,17 @@ Contracts drift: `docs/architecture/contracts.json` lists 31 routes. It does not
 4. Cancellation: `POST /v1/agent/runs/:id/cancel`, client disconnect, or duration timeout abort the `AbortController`; a single `run-finish` is emitted.
 
 Registered tools (non-test): only `web_search`, `web_fetch`, `web_crawl` when Hound is provisioned. `fixture_echo` is test-only behind `enableFixtureTools`. There is no Bash tool, no file tool, no Git tool. Real tool registration passes `ARCH-READINESS-REAL-TOOL` only because the gate exempts a registration whose argument text is `tool`; `layers.json` still declares `readiness.realToolsEnabled: false`, `sandboxIntegrated: false`, `permissionEnginePresent: false`.
+
+Obsolete Chat pipeline state after 015C:
+
+- The desktop mode split is gone. `apps/desktop/native/tests/chat_ui.rs` asserts `mode-chat` and `mode-agent` controls do not render. Every desktop send uses `/v1/agent/run`.
+- `POST /v1/chat/stream`, `handleChatStreamRoute`, `http/sse.ts:createSseResponseStream` and `parseChatStreamPayload` are removed. `formatSseFrame` and `normalizeSseError` remain shared SSE primitives for the agent runtime.
+- `agent/request.ts` uses agent naming (`AgentInputMessage`, `AgentRunPayload`) and no longer exports a Chat payload parser.
+- Route tests migrated to `/v1/agent/run` with canonical `turn-finish` and `run-finish` assertions; an authenticated request to the removed route returns 404.
+- `docs/architecture/contracts.json` no longer lists the route or the legacy unused error codes.
+- The native sidebar still uses the visible label `Chat` for the conversation entry (`features/workspace/sidebar.rs`). This is a label, not a mode or second pipeline, and belongs to the desktop slice.
+
+AI SDK consumers in the sidecar today (value imports): `server.ts` (`AI.make`), `agent/runtime.ts` (`Message` and stream types), `agent/model.ts` (`Secret`, `bifrost`), `agent/request.ts` (`Message`), `agent/tools.ts` (tool schema types), `http/sse.ts` (`AIError`), `gateway/bifrost/client.ts` and `harness/freehand/inference-bridge.ts` (`Secret`). Type-only imports exist in several contracts and the Hound adapter. `packages/ai` public entries stay stable while the migration engine uses them. A consumer audit after the Freehand cutover decides what remains.
 
 Unwired subsystems:
 
@@ -124,7 +138,25 @@ Skipped tests in the sidecar run: 4 live Bifrost suites (no live opt-in flags), 
 
 Not run in this session: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, live Bifrost acceptance and SSRF suites, live Docker gateway container test, GPUI real-window UIA rehearsals. Those results appear in earlier reports (`docs/gpui-migration/phase-*.md`, `docs/bifrost-integration-status.md`) and remain unverified here.
 
-## 8. Drift and hygiene findings
+## 8. Target execution ownership (agent-only decision)
+
+| Responsibility | Owner | Notes |
+| --- | --- | --- |
+| Agent reasoning and execution orchestration | Freehand | Sole authoritative production loop |
+| Model request sequencing and agent prompt construction | Freehand | Prompt adapter supplies real capabilities and transcript path only |
+| Tool-call decisions and model-facing context | Freehand | Model requests actions, never permissions |
+| Editable transcript, compaction, agent retries, steering | Freehand | Transcript edits validated and synced by host adapter |
+| Application run lifecycle, run identity, budgets, terminal state | OpenAgent sidecar | `AgentRunManager`; one internal execution contract |
+| Provider connections, credentials, Bifrost routing, model authorization | OpenAgent sidecar and native vault | Bifrost is the only gateway; bridge pins connection and model |
+| Permission decisions, approval integrity, sandbox and workspace isolation | OpenAgent sidecar | Host-enforced. No prompt or hook is a security control |
+| Command execution and validated results | OpenAgent sandbox via tool bridge | Native Python shell disabled in wrapper |
+| Host tools `web_search`, `web_fetch`, `web_crawl` | OpenAgent Hound integration | Exposed to the harness only through the host-authorized tool boundary. No second TypeScript loop |
+| Durable application history and persistence | OpenAgent SQLite | User-visible history never model-editable |
+| Native desktop presentation | OpenAgent GPUI Kit | Unified prompt, no mode selection, no Freehand branding or feature surface |
+
+No user-selectable harness, mode selector or Freehand activation flag exists. The TypeScript SDK loop is a temporary migration and regression seam inside the execution contract. It is removed after Freehand passes the rollout gates and no consumers remain.
+
+## 9. Drift and hygiene findings
 
 1. `docs/freehand/feature-parity.md`, `docs/freehand/implementation-roadmap.md`, `docs/freehand/baseline-5.0.md` and `specs/014-*` describe the tree before the domain-folder refactor, before Hound web tools, documents, the unified conversation lifecycle, and the GPUI desktop redesign. Path names in those documents are stale (`agent-runtime.ts`, `connection-routes.ts`, `model-resolver.ts`, `apps/desktop/src`).
 2. `docs/architecture/ownership.json` marks `freehand-*` entries `implemented`, but the harness is disconnected from the run path. `permission-decisions` and `workspace-runtime` remain `deferred`, which matches the code.

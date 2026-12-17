@@ -6,9 +6,11 @@ Use this catalog with the [coverage matrix](architecture-coverage.md), [AGENTS.m
 
 `WorkspaceView` owns sidebar visibility and the current Settings section. The GPUI Kit window owns modal focus and dismissal. The same `ChatView` remains mounted while the dialog is open so drafts, streamed replies and scroll state survive. The Providers and Connections sections reuse the entities owned by `ProviderPanel`. Opening a connection form moves to Connections, and leaving it clears transient inputs. The workspace persists no additional conversation history.
 
-Chat owns a single pending attachment. Removing it or opening a new chat drops the pending read task. The sidecar checks the selected path, size and protected directories before handling PDF or UTF-8 TXT, MD, CSV and JSON files. Only the filename and extracted content with metadata enter the conversation. The model receives up to 60,000 characters, including on later turns in that chat.
+The conversation surface owns a single pending attachment. Removing it or starting a new conversation drops the pending read task. The sidecar checks the selected path, size and protected directories before handling PDF or UTF-8 TXT, MD, CSV and JSON files. Only the filename and extracted content with metadata enter the conversation. The model receives up to 60,000 characters, including on later turns in that conversation.
 
-The desktop validates the managed Hound manifest including its optional proxy patch list. The sidecar registers available tools through Bifrost. Chat displays tool progress and reveals names and results on expansion. The desktop yields between buffered text updates unless reduced motion is on. Provider management and runtime diagnostics live in Settings.
+The application is agent-only. The primary prompt input runs the one agent execution path and has no Chat/Agent mode selector, harness dropdown or Freehand activation control.
+
+The desktop validates the managed Hound manifest including its optional proxy patch list. The sidecar registers available tools through Bifrost. The conversation surface displays tool progress and reveals names and results on expansion. The desktop yields between buffered text updates unless reduced motion is on. Provider management and runtime diagnostics live in Settings.
 
 ## Existing foundations
 

@@ -32,12 +32,11 @@ test("authenticated connection routes validate, deduplicate, refresh and revoke 
     expect(await (await send()).text()).not.toContain("private")
     const prefix = "/" + row.id
     expect(await (await send(prefix + "/models")).text()).toContain("deepseek/model-a")
-    for (const route of ["/v1/chat/stream", "/v1/agent/run"]) {
-      const target = { connectionId: row.id, model: "deepseek/model-a", prompt: "hello" }
-      expect((await send(route, "POST", { ...target, model: "other" })).status).toBe(403)
-      await (await send(route, "POST", target)).text()
-    }
-    expect(seen).toEqual(Array(2).fill("sk-bf-private-1:tokenrouter/deepseek/model-a"))
+    const route = "/v1/agent/run"
+    const target = { connectionId: row.id, model: "deepseek/model-a", prompt: "hello" }
+    expect((await send(route, "POST", { ...target, model: "other" })).status).toBe(403)
+    await (await send(route, "POST", target)).text()
+    expect(seen).toEqual(["sk-bf-private-1:tokenrouter/deepseek/model-a"])
     f.state.models = ["another"]
     expect(await (await send(prefix + "/models/refresh", "POST")).text()).toContain("another")
     expect((await send(prefix, "DELETE")).status).toBe(200)

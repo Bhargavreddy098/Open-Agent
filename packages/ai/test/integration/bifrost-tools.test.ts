@@ -4,6 +4,7 @@ import { AI, tool, type StreamEvent } from "../../src/index.ts"
 import { bifrost } from "../../src/providers.ts"
 
 const virtualKey = process.env.BIFROST_VIRTUAL_KEY
+const liveModel = process.env.BIFROST_TEST_MODEL ?? "tokenrouter-api/deepseek/deepseek-v4.1-flash-1017-free"
 
 describe("Bifrost Tool Calling Integration", () => {
     test.skipIf(!virtualKey || !process.env.BIFROST_BASE_URL)(
@@ -39,7 +40,7 @@ describe("Bifrost Tool Calling Integration", () => {
                     baseURL: process.env.BIFROST_BASE_URL!,
                     apiKey: virtualKey!,
                 }).model(
-                    "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
+                    liveModel,
                     {
                         api: "chat-completions",
                     },

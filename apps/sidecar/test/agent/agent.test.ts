@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { AI, Secret } from "@openagent/ai"
 import { AgentRunManager } from "../../src/agent/runtime.ts"
+import { createSdkExecutionEngine } from "../../src/agent/engine.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "../../src/agent/tools.ts"
 import { createSidecarApp, startSidecarServer, type SidecarServerHandle } from "../../src/server.ts"
 
@@ -301,6 +302,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const stepTool: HostAgentTool = {
       name: "step_tool",
       description: "Records execution order deterministically",
+      capability: { kind: "host-fixture" },
       parameters: {
         type: "object",
         properties: { label: { type: "string" } },
@@ -402,6 +404,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const spyTool: HostAgentTool = {
       name: "strict_tool",
       description: "Strict schema tool",
+      capability: { kind: "host-fixture" },
       parameters: {
         type: "object",
         properties: { count: { type: "integer" } },
@@ -430,6 +433,7 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
     const throwingTool: HostAgentTool = {
       name: "throwing_tool",
       description: "Always throws",
+      capability: { kind: "host-fixture" },
       parameters: { type: "object", properties: {} },
       parseInput: (raw) => ({ ok: true, value: raw }),
       execute: async () => {
@@ -766,7 +770,10 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
 
     const client1 = AI.make({ fetch: hangFetch })
     const toolRegistry = new AgentToolRegistry([fixtureEchoTool])
-    const manager = new AgentRunManager({ client: client1, toolRegistry })
+    const manager = new AgentRunManager({
+      engine: createSdkExecutionEngine({ client: client1, toolRegistry }),
+      toolRegistry,
+    })
     const app = createSidecarApp({
       token: TEST_TOKEN,
       client: client1,
@@ -824,7 +831,10 @@ describe("Feature 006 Sidecar Core Agent Runtime", () => {
       ),
     })
     const registry2 = new AgentToolRegistry([spyEcho])
-    const manager2 = new AgentRunManager({ client: client2, toolRegistry: registry2 })
+    const manager2 = new AgentRunManager({
+      engine: createSdkExecutionEngine({ client: client2, toolRegistry: registry2 }),
+      toolRegistry: registry2,
+    })
     const app2 = createSidecarApp({
       token: TEST_TOKEN,
       client: client2,

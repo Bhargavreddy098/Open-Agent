@@ -32,10 +32,8 @@ test("retired global-key provider routes are gone and Bifrost is not exposed as 
   }
   expect((await send("providers/bifrost/models/refresh", {})).status).toBe(404)
 
-  for (const path of ["chat/stream", "agent/run"]) {
-    for (const override of [{ provider: "openai" }, { baseURL: env.BIFROST_BASE_URL }, { baseURL: "https://other.invalid" }]) {
-      expect((await send(path, { prompt: "hi", model: "test", ...override })).status).toBe(400)
-    }
+  for (const override of [{ provider: "openai" }, { baseURL: env.BIFROST_BASE_URL }, { baseURL: "https://other.invalid" }]) {
+    expect((await send("agent/run", { prompt: "hi", model: "test", ...override })).status).toBe(400)
   }
   expect(calls).toBe(0)
 })

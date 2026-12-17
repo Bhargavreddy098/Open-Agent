@@ -4,6 +4,10 @@
 > **REFERENCE ONLY — DO NOT IMPLEMENT CODE DIRECTLY FROM THIS DOCUMENT.**  
 > **Historical record (post-Phase 9).** The React/Astryx/Tauri desktop paths and checks listed below were retired when the native GPUI Kit desktop (`apps/desktop/native`) became the only desktop; the backend scope (`packages/ai`, `apps/sidecar`) remains accurate.  
 > This master roadmap records the approved architecture, 5 confirmed design decisions, and full Phases 1–10 decomposition. All implementation MUST proceed sequentially through independent Spec Kit features (`013` onwards), each passing its own Specify → Plan → Tasks → Analyze → Implement → Verify gates.
+>
+> **Amendment 2026-12-17, mandatory cutover ordering and slice status.** Slices execute in this order: 014R runtime and baseline qualification; 015A internal execution contract; 015B Freehand engine adapter with restricted integration tests; 015C removal of obsolete Chat-specific application paths; 016 Bash bridge, sandbox and permission enforcement; 017 context, transcript, compaction and usage; 018 sessions, checkpoints, rewind and reliability; 019-022 remaining approved capability and production verification slices; controlled Freehand production cutover only when every applicable rollout gate (`G-01` to `G-10`) is satisfied; retirement of the obsolete TypeScript production agent loop only after verified cutover. Removing the obsolete Chat pipeline (015C) and enabling Freehand for production execution are separate operations; 015C is not authorization for premature cutover, and the temporary SDK engine must never become a permanent user-selectable alternative. Current status: 014R offline gates closed (P-02 live model config corrected, P-04 Bifrost live reruns recorded) with P-01 closed (committed checkpoint, scratch files removed) and P-03 open; 015A delivered (`apps/sidecar/src/agent/engine.ts` internal execution contract, `AgentRunManager` lifecycle-only, structural tool capability gate); 015B offline adapter delivered (`harness/freehand/engine-adapter.ts` plus fake-worker tests) with live text-only acceptance blocked by P-03 and no production wiring; 015C delivered (obsolete Chat route, helper, stale naming, contract entry and Chat test calls removed or migrated; `/v1/agent/run` unchanged; SDK engine remains the single wired engine); 016 not started. Detail: [audit/05-implementation-plan.md](audit/05-implementation-plan.md).
+>
+> **Amendment 2026-12-17, agent-only product decision.** OpenAgent is an agent-only application. There is no Chat mode, Agent mode selector, harness dropdown, Freehand mode, separate Freehand feature or user-facing activation flag. One unified prompt runs one authoritative agent execution path. Microsoft Freehand is the target internal harness for the whole application, Bifrost is the internal LLM gateway, and OpenAgent owns lifecycle, permissions, sandbox, durable state and the native desktop. Feature numbers below are engineering milestones, not user-facing features. The TypeScript SDK loop is a temporary migration and regression seam only and is deleted after Freehand passes the rollout gates. The obsolete `/v1/chat/stream` pipeline was removed in 015C. Current status and slice detail live in [the feature-parity matrix](feature-parity.md) and [the revised plan](audit/05-implementation-plan.md).
 
 - **Target Branch:** `feature/freehand-integration`
 - **Pinned Upstream:** `third_party/freehand` (Microsoft FreeHand `0.1.5`, MIT, commit `67a968330f376e5b3791e2778caf27cd908c5781`)
@@ -15,7 +19,7 @@
 
 1. **WSL2 ↔ Windows Bridge Transport (Phases 5.2–5.4):** Keep Sidecar's Inference Bridge and Tool Bridge strictly bound to `127.0.0.1:0` on Windows, and provide a small stdio/pipe-backed local loopback relay in `integrations/freehand/` so NAT-mode WSL2 Freehand workers connect to local `127.0.0.1:<relay_port>` without binding `0.0.0.0` or requiring `networkingMode=mirrored`.
 2. **Production Windows Distribution Strategy (Phase 10):** Evaluate and support managed WSL2 runtime (`freehand-venv`) and/or a dedicated isolated worker container (kept separate from the Bash sandbox container over stdio `docker run -i`), never co-locating the Freehand worker and the model's Bash sandbox.
-3. **Default Agent Engine Rollout Gate (Phase 5.5 → 5.9):** Introduce `HarnessEngine` behind a runtime selector (`freehand` vs `legacy`). Keep `legacy` as default until Phase 5.9 fail-closed Sandbox + Approvals pass, then flip production Agent Mode default to `freehand` while retaining `legacy` for deterministic regression tests.
+3. **Single Authoritative Harness Rollout Gate (Phase 5.5 → 5.9):** Separate application lifecycle from agent orchestration behind one internal execution contract. Freehand becomes the sole production harness once the worker, ACP, inference bridge, tool bridge, sandbox, permission, persistence and security gates pass. Until then the existing SDK loop is the only wired engine, injected at composition time. It is not user-selectable and is removed once Freehand is wired and no consumers remain. No second permanent production loop and no mode selector.
 4. **Digest-Pinned Sandbox Toolchain Image (Phase 5.8):** Build a minimal, digest-pinned Debian-slim/Ubuntu sandbox toolchain image (`openagent-sandbox-toolchain@sha256:...`) with `bash`, `git`, `python3`, `ripgrep`, `jq`, `sed`, `awk`, `coreutils`, `node`/`bun` and UID/GID `1000:1000`, keeping `PINNED_ALPINE_IMAGE` intact for existing security tests.
 5. **Slice-by-Slice Spec Kit Execution Cadence:** Deliver through independent Spec Kit features (`013` onwards), running full quality gates and updating [feature-parity.md](feature-parity.md) and [architecture-coverage.md](../architecture-coverage.md) at each slice boundary.
 
@@ -27,7 +31,7 @@
 |---|---|---|
 | `013-foundation-gates-and-freehand-baseline` | Phases 1–4 open gates + Phase 5.0 + Phase 5.1 | Green baseline across all packages, architecture CLI gate fix, scoped Bifrost inference & readiness verification, pinned Freehand env/lock/patch policy |
 | `014-freehand-worker-acp-and-inference-bridge` | Phases 5.2, 5.3, 5.4 | Freehand worker supervisor (`process.ts`), ACP JSON-RPC client (`acp-client.ts`), private Bifrost Inference Bridge + NAT WSL2 loopback relay |
-| `015-freehand-harness-engine-and-prompt` | Phases 5.5, 5.6 | `HarnessEngine` boundary in `AgentRunManager`, `FreehandHarnessEngine`, canonical SSE event mapping, minimal `prompt.md` adaptation |
+| `015-freehand-harness-engine-and-prompt` | Phases 5.5, 5.6 | 015A internal execution contract behind `AgentRunManager` (delivered); 015B `FreehandHarnessEngine` adapter behind the same contract with restricted integration tests (delivered offline, live blocked by P-03); 015C removal of obsolete Chat-specific application paths only (delivered). Production cutover stays closed until the rollout gates pass; canonical SSE event mapping and minimal `prompt.md` adaptation belong to 015B |
 | `016-sandbox-toolchain-bash-and-approvals` | Phases 5.7, 5.8, 5.9 | Fail-closed `tool_bash` bridge, writable isolated working copy + Debian toolchain image, `LifecycleStore` HMAC Permission & Approval Engine |
 | `017-freehand-context-compaction-and-usage` | Phases 5.10, 5.11, 5.12 | Three-state `transcript.json` sync & validation, optional compaction & overflow recovery, unknown-vs-zero usage/context meters |
 | `018-freehand-sessions-rewind-and-reliability` | Phases 5.13, 5.14, 5.15 | SQLite v2 durable session mapping, fork/search/trash, conflict-safe snapshots/undo/rewind, aligned budgets & crash recovery |
@@ -42,8 +46,8 @@
 
 Integrate Microsoft Freehand (`0.1.5`, MIT) into OpenAgent as the authoritative **Agent-mode harness** by reusing Microsoft's Python runtime via **Agent Client Protocol v1 (`freehand acp`)** and small, auditable integration adapters—**without rewriting Freehand in TypeScript** and **without running nested agent loops**.
 
-- **Chat mode** continues using `@openagent/ai` (`POST /v1/chat/stream` -> Bifrost).
-- **Agent mode** delegates the agent loop, editable transcript context, compaction, overflow recovery, and retry logic to Microsoft Freehand, while OpenAgent retains exclusive authority over:
+- **One interaction path.** The user enters a prompt. OpenAgent handles it through the agent harness, whether it is a simple question or a multi-step task. There is no mode selection.
+- **Freehand owns the agent loop** and the related runtime behavior: editable transcript context, compaction, overflow recovery, retries, steering and session semantics. OpenAgent retains exclusive authority over:
   - Run lifecycle, limits, cancellation, and SQLite persistence (`AgentRunManager`, `LifecycleStore`)
   - Credential storage and LLM gateway routing (`SidecarSecretVault`, `ProviderConnectionService`, Bifrost `x-bf-vk`)
   - Isolated command execution and workspace diff approval (`SandboxManager`, `DockerSandboxBackend`)
@@ -85,13 +89,11 @@ Inspection of `feature/freehand-integration` confirms OpenAgent's **Phases 1–4
 
 ```mermaid
 flowchart TD
-    UI["OpenAgent Desktop (React 19 + Astryx + Tauri v2)"] -->|"Authenticated HTTP / SSE (127.0.0.1:0)"| Sidecar["OpenAgent Sidecar (Bun / TypeScript)"]
-    Sidecar -->|"Chat Mode (/v1/chat/stream)"| AISDK["@openagent/ai (ChatCompletions)"]
-    Sidecar -->|"Agent Mode (/v1/agent/run)"| Engine["HarnessEngine (AgentRunManager)"]
+    UI["OpenAgent Desktop (Rust + GPUI Kit)"] -->|"Authenticated HTTP / SSE (127.0.0.1:0)"| Sidecar["OpenAgent Sidecar (Bun / TypeScript)"]
+    Sidecar -->|"Unified agent run (/v1/agent/run)"| Engine["Run lifecycle + internal execution contract"]
     Engine -->|"ACP JSON-RPC (stdin/stdout) + Extension Seams"| Worker["Freehand Worker (Python 3.12 / WSL2 or Linux Runtime)"]
     Worker -->|"Bearer ephemeral token (openai-chat)"| InfBridge["Private Inference Bridge (Sidecar 127.0.0.1)"]
     InfBridge -->|"Vault lookup -> x-bf-vk + pinned model"| Bifrost["Bifrost Gateway"]
-    AISDK -->|"x-bf-vk"| Bifrost
     Worker -->|"Bridged tool_bash request (fail-closed)"| ToolBridge["Tool & Permission Bridge (Sidecar)"]
     ToolBridge -->|"Approval + HMAC fingerprint"| SQLite["LifecycleStore (SQLite)"]
     ToolBridge -->|"Execute in isolated copy"| SandboxMgr["SandboxManager / DockerSandboxBackend"]
@@ -158,10 +160,10 @@ sequenceDiagram
 | `apps/sidecar/src/workspace/` | Isolated writable working copy manager, diff inspector, approved patch applicator, file/git/preview services | `workspace/index.ts` | Never mounts real workspace RW into Docker | Sidecar |
 | `apps/sidecar/src/permissions/` | Host permission policy, approval gate connected to `LifecycleStore`, persistent scoped rules | `permissions/index.ts` | Never parses UI state; never relies on prompt text for security | Sidecar |
 | `apps/sidecar/src/terminal/` | User-controlled PTY manager (distinct from agent Bash tool) | `terminal/index.ts` | Never mixes user PTY with agent execution | Sidecar |
-| `apps/desktop/src/features/agent/` | Agent mode controls, steering queue, context/usage meter projections | `features/agent/index.ts` | Zero `@openagent/ai`, zero direct fetch/IPC | Presentation |
-| `apps/desktop/src/features/workspace/` | Workspace switcher, Files tree/preview, Changes/diff review, Git panel, Terminal drawer, Web preview | `features/workspace/index.ts` | No direct `fs`/shell; transport via `sidecar-client.ts` only | Presentation |
-| `apps/desktop/src/features/approvals/` | Approval request dialog & audit history UI | `features/approvals/index.ts` | Cannot bypass sidecar HMAC fingerprint or expiry | Presentation |
-| `apps/desktop/src/features/usage/` | Usage & cost dashboard (unknown != zero) | `features/usage/index.ts` | Never fabricates missing token/cost data | Presentation |
+| `apps/desktop/native/src/features/chat/` | Unified conversation surface: transcript, steering queue, context/usage projections, approvals presentation | `features/chat/mod.rs` | No direct shell access; transport goes through `src/transport` | Presentation |
+| `apps/desktop/native/src/features/workspace/` | Workspace switcher, Files tree/preview, Changes/diff review, Git panel, Terminal drawer, Web preview | `features/workspace/mod.rs` | No direct `fs`/shell; transport through `src/transport` only | Presentation |
+| `apps/desktop/native/src/features/approvals/` (planned inside workspace/chat) | Approval request dialog and audit history UI | planned module surface | Cannot bypass sidecar HMAC fingerprint or expiry | Presentation |
+| `apps/desktop/native/src/features/usage/` (planned) | Usage and cost dashboard (unknown != zero) | planned module surface | Never fabricates missing token or cost data | Presentation |
 
 ---
 
@@ -171,19 +173,19 @@ sequenceDiagram
 
 | Phase | Scope | Current Status | Remaining / Integration Deliverables |
 |---|---|---|---|
-| **Phase 1** | Core `@openagent/ai` SDK, protocols, tools, caching (`001`, `002`, `012`) | **Implemented** (59/59 offline tests) | Retain for Chat mode (`/v1/chat/stream`); prohibit adding a duplicate agent loop inside `@openagent/ai` |
+| **Phase 1** | Core `@openagent/ai` SDK, protocols, tools, caching (`001`, `002`, `012`) | **Implemented** (59/59 offline tests) | Reusable SDK capabilities remain for the temporary migration engine and host helpers; audit consumers after 015C removed the Chat pipeline and after Freehand becomes the sole harness; prohibit adding an agent loop inside `@openagent/ai` |
 | **Phase 2** | Tauri v2 shell, Bun sidecar, provider auth & Astryx Workbench UI (`003`–`005`, `008`–`009`, `011`) | **Implemented with open runtime/test items** | Resolve pre-existing desktop test assertion failures & `008` WebView2 baseline/Visual Deviation sign-off |
 | **Phase 3** | SQLite persistence (`006`), Hardened Sandbox (`007`), Architecture boundaries (`010`) | **Implemented with deferred Phase 5 seams** | Fix `scripts/architecture/` CLI/typecheck gate; flip `layers.json` readiness & resolve `ownership.json` deferred entries (`harness-orchestration`, `permission-decisions`, `workspace-runtime`); keep Linux sandbox check open until Linux target |
 | **Phase 4** | Bifrost LLM gateway, scoped `x-bf-vk` keys, `ProviderConnectionService`, `connectionId` resolver | **Core implemented; gateway packaging parallel** | Automatic Bifrost gateway installation/supervision/distribution + live gateway & fresh Tauri vault acceptance (`docs/provider-connections.md`) |
 | **Phase 5.0–5.3** | Baseline lock, Freehand submodule/Python adapter, worker supervision, ACP client | **5.1 partial (`6b918c1`)** | Complete 5.0 baseline snapshot, `integrations/freehand` adapter/locks, `process.ts`, `acp-client.ts` |
 | **Phase 5.4** | Private Inference Bridge -> Bifrost `x-bf-vk` | **Planned** | Ephemeral token bridge, `openai-chat` pinning, SSE/usage/cancel, NAT WSL2 relay |
-| **Phase 5.5–5.6** | `HarnessEngine` boundary, `FreehandHarnessEngine`, minimal `prompt.md` | **Planned** | Refactor `AgentRunManager`, preserve `LegacySdkEngine` tests, adapt `prompt.md` |
+| **Phase 5.5–5.6** | Internal execution contract, Freehand engine adapter, minimal prompt | **Planned** | Refactor `AgentRunManager` into lifecycle plus injected engine, wire Freehand as the sole production harness after gates, remove the SDK loop after cutover, adapt `prompt.md` |
 | **Phase 5.7–5.9** | Single Bash bridge, writable working-copy sandbox, Permission & Approval Engine | **Planned** | Fail-closed `tool_bash` bridge, digest-pinned toolchain image, `LifecycleStore` HMAC approvals |
 | **Phase 5.10–5.12** | Model-managed `transcript.json`, optional compaction, usage & context meters | **Planned** | Three-state boundary sync, overflow recovery, unknown-vs-zero telemetry |
 | **Phase 5.13–5.15** | SQLite v2 session mapping, checkpoints/undo/rewind, reliability & budgets | **Planned** | Durable run↔session mapping, conflict-safe rewind, crash/limit recovery |
 | **Phase 5.16–5.20** | Model switching, steering/queue, `SKILL.md`, MCP, multimodal `@` inputs | **Planned** | ACP extension methods, trust-gated skills/MCP, magic-byte image/attachment handling |
 | **Phase 6 (6.1–6.7)** | Complete workbench backend (Workspace, Files, Diff, Git, PTY, Preview, Export) | **Planned** | `apps/sidecar/src/{workspace,terminal}/` routes wrapping `gitflow.py`/`export.py`/`stats.py` |
-| **Phase 7 (7.1–7.22)** | Premium React + Astryx (`@astryxdesign/core/*`) frontend integration | **Planned** | Agent/Workspace/Approvals/Usage panels, Terminal drawer, Web Preview, WCAG 2.2 AA, WebView2 verification |
+| **Phase 7 (7.1–7.22)** | Native GPUI Kit desktop integration | **Planned** | Unified conversation controls, Workspace/Approvals/Usage panels, Terminal drawer, Web Preview, accessibility, real Windows window verification |
 | **Phase 8** | Performance optimization & benchmarking | **Planned** | Worker reuse, <5ms bridge TTFB, 1000-delta SSE burst, virtualized tree/diff/logs |
 | **Phase 9** | Security hardening & adversarial verification | **Planned** | Prompt injection, transcript tampering, approval replay, symlink escape, iframe origin tests |
 | **Phase 10** | Windows Desktop packaging & distribution | **Planned** | Bundled sidecar + Bifrost + managed WSL2/worker-container runtime + first-run doctor |
@@ -195,7 +197,7 @@ sequenceDiagram
 #### Phase 1 — Core AI SDK & Text Protocols (`packages/ai`)
 - **Verified Implemented:** `001-core-ai-sdk`, `002-text-protocols-tools-caching`, and `012-packages-constitution-refactor` (`Effect` internals isolated from Promise root, `AI.make()`, `ChatCompletions`, `bifrost` provider using `x-bf-vk`, `Secret` redaction, `AIError`, `ai.loop`/`ai.stream`/`ai.collect`).
 - **Phase 1 Actions Required:**
-  - **1.1 Preserve Chat-mode authority:** Keep `POST /v1/chat/stream` on `@openagent/ai` `AI.make()` + `bifrost`.
+  - **1.1 Preserve one execution path:** Keep the unified agent lifecycle on `/v1/agent/run`. Do not maintain or restore a separate Chat pipeline. Remove the obsolete `/v1/chat/stream` route, its direct response stream helper and its tests after migrating them.
   - **1.2 Enforce zero-nested-loop boundary:** Do NOT build a Freehand-style agent harness inside `packages/ai`; keep `packages/ai` strictly UI-agnostic with green `bun run --cwd packages/ai build:types` and `bun test packages/ai/test`.
 
 #### Phase 2 — Desktop Shell, Bun Sidecar, Provider Auth & Astryx Workbench UI (`apps/sidecar`, `apps/desktop`, `src-tauri`)
@@ -267,8 +269,10 @@ sequenceDiagram
 
 ### Phase 5.5 — Agent Runtime Engine Boundary & Integration (Steps 5.5.1–5.5.12)
 
+**Status (2026-12-17).** Steps 5.5.1–5.5.3 are delivered by 015A: `AgentExecutionEngine` contract and SDK engine in `apps/sidecar/src/agent/engine.ts`, lifecycle retained in `AgentRunManager`, engine injected at composition in `server.ts`. 015B delivered the offline `FreehandHarnessEngine` adapter behind the same contract (`harness/freehand/engine-adapter.ts` with fake-worker tests); live text-only acceptance stays blocked by P-03. Steps 5.5.4–5.5.12 production wiring and controlled cutover stay pending until 016–022 gates pass; no Freehand production wiring exists yet.
+
 - **5.5.1–5.5.3:** Extract `AgentExecutionEngine` interface from `AgentRunManager`; keep existing `@openagent/ai` loop as `LegacySdkEngine` for regression tests; retain run IDs, limits, timers, `LifecycleStore`, SSE, and `cancelRun`/`disposeAll` in `AgentRunManager`.
-- **5.5.4–5.5.12:** Implement `FreehandHarnessEngine` reusing `POST /v1/agent/run` and `/v1/agent/runs/:runId/cancel`; durable `sessionId` <-> Freehand `sessionId` mapping; `event-mapper.ts` canonical SSE translation; normalized terminal statuses with **exactly one** `run-finish` per run; prohibit nested loops; flip default engine to `freehand` after Phase 5.9 verification.
+- **5.5.4–5.5.12:** Implement the Freehand engine adapter reusing `POST /v1/agent/run` and `/v1/agent/runs/:runId/cancel`; durable `sessionId` mapping to Freehand session IDs; canonical SSE event translation; normalized terminal statuses with **exactly one** `run-finish` per run; prohibit nested loops. After Phase 5.9 and the security gates pass, wire Freehand as the sole production harness, verify no consumer imports the SDK engine, and delete it. No mode selector or user-facing toggle is added.
 
 ---
 
@@ -280,7 +284,7 @@ sequenceDiagram
 
 ### Phase 5.7 — Single Bash Tool Bridge (`tool_bash`) (Steps 5.7.1–5.7.18)
 
-- Reuse upstream `bash` schema (`command`, `description`, `timeout_s?`); validate JSON/types; fail-closed Python `tool_bridge.py` (`OPENAGENT_TOOL_BRIDGE_URL`, zero fallback to `subprocess.Popen`); clamp `timeout_s` to host policy; stream incremental `tool-output` SSE; middle-truncate output + save oversized logs as controlled session artifacts; propagate `AbortSignal` and reap detached container processes on disposal.
+- Reuse upstream `bash` schema (`command`, `description`, `timeout_s?`); validate JSON/types; fail-closed Python `tool_bridge.py` (`OPENAGENT_TOOL_BRIDGE_URL`, zero fallback to `subprocess.Popen`); clamp `timeout_s` to host policy; stream incremental `tool-output` SSE; middle-truncate output and save oversized logs as controlled session artifacts; propagate `AbortSignal` and reap detached container processes on disposal. Expose the existing Hound `web_search`, `web_fetch` and `web_crawl` implementations through the same host-authorized tool boundary instead of adding a second agent loop or duplicating web behavior.
 
 ---
 

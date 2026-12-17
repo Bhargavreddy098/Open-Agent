@@ -87,7 +87,7 @@ describe("Sidecar HTTP/SSE server", () => {
       "http://localhost:1420",
       "http://127.0.0.1:5173",
     ]) {
-      const preflight = await fetch(`${baseUrl}/v1/chat/stream`, {
+      const preflight = await fetch(`${baseUrl}/v1/agent/run`, {
         method: "OPTIONS",
         headers: { Origin: origin },
       })
@@ -109,7 +109,7 @@ describe("Sidecar HTTP/SSE server", () => {
     }
   })
 
-  test("validates POST /v1/chat/stream payloads and rejects credential fields (400)", async () => {
+  test("validates POST /v1/agent/run payloads and rejects credential fields (400)", async () => {
     const mockFetch: typeof globalThis.fetch = Object.assign(
       async (): Promise<Response> =>
         new Response(JSON.stringify({ text: "should not execute" }), {
@@ -123,7 +123,7 @@ describe("Sidecar HTTP/SSE server", () => {
     handles.push(server)
     const baseUrl = `http://127.0.0.1:${server.port}`
 
-    const badJson = await fetch(`${baseUrl}/v1/chat/stream`, {
+    const badJson = await fetch(`${baseUrl}/v1/agent/run`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${TEST_TOKEN}`,
@@ -143,7 +143,7 @@ describe("Sidecar HTTP/SSE server", () => {
     ]
 
     for (const payload of forbiddenPayloads) {
-      const res = await fetch(`${baseUrl}/v1/chat/stream`, {
+      const res = await fetch(`${baseUrl}/v1/agent/run`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${TEST_TOKEN}`,
@@ -156,7 +156,7 @@ describe("Sidecar HTTP/SSE server", () => {
       expect(json.error.code).toBe("FORBIDDEN_CREDENTIAL_FIELD")
     }
 
-    const bothPromptAndMessages = await fetch(`${baseUrl}/v1/chat/stream`, {
+    const bothPromptAndMessages = await fetch(`${baseUrl}/v1/agent/run`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${TEST_TOKEN}`,
@@ -174,7 +174,7 @@ describe("Sidecar HTTP/SSE server", () => {
 
     const serverNoModel = await startSidecarServer({ token: TEST_TOKEN, client, resolverOptions: { env: {} } })
     handles.push(serverNoModel)
-    const noModelRes = await fetch(`http://127.0.0.1:${serverNoModel.port}/v1/chat/stream`, {
+    const noModelRes = await fetch(`http://127.0.0.1:${serverNoModel.port}/v1/agent/run`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${TEST_TOKEN}`,
@@ -188,7 +188,23 @@ describe("Sidecar HTTP/SSE server", () => {
     )
   })
 
-  test("streams @openagent/ai SSE deltas, mid-stream error events, and propagates client disconnect AbortSignal", async () => {
+  test("removed POST /v1/chat/stream route returns 404 NOT_FOUND", async () => {
+    const server = await startSidecarServer({ token: TEST_TOKEN })
+    handles.push(server)
+    const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/stream`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ connectionId: "fixture", model: "model", prompt: "hello" }),
+    })
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as { error: { code: string } }
+    expect(body.error.code).toBe("NOT_FOUND")
+  })
+
+  test("streams @openagent/ai SSE deltas, surfaces upstream failure in run-finish, and propagates client disconnect AbortSignal", async () => {
     let mode: "ok" | "error" | "hang" = "ok"
     let observedAbort = false
     let markFetchStarted!: () => void
@@ -240,7 +256,7 @@ describe("Sidecar HTTP/SSE server", () => {
     handles.push(server)
     const baseUrl = `http://127.0.0.1:${server.port}`
 
-    const okRes = await fetch(`${baseUrl}/v1/chat/stream`, {
+    const okRes = await fetch(`${baseUrl}/v1/agent/run`, {
       method: "POST",
       headers: {
         Origin: "tauri://localhost",
@@ -258,10 +274,15 @@ describe("Sidecar HTTP/SSE server", () => {
     const textDeltas = events.filter((ev) => ev.event === "text-delta")
     expect(textDeltas).toHaveLength(1)
     expect((textDeltas[0]?.data as { text?: string }).text).toBe("Hello from sidecar")
-    expect(events.some((ev) => ev.event === "finish")).toBe(true)
+    const turnFinish = events.find((ev) => ev.event === "turn-finish")
+    expect(turnFinish?.data).toMatchObject({ turn: 1, finish: { reason: "stop" } })
+    const runFinish = events.find((ev) => ev.event === "run-finish")
+    expect(runFinish?.data).toMatchObject({ status: "completed", turns: 1 })
+    expect((runFinish?.data as { error?: unknown }).error).toBeUndefined()
+    expect(events.some((ev) => ev.event === "finish" || ev.event === "error")).toBe(false)
 
     mode = "error"
-    const errRes = await fetch(`${baseUrl}/v1/chat/stream`, {
+    const errRes = await fetch(`${baseUrl}/v1/agent/run`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${TEST_TOKEN}`,
@@ -271,17 +292,19 @@ describe("Sidecar HTTP/SSE server", () => {
     })
     expect(errRes.status).toBe(200)
     const errEvents = await parseSseStream(errRes)
-    const errorEvent = errEvents.find((ev) => ev.event === "error")
-    expect(errorEvent).toBeDefined()
-    expect(errorEvent?.data).toMatchObject({
-      kind: "provider",
-      isRetryable: true,
-      status: 503,
+    const errorRunFinish = errEvents.find((ev) => ev.event === "run-finish")
+    expect(errorRunFinish?.data).toMatchObject({
+      status: "error",
+      error: {
+        kind: "provider",
+        isRetryable: true,
+        status: 503,
+      },
     })
 
     mode = "hang"
     const abortController = new AbortController()
-    const streamPromise = fetch(`${baseUrl}/v1/chat/stream`, {
+    const streamPromise = fetch(`${baseUrl}/v1/agent/run`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${TEST_TOKEN}`,
@@ -382,7 +405,7 @@ describe("Sidecar HTTP/SSE server", () => {
     const server = await startSidecarServer({ token: TEST_TOKEN, client, resolverOptions })
     handles.push(server)
 
-    const res = await fetch(`http://127.0.0.1:${server.port}/v1/chat/stream`, {
+    const res = await fetch(`http://127.0.0.1:${server.port}/v1/agent/run`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${TEST_TOKEN}`,
@@ -397,7 +420,12 @@ describe("Sidecar HTTP/SSE server", () => {
     const parsedUpstream = JSON.parse(seenUpstreamBody) as { messages: Array<{ content: string }> }
     expect(parsedUpstream.messages[0]?.content).toBe("Prompt café 世界 🚀")
     expect(events.some((ev) => ev.event === "text-delta")).toBe(true)
-    expect(events.some((ev) => ev.event === "finish")).toBe(true)
+    expect(events.find((ev) => ev.event === "turn-finish")?.data).toMatchObject({
+      finish: { reason: "stop" },
+    })
+    expect(events.find((ev) => ev.event === "run-finish")?.data).toMatchObject({
+      status: "completed",
+    })
   })
 
 })

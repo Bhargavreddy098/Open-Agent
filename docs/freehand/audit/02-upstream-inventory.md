@@ -2,6 +2,8 @@
 
 Source: `third_party/freehand`, git submodule commit `67a968330f376e5b3791e2778caf27cd908c5781`, package `freehand-ai 0.1.5`, MIT. This inventory is read from the pinned tree. Counts come from `wc -l` and `grep -c "^def test_"` on the submodule.
 
+Product note (2026-12-17): upstream Freehand has no Chat mode, Agent mode or harness selector. It is a single agent loop with one `bash` tool and model-managed context. OpenAgent adopts it as the sole internal production harness for every prompt. Model providers and sign-in are replaced by Bifrost and OpenAgent provider connections; interactive terminal, browser and Electron interfaces are replaced by the native GPUI desktop.
+
 ## 1. Size and test base
 
 | Measure | Value |

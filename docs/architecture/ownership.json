@@ -22,11 +22,13 @@
       "ownerSymbol": "AgentRunManager",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
-      "consumerContract": "Existing agent live SSE and authenticated durable runs",
+      "consumerContract": "AgentRunManager owns run identity, session association, limits, timers, cancellation, SSE delivery, persistence and terminal status; model/tool orchestration runs behind the injected internal execution engine",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/sessions/store.ts",
-        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts",
+        "apps/sidecar/src/agent/engine.ts",
+        "apps/sidecar/test/agent/execution-contract.test.ts"
       ]
     },
     {
@@ -40,9 +42,9 @@
       "status": "deferred",
       "evidence": [],
       "deferred": {
-        "reason": "No harness orchestration exists; only the AgentRunManager seam.",
+        "reason": "015A extracted the internal execution contract; the only engine wired in production is the temporary SDK engine. 015B delivered the offline Freehand adapter behind that contract, not wired into production. Controlled cutover stays closed until rollout gates pass.",
         "accountableOwner": "Sidecar maintainers",
-        "reviewTrigger": "First multi-step harness plan",
+        "reviewTrigger": "015C Chat-path removal or controlled production cutover",
         "targetFoundation": "Harness foundation"
       }
     },
@@ -53,11 +55,12 @@
       "ownerSymbol": "AgentToolRegistry",
       "ownerLayer": "sidecar",
       "persistence": "memory",
-      "consumerContract": "Agent run tool list in run-start; tool-call / tool-result SSE events",
+      "consumerContract": "Agent run tool list in run-start; tool-call / tool-result SSE events; every HostAgentTool declares structural execution capability metadata (host-fixture, host-network, sandbox) validated by the registry and the architecture gate",
       "status": "partial",
       "evidence": [
         "apps/sidecar/src/agent/tools.ts",
-        "apps/sidecar/test/agent/agent.test.ts"
+        "apps/sidecar/test/agent/agent.test.ts",
+        "apps/sidecar/test/agent/execution-contract.test.ts"
       ]
     },
     {
@@ -356,12 +359,12 @@
     },
     {
       "id": "freehand-harness-entry",
-      "displayName": "Freehand harness composition index (opt-in sidecar boundary)",
+      "displayName": "Freehand harness composition index (sole agent harness boundary)",
       "ownerModule": "apps/sidecar/src/harness/freehand/index.ts",
       "ownerSymbol": "startWorker",
       "ownerLayer": "sidecar",
       "persistence": "none",
-      "consumerContract": "Opt-in sidecar harness entry point; composes worker supervision, ACP transport, and private inference bridge without production routes",
+      "consumerContract": "Harness composition entry point; composes worker supervision, ACP transport and private inference bridge. Wired into production only through the internal agent execution contract (015B) after rollout gates; currently imported only by its tests",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/harness/freehand/index.ts",
@@ -418,6 +421,37 @@
         "integrations/freehand/test_loopback_relay.py",
         "apps/sidecar/test/harness/freehand-inference-bridge.test.ts"
       ]
+    },
+    {
+      "id": "agent-execution-contract",
+      "displayName": "Internal harness execution contract separating run lifecycle from the model/tool loop",
+      "ownerModule": "apps/sidecar/src/agent/engine.ts",
+      "ownerSymbol": "AgentExecutionEngine",
+      "ownerLayer": "sidecar",
+      "persistence": "none",
+      "consumerContract": "Composition-injected internal execution engine (015A). AgentRunManager owns lifecycle and persistence; the injected engine owns only the model/tool loop. Exactly one engine is wired at composition time in server.ts; no request field, route or UI control selects an engine.",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/agent/engine.ts",
+        "apps/sidecar/src/agent/runtime.ts",
+        "apps/sidecar/src/server.ts",
+        "apps/sidecar/test/agent/execution-contract.test.ts"
+      ]
+    },
+    {
+      "id": "freehand-engine-adapter",
+      "displayName": "Freehand execution engine adapter behind the internal execution contract",
+      "ownerModule": "apps/sidecar/src/harness/freehand/engine-adapter.ts",
+      "ownerSymbol": "createFreehandExecutionEngine",
+      "ownerLayer": "sidecar",
+      "persistence": "none",
+      "consumerContract": "Implements AgentExecutionEngine with the 014 Freehand harness: text-only prompts, desktop SSE translation, bridge-pinned connection/model, cancellation to ACP and bridge. Tests only; not imported by production composition and still covered by ARCH-HARNESS-PRODUCTION-ISOLATION on production entry files.",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/harness/freehand/engine-adapter.ts",
+        "apps/sidecar/test/harness/freehand-engine-adapter.test.ts",
+        "apps/sidecar/src/harness/freehand/index.ts"
+      ]
     }
   ],
   "requiredCategoryIds": [
@@ -444,6 +478,8 @@
     "freehand-harness-entry",
     "freehand-worker-ownership",
     "freehand-acp-delivery",
-    "freehand-inference-ledger"
+    "freehand-inference-ledger",
+    "agent-execution-contract",
+    "freehand-engine-adapter"
   ]
 }

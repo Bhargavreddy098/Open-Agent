@@ -303,6 +303,131 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     expect(report.violations.some((v) => v.ruleId === 'ARCH-TOOL-AUTHORITY')).toBe(true)
   })
 
+  test('rejects a sandbox tool declared from a variable named tool while readiness is false', () => {
+    const root = createCleanFixture()
+    writeFile(
+      root,
+      'apps/sidecar/src/server.ts',
+      [
+        'const registry = { register: (_t: unknown) => {} }',
+        'const tool = { name: "bash", capability: { kind: "sandbox" } }',
+        'registry.register(tool)',
+        'export const boot = () => registry',
+        '',
+      ].join('\n'),
+    )
+    const report = checkArchitecture(root, false)
+    expect(report.exitCode).toBe(1)
+    expect(
+      report.violations.some(
+        (v) => v.ruleId === 'ARCH-READINESS-REAL-TOOL' && v.message.includes('Sandbox-capability tool'),
+      ),
+    ).toBe(true)
+
+    const typedRoot = createCleanFixture()
+    writeFile(
+      typedRoot,
+      'apps/sidecar/src/server.ts',
+      [
+        'const registry = { register: (_t: unknown) => {} }',
+        'const tool: HostAgentTool = { name: "bash", capability: { kind: "sandbox" }, execute: async () => null }',
+        'registry.register(tool)',
+        'export const boot = () => registry',
+        '',
+      ].join('\n'),
+    )
+    const typedReport = checkArchitecture(typedRoot, false)
+    expect(typedReport.exitCode).toBe(1)
+    expect(
+      typedReport.violations.some(
+        (v) => v.ruleId === 'ARCH-READINESS-REAL-TOOL' && v.message.includes('"bash"'),
+      ),
+    ).toBe(true)
+  })
+
+  test('rejects unclassified tool registrations and unknown capability kinds regardless of variable name', () => {
+    const root = createCleanFixture()
+    writeFile(
+      root,
+      'apps/sidecar/src/server.ts',
+      [
+        'const registry = { register: (_t: unknown) => {} }',
+        'const tool = { name: "bash" }',
+        'registry.register(tool)',
+        'export const boot = () => registry',
+        '',
+      ].join('\n'),
+    )
+    const report = checkArchitecture(root, false)
+    expect(report.exitCode).toBe(1)
+    expect(report.violations.some((v) => v.ruleId === 'ARCH-READINESS-TOOL-CAPABILITY')).toBe(true)
+
+    const unknownKindRoot = createCleanFixture()
+    writeFile(
+      unknownKindRoot,
+      'apps/sidecar/src/server.ts',
+      [
+        'const registry = { register: (_t: unknown) => {} }',
+        'const tool = { name: "bash", capability: { kind: "host-shell" } }',
+        'registry.register(tool)',
+        'export const boot = () => registry',
+        '',
+      ].join('\n'),
+    )
+    const unknownKindReport = checkArchitecture(unknownKindRoot, false)
+    expect(unknownKindReport.exitCode).toBe(1)
+    expect(
+      unknownKindReport.violations.some((v) => v.ruleId === 'ARCH-READINESS-TOOL-CAPABILITY'),
+    ).toBe(true)
+  })
+
+  test('accepts declared host-network and host-fixture tools while readiness is false', () => {
+    const root = createCleanFixture()
+    writeFile(
+      root,
+      'apps/sidecar/src/agent/tools.ts',
+      [
+        'export const fixtureEchoTool = { name: "fixture_echo", capability: { kind: "host-fixture" } }',
+        'const dispatch = async (tool: { execute: () => Promise<unknown> }) => tool.execute()',
+        'export const peer = (tool: { execute: () => Promise<unknown> }) => dispatch(tool)',
+        '',
+      ].join('\n'),
+    )
+    writeFile(
+      root,
+      'apps/sidecar/src/web/tools.ts',
+      [
+        'const createHostTool = (spec: { readonly name: string }) => ({',
+        '  name: spec.name,',
+        '  capability: { kind: "host-network" },',
+        '})',
+        'export const createWebTools = () => [createHostTool({ name: "web_search" })]',
+        '',
+      ].join('\n'),
+    )
+    writeFile(
+      root,
+      'apps/sidecar/src/server.ts',
+      [
+        'import { fixtureEchoTool } from "./agent/tools.ts"',
+        'import { createWebTools } from "./web/tools.ts"',
+        'const registry = { register: (_t: unknown) => {} }',
+        'const tool = { name: "network_tool", capability: { kind: "host-network" } }',
+        'registry.register(fixtureEchoTool)',
+        'registry.register(tool)',
+        'const webTools = createWebTools()',
+        'for (const tool of webTools) {',
+        '  registry.register(tool)',
+        '}',
+        'export const boot = () => registry',
+        '',
+      ].join('\n'),
+    )
+    const report = checkArchitecture(root, false)
+    expect(report.violations.filter((v) => v.ruleId.startsWith('ARCH-READINESS'))).toEqual([])
+    expect(report.exitCode).toBe(0)
+  })
+
   test('allows Freehand harness index entry, rejects deep imports, production wiring, and cross-layer cycles', () => {
     const allowedRoot = createCleanFixture()
     writeFile(allowedRoot, 'apps/sidecar/src/harness/freehand/process.ts', 'export const internalStart = () => "ok"\n')
@@ -326,6 +451,21 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     const prodReport = checkArchitecture(prodRoot, false)
     expect(prodReport.exitCode).toBe(1)
     expect(prodReport.violations.some((v) => v.ruleId === 'ARCH-HARNESS-PRODUCTION-ISOLATION')).toBe(true)
+
+    const engineRoot = createCleanFixture()
+    writeFile(engineRoot, 'apps/sidecar/src/harness/freehand/index.ts', 'export const startWorker = () => "ok"\n')
+    writeFile(
+      engineRoot,
+      'apps/sidecar/src/agent/engine.ts',
+      'import { startWorker } from "../harness/freehand/index.ts"\nexport const execute = () => startWorker()\n',
+    )
+    const engineReport = checkArchitecture(engineRoot, false)
+    expect(engineReport.exitCode).toBe(1)
+    expect(
+      engineReport.violations.some(
+        (v) => v.ruleId === 'ARCH-HARNESS-PRODUCTION-ISOLATION' && v.file === 'apps/sidecar/src/agent/engine.ts',
+      ),
+    ).toBe(true)
 
     const cycleRoot = createCleanFixture()
     writeFile(cycleRoot, 'apps/sidecar/src/harness/freehand/index.ts', 'import { AI } from "../../../../../packages/ai/src/index.ts"\nexport const harnessAi = AI\n')

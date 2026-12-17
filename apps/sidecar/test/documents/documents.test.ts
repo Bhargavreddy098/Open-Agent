@@ -140,8 +140,8 @@ describe("document path validation", () => {
 describe("document route", () => {
   test("ignores other paths", async () => {
     const response = await handleDocumentRoutes(
-      new Request("http://127.0.0.1/v1/chat/stream", { method: "POST" }),
-      new URL("http://127.0.0.1/v1/chat/stream"),
+      new Request("http://127.0.0.1/v1/agent/run", { method: "POST" }),
+      new URL("http://127.0.0.1/v1/agent/run"),
       {},
       { houndHome: undefined },
     )

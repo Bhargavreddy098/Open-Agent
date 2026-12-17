@@ -61,10 +61,10 @@ apps/sidecar/src/
 ├── http/                     Protocol primitives shared by every domain
 │   ├── respond.ts            sendJson, sendError, readJsonObject, SidecarErrorResponse
 │   ├── errors.ts             SidecarRequestError: the one typed request failure routes map to HTTP
-│   └── sse.ts                SSE frame formatting and response streams
-├── agent/                    Chat streaming and agent runs
-│   ├── routes.ts             /v1/chat/stream, /v1/agent/run, /v1/agent/runs/:id/cancel
-│   ├── runtime.ts            AgentRunManager: run lifecycle, abort scope, budgets
+│   └── sse.ts                SSE frame formatting and error normalization
+├── agent/                    Unified agent run lifecycle and engine seam
+│   ├── routes.ts             /v1/agent/run, /v1/agent/runs/:id/cancel
+│   ├── runtime.ts            AgentRunManager: run lifecycle, abort scope, budgets; delegates the loop to an injected engine
 │   ├── tools.ts              AgentToolRegistry: the single tool dispatch seam
 │   ├── types.ts              Run events, terminal statuses, runtime limits
 │   ├── request.ts            Request payload schemas and parsers
@@ -99,7 +99,7 @@ apps/sidecar/src/
 ├── documents/                Local document extraction
 │   ├── routes.ts             POST /v1/documents/extract
 │   └── extract.ts            Path validation and Hound-venv extraction
-└── harness/freehand/         Opt-in Freehand ACP harness (never wired into production routes)
+└── harness/freehand/         Freehand worker, ACP client and inference bridge; wired only through the agent engine seam after rollout gates
 ```
 
 Dependency direction inside the backend: `main.ts → server.ts → domain routes → domain logic → {http/, storage/}`. A domain never imports `server.ts` or another domain's route handler, and `harness/freehand` is reachable only through its `index.ts` entry.

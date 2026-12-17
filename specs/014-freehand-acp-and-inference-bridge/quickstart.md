@@ -21,9 +21,9 @@ Expect feature/freehand-integration, the [013 pin](../../docs/freehand/baseline-
 ## Automated suites
 
 ```powershell
-bun test ./apps/sidecar/test/freehand-process.test.ts
-bun test ./apps/sidecar/test/freehand-acp.test.ts
-bun test ./apps/sidecar/test/freehand-inference-bridge.test.ts
+bun test ./apps/sidecar/test/harness/freehand-process.test.ts
+bun test ./apps/sidecar/test/harness/freehand-acp.test.ts
+bun test ./apps/sidecar/test/harness/freehand-inference-bridge.test.ts
 bun test ./apps/sidecar/test/agent.test.ts
 ```
 
@@ -46,15 +46,15 @@ These are required test names and selected pass counts for implementation. No ex
 $previous = $env:OPENAGENT_TEST_FREEHAND_WSL
 try {
   $env:OPENAGENT_TEST_FREEHAND_WSL = "1"
-  bun test ./apps/sidecar/test/freehand-process.test.ts -t "^P WSL2 worker lifecycle$" --timeout 300000
+  bun test ./apps/sidecar/test/harness/freehand-process.test.ts -t "^P WSL2 worker lifecycle$" --timeout 300000
   if ($LASTEXITCODE -ne 0) { throw "P failed" }
-  bun test ./apps/sidecar/test/freehand-acp.test.ts -t "^A WSL2 local session$" --timeout 120000
+  bun test ./apps/sidecar/test/harness/freehand-acp.test.ts -t "^A WSL2 local session$" --timeout 120000
   if ($LASTEXITCODE -ne 0) { throw "A failed" }
-  bun test ./apps/sidecar/test/freehand-inference-bridge.test.ts -t "^NAT WSL2 real Freehand$" --timeout 120000
+  bun test ./apps/sidecar/test/harness/freehand-inference-bridge.test.ts -t "^NAT WSL2 real Freehand$" --timeout 120000
   if ($LASTEXITCODE -ne 0) { throw "E streaming failed" }
-  bun test ./apps/sidecar/test/freehand-inference-bridge.test.ts -t "^E pinned worker containment$" --timeout 120000
+  bun test ./apps/sidecar/test/harness/freehand-inference-bridge.test.ts -t "^E pinned worker containment$" --timeout 120000
   if ($LASTEXITCODE -ne 0) { throw "E containment failed" }
-  bun test ./apps/sidecar/test/freehand-inference-bridge.test.ts -t "^E pinned worker failure bounds$" --timeout 120000
+  bun test ./apps/sidecar/test/harness/freehand-inference-bridge.test.ts -t "^E pinned worker failure bounds$" --timeout 120000
   if ($LASTEXITCODE -ne 0) { throw "E failure bounds failed" }
 } finally {
   $env:OPENAGENT_TEST_FREEHAND_WSL = $previous

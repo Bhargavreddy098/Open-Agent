@@ -634,21 +634,25 @@ test.skipIf(!runAcceptance)(
             expect(runtime.upstream.requests.filter((item) => item.path === "/v1/models").length)
                 .toBeGreaterThan(modelRequestCountBeforeCache)
 
-            const chatResponse = await api("/v1/chat/stream", "POST", {
+            const runResponse = await api("/v1/agent/run", "POST", {
                 connectionId: connection.id,
                 model: modelId,
                 prompt: "Say hello",
             })
-            expect(chatResponse.status).toBe(200)
-            const chatText = await chatResponse.text()
-            expect(chatText).not.toContain(UPSTREAM_INITIAL_KEY)
-            const chatEvents = parseSseEvents(chatText)
-            const textDeltas = chatEvents
+            expect(runResponse.status).toBe(200)
+            const runText = await runResponse.text()
+            expect(runText).not.toContain(UPSTREAM_INITIAL_KEY)
+            const runEvents = parseSseEvents(runText)
+            const textDeltas = runEvents
                 .filter((event) => event.event === "text-delta")
                 .map((event) => (event.data as { text?: string }).text ?? "")
             expect(textDeltas.join("")).toBe("Hello from acceptance")
-            expect(chatEvents.some((event) => event.event === "finish")).toBe(true)
-            expect(chatEvents.some((event) => event.event === "error")).toBe(false)
+            expect(runEvents.find((event) => event.event === "turn-finish")?.data)
+                .toMatchObject({ finish: { reason: "stop" } })
+            const runFinishEvent = runEvents.find((event) => event.event === "run-finish")
+            expect(runFinishEvent?.data).toMatchObject({ status: "completed" })
+            expect((runFinishEvent?.data as { error?: unknown }).error).toBeUndefined()
+            expect(runEvents.some((event) => event.event === "finish" || event.event === "error")).toBe(false)
             const streamedRequest = runtime.upstream.requests
                 .filter((item) => item.path === "/v1/chat/completions")
                 .at(-1)
@@ -657,7 +661,7 @@ test.skipIf(!runAcceptance)(
             runtime.upstream.setStreamMode("gated")
             const cancelController = new AbortController()
             const cancelResponse = await api(
-                "/v1/chat/stream",
+                "/v1/agent/run",
                 "POST",
                 { connectionId: connection.id, model: modelId, prompt: "Cancel this stream" },
                 sidecar,
@@ -665,7 +669,7 @@ test.skipIf(!runAcceptance)(
             )
             expect(cancelResponse.status).toBe(200)
             const reader = cancelResponse.body?.getReader()
-            if (reader === undefined) throw new Error("Chat stream had no body")
+            if (reader === undefined) throw new Error("Agent stream had no body")
             const decoder = new TextDecoder()
             let cancelBuffer = ""
             while (!cancelBuffer.includes("event: text-delta")) {
@@ -701,15 +705,16 @@ test.skipIf(!runAcceptance)(
             expect(listedBody.connections[0]?.status).toBe("connected")
             expect(listedBody.connections[0]?.modelIds).toContain(modelId)
 
-            const postRestartChat = await api("/v1/chat/stream", "POST", {
+            const postRestartRun = await api("/v1/agent/run", "POST", {
                 connectionId: connection.id,
                 model: modelId,
                 prompt: "After restart",
             })
-            expect(postRestartChat.status).toBe(200)
-            const postRestartEvents = parseSseEvents(await postRestartChat.text())
+            expect(postRestartRun.status).toBe(200)
+            const postRestartEvents = parseSseEvents(await postRestartRun.text())
             expect(postRestartEvents.some((event) => event.event === "text-delta")).toBe(true)
-            expect(postRestartEvents.some((event) => event.event === "finish")).toBe(true)
+            expect(postRestartEvents.find((event) => event.event === "run-finish")?.data)
+                .toMatchObject({ status: "completed" })
             expect(runtime.guardStats().tunnelsOpened).toBeGreaterThan(tunnelCountBeforeRestart)
 
             const rotateResponse = await api(`/v1/provider-connections/${connection.id}/rotate`, "POST", {
@@ -807,29 +812,32 @@ test.skipIf(!runAcceptance)(
             }
 
             docker(["kill", runtime.containerName])
-            const failedDuringCrash = await api("/v1/chat/stream", "POST", {
+            const failedDuringCrash = await api("/v1/agent/run", "POST", {
                 connectionId: connection.id,
                 model: modelId,
                 prompt: "During crash",
             })
             if (failedDuringCrash.status === 200) {
                 const failedEvents = parseSseEvents(await failedDuringCrash.text())
-                expect(failedEvents.some((event) => event.event === "error")).toBe(true)
+                const failedFinish = failedEvents.find((event) => event.event === "run-finish")
+                expect(failedFinish?.data).toMatchObject({ status: "error" })
+                expect((failedFinish?.data as { error?: unknown }).error).toBeDefined()
             } else {
                 expect([403, 502]).toContain(failedDuringCrash.status)
                 await failedDuringCrash.arrayBuffer()
             }
             docker(["start", runtime.containerName])
             await waitForGateway(runtime.baseURL, runtime.containerName)
-            const recoveredChat = await api("/v1/chat/stream", "POST", {
+            const recoveredRun = await api("/v1/agent/run", "POST", {
                 connectionId: connection.id,
                 model: modelId,
                 prompt: "After crash recovery",
             })
-            expect(recoveredChat.status).toBe(200)
-            const recoveredEvents = parseSseEvents(await recoveredChat.text())
+            expect(recoveredRun.status).toBe(200)
+            const recoveredEvents = parseSseEvents(await recoveredRun.text())
             expect(recoveredEvents.some((event) => event.event === "text-delta")).toBe(true)
-            expect(recoveredEvents.some((event) => event.event === "finish")).toBe(true)
+            expect(recoveredEvents.find((event) => event.event === "run-finish")?.data)
+                .toMatchObject({ status: "completed" })
 
             docker(["stop", "-t", "1", runtime.containerName])
             const disconnectDuringOutage = await api(`/v1/provider-connections/${connection.id}`, "DELETE")
@@ -865,13 +873,14 @@ test.skipIf(!runAcceptance)(
             expect(reconnectBody.id).toBe(connection.id)
             expect(reconnectBody.status).toBe("connected")
             expect(await runtime.listProviderKeys(PROVIDER_ID)).toHaveLength(1)
-            const reconnectChat = await api("/v1/chat/stream", "POST", {
+            const reconnectRun = await api("/v1/agent/run", "POST", {
                 connectionId: connection.id,
                 model: modelId,
                 prompt: "After reconnect",
             })
-            expect(reconnectChat.status).toBe(200)
-            expect(parseSseEvents(await reconnectChat.text()).some((event) => event.event === "finish")).toBe(true)
+            expect(reconnectRun.status).toBe(200)
+            expect(parseSseEvents(await reconnectRun.text()).find((event) => event.event === "run-finish")?.data)
+                .toMatchObject({ status: "completed" })
 
             const normalDisconnect = await api(`/v1/provider-connections/${connection.id}`, "DELETE")
             expect(normalDisconnect.status).toBe(200)

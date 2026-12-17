@@ -2,6 +2,8 @@
 
 Evidence base: source read in this session, plus commands listed in [01-current-architecture.md](01-current-architecture.md#7-verification-measured-in-this-session). Historical reports are cited as claims only.
 
+> **Status update (2026-12-17, after owner approval and 015A delivery).** G15 is closed: the `tool` name exemption is replaced by declared tool execution capability metadata resolved structurally by the gate, with negative fixtures. G19 is closed: `AgentRunManager` owns lifecycle and the SDK loop moved unchanged behind `apps/sidecar/src/agent/engine.ts`. G16 is closed for the stale `packages/ai` live model (69 pass, 1 opt-in skip, 0 fail; opt-in live text passes) and P-04 live reruns are recorded (SSRF runtime, managed Bifrost acceptance, `gateway_container` passed on re-run after one Docker published-port release race). 015C delivered: `POST /v1/chat/stream`, `handleChatStreamRoute`, `createSseResponseStream`, `parseChatStreamPayload` and the stale `ChatStreamPayload` naming are removed; tests migrated to `/v1/agent/run` without weakening assertions and a 404 regression test guards the removed route; contracts.json drops the route and legacy unused error codes. The opt-in managed Bifrost acceptance live test was re-run on `/v1/agent/run` after migration and passed (1 pass, 94 expects). P-01 is closed: owner approved the checkpoint commit and scratch removal; reviewed work is committed on `feature/freehand-integration` and the `apps/sidecar/.tmp-*` probe files are deleted. P-03 non-root Linux runtime and P-04's native-runtime-dependent live Freehand checks remain open. Risk R-03 is mitigated by the 015A metadata gate; R-12 is reduced by explicit opt-in skips. 015B offline adapter delivered (`harness/freehand/engine-adapter.ts`, `test/harness/freehand-engine-adapter.test.ts`): contract execution through the real 014 harness and inference bridge with fake worker, text-only prompts, SSE mapping, bridge-pinned connection/model and cancellation to ACP and bridge. G1 remains open until production wiring and rollout gates; live text-only Freehand acceptance remains blocked by P-03.
+
 ## 1. Gap analysis
 
 ### G1. Freehand runtime is not integrated (root gap)
@@ -10,11 +12,11 @@ The pinned runtime, its ACP surface and the CLI test base exist in `third_party/
 
 Evidence: no file outside `apps/sidecar/src/harness/freehand/` imports `harness/freehand`; `scripts/architecture/rules.ts` raises `ARCH-HARNESS-PRODUCTION-ISOLATION` if `main.ts`, `server.ts`, `agent/runtime.ts` or `agent/routes.ts` import it.
 
-Consequence: the mission objective (original Microsoft Freehand runtime as the Agent-mode harness) is unmet. Every row in groups A through E of the matrix except provider/tooling replacements is `planned`, `partial` or `primitives-built`.
+Consequence: the product objective (original Microsoft Freehand runtime as the sole internal agent harness for every prompt) is unmet. Every row in groups A through E of the matrix except provider/tooling replacements is `planned`, `partial` or `primitives-built`.
 
 ### G2. Agent loop belongs to TypeScript, not Freehand
 
-`docs/adr/001-freehand-integration.md` and the roadmap both require Freehand to own the loop and `AgentRunManager` to own lifecycle. Today `AgentRunManager.startRun` streams `@openagent/ai` and executes tools itself, and the desktop always uses this path (`/v1/agent/run`). Adopting Freehand requires an engine seam plus SSE deep-link parity (the desktop parses `run-start`, `turn-start`, model deltas, `tool-call`, `tool-result`, `turn-finish`, `run-finish`).
+OpenAgent is agent-only. Freehand must own the sole production loop, and `AgentRunManager` must own only application lifecycle. Today `AgentRunManager.startRun` streams `@openagent/ai` and executes tools itself, and the desktop always uses this path (`/v1/agent/run`). Adopting Freehand requires an internal execution contract plus SSE parity (the desktop parses `run-start`, `turn-start`, model deltas, `tool-call`, `tool-result`, `turn-finish`, `run-finish`). The existing TypeScript loop becomes a temporary regression engine inside that contract, never a user-selectable alternative.
 
 ### G3. No Bash tool bridge, no tool bridge in the worker
 
@@ -62,29 +64,57 @@ No file service, no Git service, no PTY, no preview origin, no export, no diagno
 
 ### G14. Contracts and documentation drift
 
-- `docs/architecture/contracts.json` omits `/v1/web/capabilities`, `/v1/web/cache/clear`, `/v1/web/screenshot`, `/v1/web/version` and `/v1/documents/extract`; `errorCodes` retains legacy codes.
-- `docs/freehand/feature-parity.md`, `implementation-roadmap.md` and `baseline-5.0.md` point at moved files (`agent-runtime.ts`, `connection-routes.ts`, `model-resolver.ts`) and retired desktop paths.
-- `docs/bifrost-integration-status.md` also cites old file names.
-- `docs/architecture/ownership.json` marks `freehand-*` as `implemented` while the run path cannot reach them.
-- `specs/013` and `specs/014` route tests at old test paths.
+Reconciliation on 2026-12-17 updated the ADR, roadmap, feature-parity matrix, specs 013 and 014, `docs/frontend-architecture.md`, `docs/provider-connections.md`, `docs/architecture/folder-structure.md`, `ownership.json` wording, and `contracts.json` route entries for the five web and document routes. Remaining drift after 015C:
+
+- `docs/bifrost-integration-status.md` still cites old file names (`connection-routes.ts`, `model-resolver.ts`).
+- `baseline-5.0.md` and `docs/gpui-migration/phase-*` are historical records with retired paths and Chat references.
+- `specs/003-desktop-sidecar-shell` is a historical spec that still describes the removed Chat route.
 
 ### G15. Architecture gate weakness around real tools
 
-`ARCH-READINESS-REAL-TOOL` flags a `registry.register` call with any first argument except the literal identifiers `fixtureEchoTool` or `tool`. Hound web tools are registered in a loop with `tool`, so a network tool registers while `realToolsEnabled` is false and without sandbox wiring. The same literal-name exemption would let a future bash tool through if registered from a variable named `tool`. `ARCH-READINESS-SANDBOX-UNWIRED` also did not fire because `hasRealToolRegistration` stays false under the exemption.
+`ARCH-READINESS-REAL-TOOL` flags a `registry.register` call with any first argument except the literal identifiers `fixtureEchoTool` or `tool`. Hound web tools register through a loop variable named `tool`, so a network tool registers while `realToolsEnabled` is false and without sandbox wiring. The same literal-name exemption would let a future bash tool through if registered from a variable named `tool`. `ARCH-READINESS-SANDBOX-UNWIRED` also did not fire because `hasRealToolRegistration` stays false under the exemption. Fix is part of 015A: declare tool execution capability on each tool definition and let the gate enforce readiness from that metadata instead of matching identifier text.
 
 ### G16. Live verification gates not reproducible from a clean command
 
-- `bun test packages/ai/test` fails 1 test on this host because root `.env` points live tests at the running Bifrost and model `tokenrouter/deepseek/deepseek-v4.1-flash-1017-free` returns 404.
+- `bun test packages/ai/test` fails 1 test on this host because root `.env` points live tests at the running Bifrost and model `tokenrouter/deepseek/deepseek-v4.1-flash-1017-free` returns 404. Fix by correcting the stale live configuration to a served model or another explicit fixture. Do not weaken or delete the offline regression assertions.
 - Sidecar live Bifrost and Hound suites skip without opt-in flags.
 - Desktop `gateway_container` live test is ignored.
 - Freehand WSL2 live checks skip.
 - `cargo fmt --check` and `cargo clippy -D warnings` were not run in this session (they passed in earlier reports).
 
-### G17. Working tree is uncommitted and contains scratch files
+### G17. Working tree is uncommitted and contains scratch files (closed in P-01)
 
-181 status entries, including temp probe scripts at `apps/sidecar/.tmp-*.ts`. Packaging from a dirty tree marks `workingTreeDirty: true`. Any slice must not destroy this work; the owner should commit or stash before slice work starts.
+The tree (181 status entries at the pre-015A documentation pass, later 54 entries including the 015A-015C changes) was committed on `feature/freehand-integration` and the temp probe scripts at `apps/sidecar/.tmp-*` were deleted with owner approval, so packaging runs from a clean revision.
 
-## 2. Bifrost release gate reconciliation
+### G18. Obsolete Chat pipeline remains in the sidecar (closed in 015C)
+
+The desktop mode was removed earlier. `POST /v1/chat/stream`, `http/sse.ts:createSseResponseStream`, `parseChatStreamPayload`, the stale `ChatStreamPayload` naming, the `contracts.json` route entry and the old Chat-specific test calls were removed in 015C. Tests moved to `/v1/agent/run` with equivalent assertions mapped to the canonical SSE contract, and a new regression test asserts the removed route returns 404. The temporary SDK engine remains wired through the 015A contract; production cutover stays a separate later step.
+
+### G19. Lifecycle and orchestration are mixed in one class
+
+`AgentRunManager` owns run identity, persistence, limits, cancellation and SSE, and also owns the model call loop, tool loop and transcript reconstruction. The target requires lifecycle in OpenAgent and loop in Freehand. 015A separates these behind one internal contract without changing observable behavior.
+
+### G20. AI SDK consumer audit is pending
+
+After the Chat route is removed, `packages/ai` is still used by the temporary SDK engine (`server.ts`, `agent/runtime.ts`, `agent/request.ts`, `agent/tools.ts`, `http/sse.ts`) and by host helpers (`Secret` in gateway, bridge and Hound code; `bifrost` provider in `agent/model.ts`). The SDK public contracts stay supported. Dead application code is removed only after the Freehand cutover and a recorded consumer check.
+
+### G21. User-facing Chat wording remains in one label
+
+`apps/desktop/native/src/features/workspace/sidebar.rs` uses `Chat` as a button label and accessibility name, and the desktop feature module is named `chat`. There is no mode or separate pipeline behind either. Copy and naming cleanup belongs to the desktop slice and must not change behavior.
+
+## 2. Precondition review (P-01 to P-07)
+
+| ID | Issue | Classification | Blocks 015A? | Blocks 015B or production enablement? | Resolution |
+| --- | --- | --- | --- | --- | --- |
+| P-01 | Uncommitted tree and scratch `.tmp-*` files | Repository hygiene, owner action | Yes | Yes, for reproducible packaging | **Closed.** Owner approved the checkpoint commit and scratch removal; reviewed work committed and `.tmp-*` files deleted. |
+| P-02 | `packages/ai` live test returns 404 from stale `.env` model id | Test configuration | Yes, because every slice reports full suite status | No further | Correct the stale local `.env` model id or live fixture selection. Keep the offline assertions unchanged. |
+| P-03 | Documented Ubuntu WSL2 runtime absent; only `kiri` present; earlier host ran WSL2 as root | Environment and verification | No. 015A is an offline TypeScript refactor | Yes, before 014 live checks and before 015B live acceptance and production enablement | Owner authorizes a non-root Linux runtime choice (WSL2 distro or isolated worker container). Do not install or replace an OS distribution without explicit authorization. |
+| P-04 | Bifrost live gates not re-run this session | Verification | No | Yes, before 015B wires the inference bridge | Re-run `OPENAGENT_RUN_SSRF_RUNTIME_TESTS=1`, `OPENAGENT_RUN_BIFROST_ACCEPTANCE_TESTS=1` and the ignored container test. |
+| P-05 | Architecture gate exempts a literal `tool` argument; contracts drift | Structural architecture enforcement | Yes. The gate fix belongs in 015A so tool registration is honest before the engine seam lands | Yes | Replace identifier matching with declared tool execution capability metadata and negative fixtures. Add missing contract routes (done in this pass); remove the chat route entry when the route is removed. |
+| P-06 | Obsolete Chat pipeline (`/v1/chat/stream`, direct response stream helper, tests) remains | Obsolete second model path | No. 015A preserves behavior | Yes, before Freehand becomes the sole production path | **Closed in 015C.** Tests migrated to `/v1/agent/run`; route, helper, stale request naming and contract entry removed. |
+| P-07 | AI SDK consumer audit pending | Dead code management | No | Before deleting any SDK consumer code after cutover | 015C removed the Chat pipeline; record remaining consumers after the SDK engine is removed. Keep supported `packages/ai` public contracts. |
+
+## 3. Bifrost release gate reconciliation
 
 Source: `docs/bifrost-integration-status.md` (dated 2026-12-16) plus this session's live check that Bifrost v2.6.0 answers `/health` at `localhost:8080` and the `packages/ai` live test failure.
 
@@ -101,7 +131,7 @@ Source: `docs/bifrost-integration-status.md` (dated 2026-12-16) plus this sessio
 
 Bifrost conclusion: the integration boundaries (scoped virtual keys, bridge grant, egress guard, model pinning) are verified enough to build on, with two open prerequisites: make the `packages/ai` live test deterministic on a developer machine, and treat the live acceptance and SSRF suites as required re-checks before the first slice that changes bridge wiring.
 
-## 3. Integration and security risk register
+## 4. Integration and security risk register
 
 Severity uses high, medium, low. Likelihood is for the remaining plan if mitigations are not built.
 
@@ -109,7 +139,7 @@ Severity uses high, medium, low. Likelihood is for the remaining plan if mitigat
 | --- | --- | --- | --- | --- | --- | --- |
 | R-01 | Two agent loops or duplicate tool execution when Freehand is wired | high | medium | TS `AgentRunManager` loop and Freehand loop coexist during migration | Engine seam with one active engine per run; `ARCH-HARNESS` rule updated only at the flip slice; regression test asserts one loop per run. | Sidecar architect |
 | R-02 | Worker reaches native `subprocess.Popen` or upstream network | high | low | Wrapper patches `Agent.tool_bash` and provider `send`; upstream is a live submodule that can change | Pin bump procedure with wrapper self-check; negative tests; live E containment check before enabling. | Security agent |
-| R-03 | Real tools register without sandbox readiness because the gate exempts a literal `tool` argument | high | medium | `scripts/architecture/rules.ts` `ARCH-READINESS-REAL-TOOL`; Hound tools already register while readiness is false | Replace name exemption with explicit allowlist of tool identifiers per readiness state; add negative test | Owner: architecture agent. |
+| R-03 | Real tools register without sandbox readiness because the gate exempts a literal `tool` argument | high | medium | `scripts/architecture/rules.ts` `ARCH-READINESS-REAL-TOOL`; Hound tools already register while readiness is false | 015A replaces the name exemption with declared tool execution capability metadata and negative fixtures | Owner: architecture agent. |
 | R-04 | Sandbox drift while unwired | medium | high | 1,788 line `docker.ts` with no consumer | Wire through `SandboxManager` in slice 016; add import check; keep tests running | Owner: sandbox agent. |
 | R-05 | Freehand live runtime never verified on this host | high | high | 5 WSL2 tests skipped; only `kiri` distro present; earlier Ubuntu ran as root | Provision non-root Linux runtime or isolated worker container; record evidence; do not claim live parity until then | Owner: integration agent. |
 | R-06 | Contract drift hides new routes from the gate | medium | high | `contracts.json` missing 5 routes and holding legacy error codes | Add route entries and negative drift tests; update docs with the slices | Owner: architecture agent. |
@@ -119,7 +149,7 @@ Severity uses high, medium, low. Likelihood is for the remaining plan if mitigat
 | R-10 | Bridge pinning bypassed by new ACP extension methods | high | medium | Extensions for model switch and steering will carry model or config | Re-pin grant and ledger per switch; worker `assert_cfg_pinned`; negative tests for override attempts | Owner: bridge agent. |
 | R-11 | Untrusted repository content steers the model or runs commands | medium | high | Upstream trust gating for AGENTS.md, skills, commands; hooks and MCP only from user settings | Host trust store; fail closed; no auto install scripts; tests with untrusted fixtures | Owner: backend and security agents. |
 | R-12 | Live tests fail or skip silently and produce false green | medium | high | `packages/ai` live failure with `.env`; 10 skips in sidecar | Make skips explicit in CI summary; require opt-in live suites before claims; fix model id or skip condition | Owner: verification agent. |
-| R-13 | Dirty tree and scratch files break reproducibility | medium | high | 181 status entries; `.tmp-*.ts` files | Owner commits or stashes before slicing; delete scratch files with owner approval; package from clean revision | Owner: coordinator. |
+| R-13 | Dirty tree and scratch files break reproducibility | medium | high | **Closed in P-01**: reviewed work committed on the feature branch; `apps/sidecar/.tmp-*` files removed; package from clean revision | Keep slices committed before packaging | Owner: coordinator. |
 | R-14 | Resource exhaustion from output, logs, PTY, MCP or retries | medium | medium | Tool output, trace, PTY scrollback, MCP daemons, retry budgets | Bounded rings and caps; artifact quotas; per-run budgets; teardown tests | Owner: backend and desktop agents. |
 | R-15 | Windows distribution depends on WSL2 or Docker for Freehand | high | high | Upstream has no native Windows execution | Decide managed Linux runtime packaging in slice 022 with evidence; do not promise before then | Owner: packaging agent. |
 | R-16 | Prompt injection from web pages, documents or MCP outputs | medium | high | Hound tools return untrusted text; documents extracted into prompt | Host enforcement for all effects; label untrusted content; tests that instructions in tool output cause no unauthorized action | Owner: security agent. |
@@ -127,3 +157,6 @@ Severity uses high, medium, low. Likelihood is for the remaining plan if mitigat
 | R-18 | Orphaned worker or container after crash or restart | medium | medium | Leases exist in `process.ts`; live WSL teardown unverified | Lease recovery tests, stale-lock sweep, taskkill tree, container label ownership | Owner: integration agent. |
 | R-19 | SQLite v1 to v2 migration loses or corrupts data | high | low | `user_version` checks in `LifecycleStore` | Expand and migrate test with old fixture; backup copy; fail closed on unknown version | Owner: persistence agent. |
 | R-20 | Privacy: model-removed context and exports persist beyond user expectation | medium | medium | Journal, transcript last-good, call trace, exports | Document retention; provide delete and GC; redact on export | Owner: backend agent. |
+| R-21 | Obsolete `/v1/chat/stream` path bypasses the Freehand bridge, ledger and future permission rules | high | medium | **Closed in 015C**: route, helper and contract entry removed; tests on `/v1/agent/run`; 404 regression test present | No Chat UI or route restoration | Owner: backend agent. |
+| R-22 | Dead SDK engine and remaining SDK helpers linger after Freehand cutover | medium | medium | 015C removed Chat helpers; SDK engine still wired until cutover | P-07 consumer audit; delete only with a failing-import proof or grep evidence | Owner: backend agent. |
+| R-23 | User-facing wording suggests a Chat/Agent split or Freehand product | low | medium | Sidebar label `Chat`; feature module name `chat` | Rename visible copy in a desktop slice; keep internal module rename separate from behavior | Owner: native desktop agent. |

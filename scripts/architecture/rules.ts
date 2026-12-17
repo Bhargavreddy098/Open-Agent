@@ -302,7 +302,8 @@ function evaluateImportEdges(
           fromFile === 'apps/sidecar/src/main.ts' ||
           fromFile === 'apps/sidecar/src/server.ts' ||
           fromFile === 'apps/sidecar/src/agent/runtime.ts' ||
-          fromFile === 'apps/sidecar/src/agent/routes.ts'
+          fromFile === 'apps/sidecar/src/agent/routes.ts' ||
+          fromFile === 'apps/sidecar/src/agent/engine.ts'
         ) {
           violations.push(
             makeViolation({
@@ -716,23 +717,405 @@ function evaluateContractRules(
   }
 }
 
+const TOOL_CAPABILITY_KINDS = new Set(['host-fixture', 'host-network', 'sandbox'])
+
+const propertyNameOf = (name: ts.PropertyName): string | null =>
+  ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null
+
+function objectLiteralCapabilityKind(node: ts.ObjectLiteralExpression): string | null {
+  for (const prop of node.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue
+    if (propertyNameOf(prop.name) !== 'capability') continue
+    if (!ts.isObjectLiteralExpression(prop.initializer)) return null
+    for (const inner of prop.initializer.properties) {
+      if (!ts.isPropertyAssignment(inner)) continue
+      if (propertyNameOf(inner.name) === 'kind' && ts.isStringLiteral(inner.initializer)) {
+        return inner.initializer.text
+      }
+    }
+    return null
+  }
+  return null
+}
+
+function hasCapabilityProperty(node: ts.ObjectLiteralExpression): boolean {
+  return node.properties.some(
+    (prop) => ts.isPropertyAssignment(prop) && propertyNameOf(prop.name) === 'capability',
+  )
+}
+
+function objectLiteralStringName(node: ts.ObjectLiteralExpression): string | null {
+  for (const prop of node.properties) {
+    if (
+      ts.isPropertyAssignment(prop) &&
+      propertyNameOf(prop.name) === 'name' &&
+      ts.isStringLiteral(prop.initializer)
+    ) {
+      return prop.initializer.text
+    }
+  }
+  return null
+}
+
+function unwrapExpression(expression: ts.Expression): ts.Expression {
+  let current = expression
+  for (;;) {
+    if (
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression
+      continue
+    }
+    return current
+  }
+}
+
+interface ToolCapabilityResolution {
+  readonly kinds: Set<string>
+  readonly passthrough: boolean
+  readonly invalid?: string
+}
+
+interface ToolCapabilityAnalysis {
+  readonly constToolKinds: Map<string, { readonly file: string; readonly kind: string | null }>
+  readonly localConstInitializers: Map<string, Map<string, ts.Expression>>
+  readonly functionKinds: Map<string, Set<string>>
+  readonly functionCalls: Map<string, Set<string>>
+  readonly hostTypedNames: Set<string>
+}
+
+function enclosingForOfBinding(
+  node: ts.Node,
+  identifierText: string,
+): ts.Expression | undefined {
+  let current: ts.Node | undefined = node.parent
+  while (current !== undefined) {
+    if (ts.isForOfStatement(current) && ts.isVariableDeclarationList(current.initializer)) {
+      for (const declaration of current.initializer.declarations) {
+        if (ts.isIdentifier(declaration.name) && declaration.name.text === identifierText) {
+          return current.expression
+        }
+      }
+    }
+    current = current.parent
+  }
+  return undefined
+}
+
+function resolveToolCapability(
+  rawExpression: ts.Expression,
+  analysis: ToolCapabilityAnalysis,
+  localFile: string,
+  lookupNode: ts.Node,
+  depth: number,
+): ToolCapabilityResolution {
+  if (depth > 8) {
+    return { kinds: new Set(), passthrough: false, invalid: 'capability resolution exceeded depth limit' }
+  }
+  const expression = unwrapExpression(rawExpression)
+
+  if (ts.isObjectLiteralExpression(expression)) {
+    if (!hasCapabilityProperty(expression)) {
+      const name = objectLiteralStringName(expression)
+      return {
+        kinds: new Set(),
+        passthrough: false,
+        invalid: `tool definition${name !== null ? ` "${name}"` : ''} is missing declared execution capability metadata`,
+      }
+    }
+    const kind = objectLiteralCapabilityKind(expression)
+    if (kind === null || !TOOL_CAPABILITY_KINDS.has(kind)) {
+      return { kinds: new Set(), passthrough: false, invalid: 'unknown execution capability kind' }
+    }
+    return { kinds: new Set([kind]), passthrough: false }
+  }
+
+  if (ts.isIdentifier(expression)) {
+    const localInitializer = analysis.localConstInitializers.get(localFile)?.get(expression.text)
+    if (localInitializer !== undefined) {
+      return resolveToolCapability(localInitializer, analysis, localFile, lookupNode, depth + 1)
+    }
+    const declared = analysis.constToolKinds.get(expression.text)
+    if (declared !== undefined) {
+      if (declared.kind === null || !TOOL_CAPABILITY_KINDS.has(declared.kind)) {
+        return { kinds: new Set(), passthrough: false, invalid: 'unknown execution capability kind' }
+      }
+      return { kinds: new Set([declared.kind]), passthrough: false }
+    }
+    const loopIterable = enclosingForOfBinding(lookupNode, expression.text)
+    if (loopIterable !== undefined) {
+      return resolveToolCapability(loopIterable, analysis, localFile, lookupNode, depth + 1)
+    }
+    if (analysis.hostTypedNames.has(expression.text)) {
+      return { kinds: new Set(), passthrough: true }
+    }
+    return {
+      kinds: new Set(),
+      passthrough: false,
+      invalid: `tool registration argument "${expression.text}" is unclassified`,
+    }
+  }
+
+  if (ts.isPropertyAccessExpression(expression)) {
+    if (analysis.hostTypedNames.has(expression.name.text)) {
+      return { kinds: new Set(), passthrough: true }
+    }
+    return {
+      kinds: new Set(),
+      passthrough: false,
+      invalid: `tool registration argument "${expression.getText()}" is unclassified`,
+    }
+  }
+
+  if (ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) {
+    const kinds = analysis.functionKinds.get(expression.expression.text)
+    if (kinds !== undefined && kinds.size > 0) {
+      return { kinds: new Set(kinds), passthrough: false }
+    }
+    return {
+      kinds: new Set(),
+      passthrough: false,
+      invalid: `tool factory "${expression.expression.text}" has no declared execution capability`,
+    }
+  }
+
+  if (ts.isArrayLiteralExpression(expression)) {
+    const kinds = new Set<string>()
+    for (const element of expression.elements) {
+      const resolved = resolveToolCapability(element, analysis, localFile, element, depth + 1)
+      if (resolved.invalid !== undefined) {
+        return resolved
+      }
+      if (resolved.passthrough) {
+        return resolved
+      }
+      for (const kind of resolved.kinds) kinds.add(kind)
+    }
+    return { kinds, passthrough: false }
+  }
+
+  if (ts.isBinaryExpression(expression)) {
+    const left = resolveToolCapability(expression.left, analysis, localFile, lookupNode, depth + 1)
+    if (left.invalid !== undefined) {
+      return left
+    }
+    const right = resolveToolCapability(expression.right, analysis, localFile, lookupNode, depth + 1)
+    if (right.invalid !== undefined) {
+      return right
+    }
+    const kinds = new Set<string>([...left.kinds, ...right.kinds])
+    return { kinds, passthrough: left.passthrough || right.passthrough }
+  }
+
+  if (ts.isConditionalExpression(expression)) {
+    const whenTrue = resolveToolCapability(expression.whenTrue, analysis, localFile, lookupNode, depth + 1)
+    if (whenTrue.invalid !== undefined) {
+      return whenTrue
+    }
+    const whenFalse = resolveToolCapability(expression.whenFalse, analysis, localFile, lookupNode, depth + 1)
+    if (whenFalse.invalid !== undefined) {
+      return whenFalse
+    }
+    return {
+      kinds: new Set<string>([...whenTrue.kinds, ...whenFalse.kinds]),
+      passthrough: whenTrue.passthrough || whenFalse.passthrough,
+    }
+  }
+
+  return {
+    kinds: new Set(),
+    passthrough: false,
+    invalid: `tool registration argument "${expression.getText()}" cannot be classified`,
+  }
+}
+
+function functionNameOf(node: ts.Node): string | undefined {
+  if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
+    return node.name.text
+  }
+  if (
+    (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
+    node.parent !== undefined &&
+    ts.isVariableDeclaration(node.parent) &&
+    ts.isIdentifier(node.parent.name)
+  ) {
+    return node.parent.name.text
+  }
+  return undefined
+}
+
 function evaluateAuthorityAndReadiness(
   config: LoadedConfig,
   edges: ImportEdge[],
   violations: ArchitectureViolation[],
 ): void {
   const sidecarFiles = walkTsFiles(config.root, 'apps/sidecar/src')
+  const readiness = config.layers.readiness
+  const sandboxReady =
+    readiness.realToolsEnabled &&
+    readiness.sandboxIntegrated &&
+    readiness.permissionEnginePresent &&
+    readiness.requiredBeforeRealTools.length === 0
 
-  // ARCH-TOOL-AUTHORITY & ARCH-SANDBOX-AUTHORITY & ARCH-READINESS-REAL-TOOL
   let hasRealToolRegistration = false
   let hasSandboxInRun = false
+
+  const analysis: ToolCapabilityAnalysis = {
+    constToolKinds: new Map(),
+    localConstInitializers: new Map(),
+    functionKinds: new Map(),
+    functionCalls: new Map(),
+    hostTypedNames: new Set(),
+  }
+
+  const fileSources = new Map<string, ts.SourceFile>()
+
+  const reportSandboxToolViolation = (file: string, line: number, label: string): void => {
+    hasRealToolRegistration = true
+    if (!sandboxReady) {
+      violations.push(
+        makeViolation({
+          ruleId: 'ARCH-READINESS-REAL-TOOL',
+          file,
+          line,
+          message: `Sandbox-capability tool "${label}" is declared while real tool readiness is false`,
+          remediation:
+            'Declare sandbox tools only after readiness.realToolsEnabled, sandbox integrated, permission engine present and requiredBeforeRealTools are satisfied.',
+        }),
+      )
+    }
+  }
 
   for (const file of sidecarFiles) {
     const text = readFileSync(join(config.root, file), 'utf8')
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    fileSources.set(file, sf)
+    const lineOf = (n: ts.Node): number => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
+    const localInitializers = new Map<string, ts.Expression>()
+    analysis.localConstInitializers.set(file, localInitializers)
+
+    const visit = (node: ts.Node, currentFunction: string | undefined): void => {
+      let nextFunction = currentFunction
+      const declaredFunctionName = functionNameOf(node)
+      if (declaredFunctionName !== undefined) {
+        nextFunction = declaredFunctionName
+      }
+
+      if (ts.isPropertySignature(node) || ts.isParameter(node)) {
+        const typeText = node.type?.getText(sf) ?? ''
+        if (typeText.includes('HostAgentTool')) {
+          if (ts.isPropertySignature(node)) {
+            const name = propertyNameOf(node.name)
+            if (name !== null) analysis.hostTypedNames.add(name)
+          } else if (ts.isIdentifier(node.name)) {
+            analysis.hostTypedNames.add(node.name.text)
+          }
+        }
+      }
+
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+        const initializer = node.initializer === undefined ? undefined : unwrapExpression(node.initializer)
+        if (initializer !== undefined) {
+          localInitializers.set(node.name.text, initializer)
+          const typeText = node.type?.getText(sf) ?? ''
+          const satisfiesHostTool =
+            node.initializer !== undefined &&
+            node.initializer.getText(sf).includes('satisfies HostAgentTool')
+          if (
+            ts.isObjectLiteralExpression(initializer) &&
+            (hasCapabilityProperty(initializer) || typeText.includes('HostAgentTool') || satisfiesHostTool)
+          ) {
+            const kind = objectLiteralCapabilityKind(initializer)
+            analysis.constToolKinds.set(node.name.text, { file, kind })
+            if (typeText.includes('HostAgentTool') && !hasCapabilityProperty(initializer)) {
+              violations.push(
+                makeViolation({
+                  ruleId: 'ARCH-READINESS-TOOL-CAPABILITY',
+                  file,
+                  line: lineOf(initializer),
+                  message: `Tool "${node.name.text}" must declare execution capability metadata`,
+                  remediation:
+                    'Add capability: { kind: "host-fixture" | "host-network" | "sandbox" } to every HostAgentTool definition.',
+                }),
+              )
+            }
+          }
+        }
+      }
+
+      if (ts.isObjectLiteralExpression(node) && hasCapabilityProperty(node)) {
+        const kind = objectLiteralCapabilityKind(node)
+        const label = objectLiteralStringName(node) ?? 'anonymous'
+        if (kind === null || !TOOL_CAPABILITY_KINDS.has(kind)) {
+          violations.push(
+            makeViolation({
+              ruleId: 'ARCH-READINESS-TOOL-CAPABILITY',
+              file,
+              line: lineOf(node),
+              message: `Tool "${label}" declares an unknown or missing execution capability kind`,
+              remediation:
+                'Use only the declared capability kinds host-fixture, host-network or sandbox.',
+            }),
+          )
+        } else {
+          if (nextFunction !== undefined) {
+            const kinds = analysis.functionKinds.get(nextFunction) ?? new Set<string>()
+            kinds.add(kind)
+            analysis.functionKinds.set(nextFunction, kinds)
+          }
+          if (kind === 'sandbox') {
+            reportSandboxToolViolation(file, lineOf(node), label)
+          }
+        }
+      }
+
+      if (
+        nextFunction !== undefined &&
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text !== nextFunction
+      ) {
+        const calls = analysis.functionCalls.get(nextFunction) ?? new Set<string>()
+        calls.add(node.expression.text)
+        analysis.functionCalls.set(nextFunction, calls)
+      }
+
+      ts.forEachChild(node, (child) => visit(child, nextFunction))
+    }
+    visit(sf, undefined)
+  }
+
+  // Propagate capabilities through local wrapper factories (for example createWebTools -> createHostTool).
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [caller, callees] of analysis.functionCalls) {
+      const callerKinds = analysis.functionKinds.get(caller) ?? new Set<string>()
+      for (const callee of callees) {
+        const calleeKinds = analysis.functionKinds.get(callee)
+        if (calleeKinds === undefined) continue
+        for (const kind of calleeKinds) {
+          if (!callerKinds.has(kind)) {
+            callerKinds.add(kind)
+            changed = true
+          }
+        }
+      }
+      if (callerKinds.size > 0) {
+        analysis.functionKinds.set(caller, callerKinds)
+      }
+    }
+  }
+
+  for (const file of sidecarFiles) {
+    const sf = fileSources.get(file)
+    if (sf === undefined) continue
     const lineOf = (n: ts.Node): number => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
 
-    const visit = (node: ts.Node): void => {
+    const visitRegistrations = (node: ts.Node): void => {
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
         const methodName = node.expression.name.text
         if (methodName === 'execute' && !ALLOWED_TOOL_DISPATCH.has(file)) {
@@ -752,30 +1135,43 @@ function evaluateAuthorityAndReadiness(
         }
         if (methodName === 'register') {
           const objText = node.expression.expression.getText(sf)
-          const argText = node.arguments[0]?.getText(sf) ?? ''
+          const argument = node.arguments[0]
           if (
-            (objText.includes('registry') || objText.includes('Registry') || objText.includes('Tools')) &&
-            argText !== 'fixtureEchoTool' &&
-            argText !== 'tool'
+            argument !== undefined &&
+            (objText.includes('registry') || objText.includes('Registry') || objText.includes('Tools'))
           ) {
-            hasRealToolRegistration = true
-            if (!config.layers.readiness.realToolsEnabled) {
+            const resolved = resolveToolCapability(argument, analysis, file, node, 0)
+            if (resolved.invalid !== undefined) {
               violations.push(
                 makeViolation({
-                  ruleId: 'ARCH-READINESS-REAL-TOOL',
+                  ruleId: 'ARCH-READINESS-TOOL-CAPABILITY',
                   file,
                   line: lineOf(node),
-                  message: `Non-fixture tool "${argText}" registered while readiness.realToolsEnabled is false`,
-                  remediation: 'Keep real tools disabled until sandbox integration and permission engine gates pass.',
+                  message: `Unclassified tool registration: ${resolved.invalid}`,
+                  remediation:
+                    'Register only tools with declared execution capability metadata; a variable name never classifies a tool.',
                 }),
               )
+              hasRealToolRegistration = true
+            }
+            for (const kind of resolved.kinds) {
+              if (kind === 'sandbox') {
+                const unwrappedArgument = unwrapExpression(argument)
+                reportSandboxToolViolation(
+                  file,
+                  lineOf(node),
+                  ts.isObjectLiteralExpression(unwrappedArgument)
+                    ? objectLiteralStringName(unwrappedArgument) ?? argument.getText(sf)
+                    : argument.getText(sf),
+                )
+              }
             }
           }
         }
       }
-      ts.forEachChild(node, visit)
+      ts.forEachChild(node, visitRegistrations)
     }
-    visit(sf)
+    visitRegistrations(sf)
   }
 
   for (const edge of edges) {
@@ -810,7 +1206,7 @@ function evaluateAuthorityAndReadiness(
     }
   }
 
-  const r = config.layers.readiness
+  const r = readiness
   if (r.realToolsEnabled && (!r.sandboxIntegrated || !r.permissionEnginePresent || r.requiredBeforeRealTools.length > 0)) {
     violations.push(
       makeViolation({

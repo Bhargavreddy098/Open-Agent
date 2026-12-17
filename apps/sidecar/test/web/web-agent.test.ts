@@ -592,6 +592,7 @@ describe("Hound web tools in the agent runtime", () => {
     const localTool: HostAgentTool = {
       name: "local_probe",
       description: "Local probe",
+      capability: { kind: "host-fixture" },
       parameters: { type: "object", additionalProperties: false, properties: {} },
       parseInput: () => ({ ok: true, value: {} }),
       execute: async () => {
@@ -661,6 +662,7 @@ describe("Hound web tools in the agent runtime", () => {
     const localTool: HostAgentTool = {
       name: "local_probe",
       description: "Local probe",
+      capability: { kind: "host-fixture" },
       parameters: { type: "object", additionalProperties: false, properties: {} },
       parseInput: () => ({ ok: true, value: {} }),
       execute: async () => ({ ok: true }),
@@ -773,6 +775,7 @@ describe("Hound web tools in the agent runtime", () => {
     const localTool: HostAgentTool = {
       name: "local_probe",
       description: "Local probe",
+      capability: { kind: "host-fixture" },
       parameters: { type: "object", additionalProperties: false, properties: {} },
       parseInput: () => ({ ok: true, value: {} }),
       execute: async () => {

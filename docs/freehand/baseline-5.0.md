@@ -7,7 +7,9 @@
 
 
 > [!NOTE]
-> **Historical record (post-Phase 9).** Desktop paths referenced below (`apps/desktop/src`, `apps/desktop/src-tauri`, `bun run --cwd apps/desktop ...`, Astryx/WebView2 checks) were retired when the native GPUI Kit desktop (`apps/desktop/native`) became the only desktop. The backend (`packages/ai`, `apps/sidecar`) statements in this document remain accurate. See `specs/README.md`.
+> **Historical record (post-Phase 9).** Desktop paths referenced below (`apps/desktop/src`, `apps/desktop/src-tauri`, `bun run --cwd apps/desktop ...`, Astryx/WebView2 checks) were retired when the native GPUI Kit desktop (`apps/desktop/native`) became the only desktop. The backend (`packages/ai`, `apps/sidecar`) statements in this document remain a baseline snapshot. See `specs/README.md`.
+>
+> **Amended 2026-12-17.** OpenAgent is agent-only. The Chat flows named in this baseline were removed from the desktop and the remaining sidecar `/v1/chat/stream` pipeline was removed in 015C. Freehand is the target sole internal agent harness. Current status: [feature-parity.md](feature-parity.md) and [audit/](audit/README.md).
 
 ## 1. Gate Verification Results (`BaselineRecord.checks`)
 

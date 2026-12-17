@@ -5,6 +5,7 @@ import { bifrost } from "../../src/providers/bifrost.ts"
 const virtualKey = process.env.BIFROST_VIRTUAL_KEY
 const runLiveTests =
     process.env.BIFROST_RUN_LIVE_INFERENCE_TESTS === "1"
+const liveModel = process.env.BIFROST_TEST_MODEL ?? "tokenrouter-api/deepseek/deepseek-v4.1-flash-1017-free"
 describe("Bifrost Gateway integration", () => {
     test.skipIf(!runLiveTests)(
         "generates text through Bifrost using a custom provider",
@@ -24,7 +25,7 @@ describe("Bifrost Gateway integration", () => {
                 const model = bifrost({
                     baseURL: process.env.BIFROST_BASE_URL!,
                 }).model(
-                    "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
+                    liveModel,
                 )
 
                 const response = await client.text({

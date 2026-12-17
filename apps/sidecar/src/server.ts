@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { AI, type AIClient } from "@openagent/ai"
 import { handleAgentRoutes } from "./agent/routes.ts"
 import { AgentRunManager } from "./agent/runtime.ts"
+import { createSdkExecutionEngine } from "./agent/engine.ts"
 import { AgentToolRegistry, fixtureEchoTool, type HostAgentTool } from "./agent/tools.ts"
 import type { AgentRuntimeLimits } from "./agent/types.ts"
 import { handleDocumentRoutes } from "./documents/routes.ts"
@@ -17,12 +18,10 @@ import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard
 import { sendError, sendJson, type SidecarErrorResponse } from "./http/respond.ts"
 import { handleLifecycleRoutes } from "./sessions/routes.ts"
 import { LifecycleStore } from "./sessions/store.ts"
-import { resolveSidecarModel, type ModelResolverOptions } from "./agent/model.ts"
+import type { ModelResolverOptions } from "./agent/model.ts"
 import { SidecarRequestError } from "./http/errors.ts"
 import { resolveSecretVault, type SidecarSecretVault } from "./storage/vault.ts"
-import { createSseResponseStream } from "./http/sse.ts"
 import { resolveSidecarDataDir } from "./storage/data-dir.ts"
-import { parseChatStreamPayload, toSdkInputFields } from "./agent/request.ts"
 import {
   EMPTY_WEB_CAPABILITY_STATUS,
   buildWebCapabilityStatus,
@@ -151,48 +150,6 @@ const buildAgentToolRegistry = (options: {
   return registry
 }
 
-const handleChatStreamRoute = async (
-  request: Request,
-  corsHeaders: Record<string, string>,
-  client: AIClient,
-  resolverOptions: ModelResolverOptions,
-): Promise<Response> => {
-  let rawText: string
-  try {
-    rawText = await request.text()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to read request body"
-    return sendError(400, "INVALID_REQUEST", message, corsHeaders)
-  }
-
-  try {
-    const payload = parseChatStreamPayload(rawText)
-    const model = await resolveSidecarModel(payload, resolverOptions)
-    const sdkInput = toSdkInputFields(payload)
-    const sseStream = createSseResponseStream({
-      client,
-      model,
-      input: sdkInput,
-      requestSignal: request.signal,
-    })
-
-    return new Response(sseStream, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache",
-        ...corsHeaders,
-      },
-    })
-  } catch (error) {
-    if (error instanceof SidecarRequestError) {
-      return sendError(error.status, error.code, error.message, corsHeaders)
-    }
-    const message = error instanceof Error ? error.message : "Unexpected sidecar error"
-    return sendError(500, "INTERNAL_ERROR", message, corsHeaders)
-  }
-}
-
 /**
  * Builds the Request -> Response handler enforcing Origin/Bearer auth and routing to domain handlers.
  */
@@ -220,7 +177,7 @@ export const createSidecarApp = (
   const agentRunManager =
     options.agentRunManager ??
     new AgentRunManager({
-      client,
+      engine: createSdkExecutionEngine({ client, toolRegistry: agentToolRegistry }),
       toolRegistry: agentToolRegistry,
       ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
     })
@@ -284,10 +241,6 @@ export const createSidecarApp = (
       if (webAdminResponse !== null) {
         return webAdminResponse
       }
-    }
-
-    if (request.method === "POST" && url.pathname === "/v1/chat/stream") {
-      return handleChatStreamRoute(request, corsHeaders, client, resolverOptions)
     }
 
     if (options.lifecycle && options.approvalFingerprintKey) {
@@ -434,7 +387,7 @@ export const startSidecarServer = async (
 
   const agentRunManager = new AgentRunManager({
     lifecycle,
-    client,
+    engine: createSdkExecutionEngine({ client, toolRegistry: agentToolRegistry }),
     toolRegistry: agentToolRegistry,
     ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
   })

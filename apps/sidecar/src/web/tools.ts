@@ -54,6 +54,7 @@ const createHostTool = <TRequest, TResponse>(
   name: spec.name,
   description: spec.description,
   parameters: spec.parameters,
+  capability: { kind: "host-network" },
   parseInput: (raw: unknown): ToolInputParseResult => {
     const parsed = spec.parseInput(raw)
     if (!parsed.ok) {

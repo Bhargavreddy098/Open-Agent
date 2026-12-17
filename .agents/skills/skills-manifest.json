@@ -447,7 +447,7 @@
       "requiredReferences": [
         ".agents/skills/openagent-freehand-acp/references/freehand-acp-and-bridge.md"
       ],
-      "folderHash": "96e19adb66dbb4247a7cd1505dad48ea8f63cff457fd957ec11671ca5b25c31c"
+      "folderHash": "63f3b64b81ef30b78caaa6d17be5e0af546b258540635a77ca47718c2955a2ef"
     },
     {
       "name": "openagent-backend-verification",
@@ -636,7 +636,7 @@
     },
     {
       "path": ".agents/skills/openagent-freehand-acp/SKILL.md",
-      "sha256Lf": "e79e90f9b0991031d494479b1e0e454a264f4cacf32af2d36702ada6d138ce07"
+      "sha256Lf": "d3fd9d8ebcc39ca1f0db0ec50b34a4c677180a18cb8bfe5232b2ac4c8adccd04"
     },
     {
       "path": ".agents/skills/openagent-freehand-acp/references/freehand-acp-and-bridge.md",

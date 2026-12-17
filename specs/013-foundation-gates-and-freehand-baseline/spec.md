@@ -1,4 +1,6 @@
 > **Historical record.** This specification documents work completed before the Phase 9 desktop cutover (2026-12-15). Any React/Astryx/Vite/Tauri desktop presentation it describes was removed from the repository; current governance lives in [AGENTS.md](../AGENTS.md), [docs/frontend-architecture.md](../docs/frontend-architecture.md), and `docs/architecture/*.json`. See [specs/README.md](../README.md) for what remains live.
+>
+> **Amended 2026-12-17 (agent-only).** Chat and Agent mode names in this spec are historical. OpenAgent now has one unified prompt path with no mode selector, and Freehand is the target sole internal agent harness. See [the parity matrix](../../docs/freehand/feature-parity.md).
 
 # Feature Specification: Foundation Gates & Freehand Baseline
 

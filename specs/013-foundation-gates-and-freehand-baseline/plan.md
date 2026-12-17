@@ -1,3 +1,5 @@
+> **Amended 2026-12-17 (agent-only).** Chat and Agent mode references in this plan are historical. OpenAgent now has one unified agent prompt path with no mode selector. Freehand is the target sole internal agent harness. Paths have moved into domain folders (`agent/`, `sessions/`, `gateway/connections/`, `harness/freehand/`). See [the parity matrix](../../docs/freehand/feature-parity.md).
+
 # Implementation Plan: Foundation Gates & Freehand Baseline
 
 **Branch**: `feature/freehand-integration` (Feature `013-foundation-gates-and-freehand-baseline`) | **Date**: 2026-12-14 | **Spec**: [spec.md](spec.md)

@@ -2,6 +2,8 @@
 
 **Branch** `feature/freehand-integration` · **Date** 2026-12-14 · [Spec](spec.md) · [Verification requirements](verification.md)
 
+> **Amended 2026-12-17 (agent-only).** The statements that later work keeps the production entry point unchanged and never registers production routes described the 014 slice boundary only. Freehand is the target sole internal production agent harness and is wired through the internal agent execution contract (015A) once rollout gates pass. There is no Chat mode, mode selector or user-facing Freehand feature. Current paths: `apps/sidecar/src/agent/model.ts`, `apps/sidecar/test/harness/`. See [the revised plan](../../docs/freehand/audit/05-implementation-plan.md).
+
 ## Summary
 
 Deliver phases 5.2–5.4 through an isolated sidecar harness. Establish verified worker ownership first, exercise ordered ACP sessions next, then stream through a private inference bridge and supervised NAT relay. Prove the chain with a text-only mock. Keep LegacySdkEngine, AgentRunManager, the production entry point and all Desktop contracts unchanged.
@@ -45,9 +47,9 @@ Deliver phases 5.2–5.4 through an isolated sidecar harness. Establish verified
 | Same module, process.ts and process-contracts.ts | Validated configuration, exclusive ownership, launch and cleanup. Consume the initialize operation without duplicating protocol parsing. |
 | Same module, acp-client.ts, acp-contracts.ts and acp-schemas.ts | Byte framing, method schemas, correlation, notifications and deadlines. No credential access. |
 | Same module, inference-bridge.ts | Private HTTP/SSE, grant checks, admission, upstream cancellation and relay supervision. Pure reservation and settlement rules depend only on typed inputs. |
-| apps/sidecar/src/model-resolver.ts | Expose the existing URL validator for its second consumer. Preserve legacy resolution. Inject the bound connection service method from composition. |
+| apps/sidecar/src/agent/model.ts | Expose the existing URL validator for its second consumer. Preserve current resolution. Inject the bound connection service method from composition. |
 | integrations/freehand/loopback_relay.py, integrations/freehand/worker.py and integrations/freehand/worker_lease.ps1 | WSL-local stream transport and direct launch. No upstream fork, gateway selection or credential lookup. |
-| apps/sidecar/test/ | Three feature suites plus opt-in NAT exercise in the bridge suite. |
+| apps/sidecar/test/harness/ | Three feature suites plus opt-in NAT exercise in the bridge suite. |
 
 **Structure decision** — Harness commands flow through transport adapters to pure rules and schema-derived contracts. The composition edge supplies effects. Events return to the local caller only. Use plain functions and discriminated unions for the transitions in the data model. Update [ownership](../../docs/architecture/ownership.json) and architecture checks for new state owners without claiming delivery of future harness orchestration.
 

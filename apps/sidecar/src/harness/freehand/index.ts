@@ -128,3 +128,11 @@ export {
   FreehandAcpClient,
   type FreehandAcpClientOptions,
 } from "./acp-client.ts"
+
+export {
+  FreehandEngineError,
+  createFreehandExecutionEngine,
+  type FreehandEngineBinding,
+  type FreehandEngineErrorCategory,
+  type FreehandExecutionEngineOptions,
+} from "./engine-adapter.ts"

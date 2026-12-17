@@ -26,7 +26,7 @@ license: OpenAgent-Internal
 
 ## Mandatory Architectural Rules
 
-- **Single composition entry (`ARCH-OWNERSHIP`):** Consumers import `apps/sidecar/src/harness/freehand/index.ts` — never deep-import `acp-client.ts` or `inference-bridge.ts` internals from outside `harness/freehand/`, and never wire Freehand into production routes without feature-level architecture approval.
+- **Single composition entry (`ARCH-OWNERSHIP`):** Consumers import `apps/sidecar/src/harness/freehand/index.ts` — never deep-import `acp-client.ts` or `inference-bridge.ts` internals from outside `harness/freehand/`. Freehand is the sole internal production agent harness through the internal agent execution contract (015B) after the worker, ACP, inference, tool bridge, sandbox, permission, persistence and security gates pass. Never wire it directly into route handlers and never add a user-facing toggle or mode selector.
 - **Sanitized WSL launch:** Spawn `wsl.exe -d <distro> -u <nonRootUser> --exec /usr/bin/env -i OPENAGENT_BRIDGE_MODE=1 <python> -I worker.py`, stripping `WSLENV`, proxies, provider keys, `BIFROST_*`, and `DOCKER_*`. Pass startup config once via 4-byte length-prefixed record (`<= 4096` bytes) over unbuffered `os.read`.
 - **Fail-closed Bash & transcript isolation:** `Agent.tool_bash` must route only through authorized `SandboxManager` execution or stay `TOOL_DISABLED`. Never expose `FREEHAND_HOME` or SQLite user history as model-editable context.
 

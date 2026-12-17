@@ -7,7 +7,7 @@
 
 1. **Zero In-Place Upstream Mutations:** Files inside `third_party/freehand/` and `third_party/freehand/uv.lock` MUST remain clean and unmodified (`git -C third_party/freehand status --porcelain` empty) across baseline and normal integration work.
 2. **External Wrapper Entrypoint (`014`+):** OpenAgent runtime extensions (inference bridge routing, fail-closed Bash tool routing, transcript sync hooks, and capability filtering) MUST load through an OpenAgent-owned Python wrapper module inside `integrations/freehand/` gated by `OPENAGENT_BRIDGE_MODE=1`.
-3. **Fail-Closed Without Bridge:** When `OPENAGENT_BRIDGE_MODE` is unset or `0`, only credential-free protocol inspection (`freehand --version`, `freehand acp` `initialize`) or upstream offline tests are permitted; OpenAgent production Agent mode MUST never expose upstream credentials, Bifrost keys, or native `subprocess.Popen` to Freehand.
+3. **Fail-Closed Without Bridge:** When `OPENAGENT_BRIDGE_MODE` is unset or `0`, only credential-free protocol inspection (`freehand --version`, `freehand acp` `initialize`) or upstream offline tests are permitted; OpenAgent production agent execution MUST never expose upstream credentials, Bifrost keys, or native `subprocess.Popen` to Freehand.
 
 ## 2. Numbered Patch Policy (Exception Path Only)
 
