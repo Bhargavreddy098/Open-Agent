@@ -116,6 +116,47 @@ export function createEngineFakeWorker(options: EngineFakeWorkerOptions): Engine
       send({ jsonrpc: "2.0", id, result: {} })
       return
     }
+    if (method === "openagent/session/configure") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          model: typeof params.model === "string" ? params.model : "",
+          applied: {
+            ...(typeof params.model === "string" ? { model: params.model } : {}),
+            ...(typeof params.reasoningEffort === "string" ? { reasoningEffort: params.reasoningEffort } : {}),
+          },
+        },
+      })
+      return
+    }
+    if (method === "openagent/session/steer") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          status: "queued",
+          mode: typeof params.mode === "string" ? params.mode : "steer",
+          queueId: "acp-q-1",
+        },
+      })
+      return
+    }
+    if (method === "openagent/session/queue_edit") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          status: "queued",
+          queueId: typeof params.queueId === "string" ? params.queueId : null,
+        },
+      })
+      return
+    }
+    if (method === "openagent/session/queue_withdraw") {
+      send({ jsonrpc: "2.0", id, result: { withdrawn: true } })
+      return
+    }
     if (method === "session/cancel") {
       const target = typeof params.sessionId === "string" ? params.sessionId : ""
       receivedCancels.push(target)

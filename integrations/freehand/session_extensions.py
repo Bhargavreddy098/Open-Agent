@@ -9,6 +9,7 @@ by the host startup record and are never relaxed by a client request.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any
 
@@ -26,6 +27,8 @@ MAX_MODEL_OPTIONS_KEYS = 32
 MAX_MODEL_OPTIONS_BYTES = 4096
 MAX_SERVICE_TIER_CHARS = 64
 MAX_ERROR_CHARS = 240
+GRANT_ENV_VAR = "OPENAGENT_WORKER_GRANT"
+_BRIDGE_GRANT = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _OPTION_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _CONFIG_FIELDS = frozenset(
     {
@@ -36,6 +39,7 @@ _CONFIG_FIELDS = frozenset(
         "modelOptions",
         "model",
         "connectionId",
+        "bridgeGrant",
     }
 )
 
@@ -45,21 +49,33 @@ class ExtensionConfigError(ValueError):
 
 
 _pinned_model = ""
+_allowed_models: set[str] = set()
 
 
 def configure_from_record(record: dict[str, Any]) -> None:
-    global _pinned_model
+    global _pinned_model, _allowed_models
     model = record.get("pinnedModel")
     if model is None:
         _pinned_model = ""
+        _allowed_models = set()
         return
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
         raise ExtensionConfigError("pinnedModel must be a nonempty bounded string")
     _pinned_model = model.strip()
+    _allowed_models = {_pinned_model}
 
 
 def pinned_model() -> str:
     return _pinned_model
+
+
+def guard_allows_model(model: str) -> bool:
+    """Allow the active turn's old model until the host-applied re-pin takes effect, then reject it."""
+    global _allowed_models
+    if model == _pinned_model:
+        _allowed_models = {model}
+        return True
+    return model in _allowed_models
 
 
 def _rpcerror(fh_acp: Any, code: int, message: str) -> Exception:
@@ -109,14 +125,39 @@ def _configure_payload(ctl: Any, params: dict[str, Any], fh_acp: Any) -> dict[st
             raise _rpcerror(fh_acp, -32602, "connectionId must be a nonempty string")
         raise _rpcerror(fh_acp, -32000, "CONNECTION_PIN_VIOLATION: the connection is pinned for this run")
     applied: dict[str, Any] = {}
+    if "bridgeGrant" in params and "model" not in params:
+        raise _rpcerror(fh_acp, -32602, "bridgeGrant requires a model re-pin")
     if "model" in params:
+        global _pinned_model
         model = params["model"]
-        if not isinstance(model, str) or not model:
-            raise _rpcerror(fh_acp, -32602, "model must be a nonempty string")
+        if not isinstance(model, str) or not model.strip() or len(model) > 200:
+            raise _rpcerror(fh_acp, -32602, "model must be a nonempty bounded string")
+        model = model.strip()
         if not _pinned_model:
             raise _rpcerror(fh_acp, -32000, "MODEL_PIN_VIOLATION: no pinned model is configured")
+        bridge_grant = params.get("bridgeGrant")
+        if bridge_grant is not None and (not isinstance(bridge_grant, str) or not _BRIDGE_GRANT.match(bridge_grant)):
+            raise _rpcerror(fh_acp, -32602, "bridgeGrant must be a canonical host grant token")
         if model != _pinned_model:
-            raise _rpcerror(fh_acp, -32000, "MODEL_PIN_VIOLATION: model switching is rejected for this run")
+            if bridge_grant is None:
+                raise _rpcerror(
+                    fh_acp,
+                    -32000,
+                    "MODEL_PIN_VIOLATION: model switching requires a host-authorized bridge grant",
+                )
+            try:
+                ctl.configure("model", model)
+            except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ == "ControlError":
+                    raise _rpcerror(fh_acp, -32000, str(exc) or "model cannot be switched") from None
+                raise
+            previous_model = _pinned_model
+            _pinned_model = model
+            _allowed_models.add(model)
+            _allowed_models.add(previous_model)
+            os.environ[GRANT_ENV_VAR] = bridge_grant
+        elif bridge_grant is not None:
+            os.environ[GRANT_ENV_VAR] = bridge_grant
         applied["model"] = model
     if "reasoningEffort" in params:
         effort = params["reasoningEffort"]
@@ -189,7 +230,18 @@ def handle_steer(ctl: Any, params: dict[str, Any], fh_acp: Any) -> dict[str, Any
     if mode not in ("steer", "queue"):
         raise _rpcerror(fh_acp, -32602, "mode must be steer or queue")
     status = _call_controller(lambda: ctl.send(text, [], mode=mode), fh_acp, "Message could not be queued")
-    return {"status": status if status in ("started", "queued") else "queued", "mode": mode}
+    normalized = status if status in ("started", "queued") else "queued"
+    queue_id: str | None = None
+    if normalized == "queued":
+        waiting = getattr(ctl, "waiting", None)
+        if isinstance(waiting, list):
+            for candidate in reversed(waiting):
+                if isinstance(candidate, dict) and candidate.get("text") == text and candidate.get("mode") == mode:
+                    cid = candidate.get("id")
+                    if isinstance(cid, str) and cid:
+                        queue_id = cid
+                    break
+    return {"status": normalized, "mode": mode, "queueId": queue_id}
 
 
 def handle_queue_withdraw(ctl: Any, params: dict[str, Any], fh_acp: Any) -> dict[str, Any]:

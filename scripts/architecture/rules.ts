@@ -702,7 +702,7 @@ function evaluateContractRules(
   }
 }
 
-const TOOL_CAPABILITY_KINDS = new Set(['host-fixture', 'host-network', 'sandbox'])
+const TOOL_CAPABILITY_KINDS = new Set(['host-fixture', 'host-network', 'host-mcp', 'sandbox'])
 
 const propertyNameOf = (name: ts.PropertyName): string | null =>
   ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null
@@ -1025,7 +1025,7 @@ function evaluateAuthorityAndReadiness(
                   line: lineOf(initializer),
                   message: `Tool "${node.name.text}" must declare execution capability metadata`,
                   remediation:
-                    'Add capability: { kind: "host-fixture" | "host-network" | "sandbox" } to every HostAgentTool definition.',
+                    'Add capability: { kind: "host-fixture" | "host-network" | "host-mcp" | "sandbox" } to every HostAgentTool definition.',
                 }),
               )
             }
@@ -1044,7 +1044,7 @@ function evaluateAuthorityAndReadiness(
               line: lineOf(node),
               message: `Tool "${label}" declares an unknown or missing execution capability kind`,
               remediation:
-                'Use only the declared capability kinds host-fixture, host-network or sandbox.',
+                'Use only the declared capability kinds host-fixture, host-network, host-mcp or sandbox.',
             }),
           )
         } else {

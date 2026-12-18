@@ -20,6 +20,7 @@ TOOL_BRIDGE_TOKEN_ENV = "OPENAGENT_TOOL_BRIDGE_TOKEN"
 TOOL_BRIDGE_ROUTE_PREFIX = "/openagent/tool"
 TOOL_BRIDGE_BASH_PATH = "/bash"
 TOOL_BRIDGE_WEB_PATH = "/web"
+TOOL_BRIDGE_MCP_PATH = "/mcp"
 
 MAX_URL_LENGTH = 2048
 MAX_TOKEN_LENGTH = 256
@@ -34,6 +35,7 @@ DEFAULT_TIMEOUT_S = 30
 HTTP_MARGIN_S = 15.0
 
 _WEB_TOOL_NAMES = ("web_search", "web_fetch", "web_crawl")
+_MCP_TOOL_NAMES = ("mcp_list_tools", "mcp_call_tool")
 
 
 class ToolBridgeConfigError(ValueError):
@@ -239,3 +241,15 @@ def call_web_tool(name: str, arguments: Any, call_id: str | None = None) -> dict
     if call_id is not None:
         payload["callId"] = str(call_id)
     return _post_json(TOOL_BRIDGE_WEB_PATH, payload, DEFAULT_TIMEOUT_S + HTTP_MARGIN_S)
+
+
+def call_mcp_tool(name: str, arguments: Any, call_id: str | None = None) -> dict[str, Any]:
+    """Route one host MCP host-tool call through the host tool boundary."""
+    if not bridge_configured():
+        raise ToolBridgeConfigError("Tool bridge is not configured")
+    if name not in _MCP_TOOL_NAMES:
+        return {"error": {"code": "TOOL_UNAVAILABLE", "message": "Unknown MCP tool"}}
+    payload: dict[str, Any] = {"name": name, "input": arguments}
+    if call_id is not None:
+        payload["callId"] = str(call_id)
+    return _post_json(TOOL_BRIDGE_MCP_PATH, payload, DEFAULT_TIMEOUT_S + HTTP_MARGIN_S)

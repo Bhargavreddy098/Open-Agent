@@ -464,6 +464,354 @@ pub struct AgentRunCancelResult {
     pub already_terminal: bool,
 }
 
+// Workspace manager contracts
+
+/// One recent workspace record returned by `GET /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRecord {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub trusted: bool,
+    pub pinned: bool,
+    pub created_at: u64,
+    pub last_opened_at: u64,
+}
+
+/// Response of `GET /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacesResponse {
+    pub workspaces: Vec<WorkspaceRecord>,
+}
+
+/// One bounded storage area in `GET /v1/storage/stats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStorageArea {
+    pub area: String,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+/// Response of `GET /v1/storage/stats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStorageStats {
+    pub total_bytes: u64,
+    pub total_files: u64,
+    pub areas: Vec<WorkspaceStorageArea>,
+}
+
+// Workspace groups and project scripts
+
+/// One user project group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroupRecord {
+    pub id: String,
+    pub name: String,
+    pub created_at: u64,
+    pub workspace_ids: Vec<String>,
+}
+
+/// Response of `GET /v1/workspace-groups`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroupsResponse {
+    pub groups: Vec<WorkspaceGroupRecord>,
+}
+
+/// One user-owned project script (never read from the repository).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScript {
+    pub name: String,
+    pub command: String,
+    pub setup: bool,
+}
+
+/// Response of `GET/PUT /v1/workspaces/{id}/scripts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScriptsResponse {
+    pub items: Vec<ProjectScript>,
+}
+
+/// Result of `POST /v1/workspaces/{id}/scripts/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScriptRunResult {
+    pub run_id: String,
+    pub name: String,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i64>,
+    pub truncated: bool,
+    pub timed_out: bool,
+}
+
+// Workspace files and git review contracts
+
+/// One relative entry in the workspace file tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileNode {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+/// Response of `GET /v1/workspace/files/tree`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTreeResponse {
+    pub nodes: Vec<WorkspaceFileNode>,
+}
+
+/// One name or content search match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchMatch {
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub line: Option<u64>,
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+/// Response of `GET /v1/workspace/files/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchResponse {
+    pub matches: Vec<WorkspaceSearchMatch>,
+}
+
+/// One pending file in `GET /v1/workspace/git/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatusFile {
+    pub path: String,
+    pub index_status: String,
+    pub worktree_status: String,
+    pub untracked: bool,
+}
+
+/// Response of `GET /v1/workspace/git/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatus {
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub upstream: Option<String>,
+    pub clean: bool,
+    pub files: Vec<GitStatusFile>,
+}
+
+/// One commit in `GET /v1/workspace/git/log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommit {
+    pub hash: String,
+    pub author: String,
+    pub authored_at: String,
+    pub summary: String,
+}
+
+/// One branch in `GET /v1/workspace/git/branches`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranch {
+    pub name: String,
+    pub current: bool,
+}
+
+// Workspace changes panel contracts
+
+/// One pending change entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeFile {
+    pub path: String,
+    pub status: String,
+    pub staged: bool,
+    #[serde(default)]
+    pub digest: Option<String>,
+    pub untracked: bool,
+}
+
+/// Response of `GET /v1/workspace/changes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceChangesResponse {
+    pub changes: Vec<ChangeFile>,
+}
+
+/// One line inside a parsed diff hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    pub kind: String,
+    #[serde(default)]
+    pub old_line: Option<u64>,
+    #[serde(default)]
+    pub new_line: Option<u64>,
+    pub text: String,
+}
+
+/// One side cell of a side-by-side diff row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffSide {
+    pub line: u64,
+    pub text: String,
+}
+
+/// One side-by-side diff row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffSideBySideRow {
+    pub kind: String,
+    #[serde(default)]
+    pub left: Option<DiffSide>,
+    #[serde(default)]
+    pub right: Option<DiffSide>,
+}
+
+/// One parsed diff hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub header: String,
+    pub old_start: u64,
+    pub old_count: u64,
+    pub new_start: u64,
+    pub new_count: u64,
+    pub lines: Vec<DiffLine>,
+    pub side_by_side: Vec<DiffSideBySideRow>,
+}
+
+/// One parsed file diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedFileDiff {
+    pub old_path: String,
+    pub new_path: String,
+    pub binary: bool,
+    pub additions: u64,
+    pub deletions: u64,
+    pub hunks: Vec<DiffHunk>,
+}
+
+/// Response of `GET /v1/workspace/changes/diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDiff {
+    pub path: String,
+    pub staged: Vec<ParsedFileDiff>,
+    pub unstaged: Vec<ParsedFileDiff>,
+}
+
+/// Response of `POST /v1/workspace/changes/revert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRevertResult {
+    pub path: String,
+    pub reverted: bool,
+}
+
+// Terminal and preview contracts
+
+/// One terminal tab summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSummary {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub shell: String,
+    pub cols: u32,
+    pub rows: u32,
+    pub status: String,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub signal: Option<String>,
+    pub started_at: u64,
+    pub updated_at: u64,
+    pub shared: bool,
+    pub scrollback_bytes: u64,
+    pub scrollback_truncated: bool,
+    pub backend: String,
+}
+
+/// Response of `GET /v1/terminals`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalsResponse {
+    pub terminals: Vec<TerminalSummary>,
+}
+
+/// Terminal summary plus bounded scrollback output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutput {
+    #[serde(flatten)]
+    pub summary: TerminalSummary,
+    pub output: String,
+}
+
+/// One-time preview origin ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTicket {
+    pub ticket: String,
+    pub port: u32,
+    pub viewport: String,
+    pub expires_at: u64,
+    pub url: String,
+}
+
+// Activity feed contracts
+
+/// One persisted sidecar activity record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityRecord {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    pub summary: String,
+    pub created_at: u64,
+    #[serde(default)]
+    pub read_at: Option<u64>,
+}
+
+/// Response of `GET /v1/activity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityFeedResponse {
+    pub items: Vec<ActivityRecord>,
+    pub unread_count: u64,
+}
+
+/// Response of `POST /v1/activity/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityMarkReadResult {
+    pub updated: u64,
+    pub unread_count: u64,
+}
+
 // Approval contracts
 
 /// Risk label the sidecar attaches to a pending approval request.

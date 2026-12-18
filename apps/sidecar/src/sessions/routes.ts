@@ -7,6 +7,7 @@ import {
   type WorkspaceSnapshotStore,
 } from "./workspace-snapshots.ts"
 import { formatSseFrame } from "../http/sse.ts"
+import { SidecarRequestError } from "../http/errors.ts"
 
 export interface SessionRewindDependencies {
   readonly snapshots: WorkspaceSnapshotStore
@@ -115,6 +116,7 @@ const handleSessionRoutes = async (
   action: string | undefined,
   headers: Record<string, string>,
   store: LifecycleStore,
+  agentRuns: AgentRunManager,
   rewindDeps?: SessionRewindDependencies,
 ): Promise<Response | null> => {
   const { method } = request
@@ -331,11 +333,98 @@ const handleSessionRoutes = async (
     return sendJson(201, record, headers)
   }
 
+  if (action === "queue" && method === "PATCH") {
+    const payload = await readJsonObject(request)
+    if (payload === null) {
+      return sendError(400, "INVALID_REQUEST", "Request body must be a JSON object", headers)
+    }
+    const unknown = Object.keys(payload).find((key) => key !== "id" && key !== "text" && key !== "mode")
+    if (unknown !== undefined) {
+      return sendError(400, "INVALID_REQUEST", `Unknown field: ${unknown}`, headers)
+    }
+    if (typeof payload.id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.id)) {
+      return sendError(400, "INVALID_REQUEST", "Invalid queued message id", headers)
+    }
+    if (typeof payload.text !== "string" || payload.text.trim().length === 0 || payload.text.length > 64_000) {
+      return sendError(400, "INVALID_REQUEST", "Queued message text must be nonempty and bounded", headers)
+    }
+    if (payload.mode !== undefined && payload.mode !== "steer" && payload.mode !== "queue") {
+      return sendError(400, "INVALID_REQUEST", "Queued message mode must be steer or queue", headers)
+    }
+    try {
+      await agentRuns.mirrorQueueEdit(
+        id,
+        payload.id,
+        payload.text,
+        payload.mode as "steer" | "queue" | undefined,
+      )
+    } catch (error: unknown) {
+      if (error instanceof SidecarRequestError) {
+        return sendError(error.status, error.code, error.message, headers)
+      }
+      throw error
+    }
+    const updated = store.editQueuedMessage(id, payload.id, payload.text, payload.mode as "steer" | "queue" | undefined)
+    if (updated === null) {
+      return sendError(404, "QUEUED_MESSAGE_NOT_FOUND", "Queued message is not awaiting delivery", headers)
+    }
+    return sendJson(200, updated, headers)
+  }
+
+  if (action === "model" && method === "POST") {
+    const payload = await readJsonObject(request)
+    if (payload === null) {
+      return sendError(400, "INVALID_REQUEST", "Request body must be a JSON object", headers)
+    }
+    const unknown = Object.keys(payload).find((key) => key !== "model" && key !== "reasoningEffort")
+    if (unknown !== undefined) {
+      return sendError(400, "INVALID_REQUEST", `Unknown field: ${unknown}`, headers)
+    }
+    if (typeof payload.model !== "string" || payload.model.trim().length === 0 || payload.model.trim().length > 200) {
+      return sendError(400, "INVALID_REQUEST", "Model must be a bounded non-empty string", headers)
+    }
+    if (
+      payload.reasoningEffort !== undefined
+      && (typeof payload.reasoningEffort !== "string"
+        || payload.reasoningEffort.trim().length === 0
+        || payload.reasoningEffort.trim().length > 32)
+    ) {
+      return sendError(400, "INVALID_REQUEST", "Reasoning effort must be a bounded non-empty string", headers)
+    }
+    if (session.trashedAt !== null) {
+      return sendError(409, "SESSION_TRASHED", "Session is trashed", headers)
+    }
+    try {
+      const result = await agentRuns.repinLiveModel(
+        id,
+        payload.model,
+        payload.reasoningEffort as string | undefined,
+      )
+      if (result === "none") {
+        return sendError(409, "MODEL_REPIN_REJECTED", "No active run is available to re-pin", headers)
+      }
+      return sendJson(200, { repinned: true, model: payload.model.trim() }, headers)
+    } catch (error: unknown) {
+      if (error instanceof SidecarRequestError) {
+        return sendError(error.status, error.code, error.message, headers)
+      }
+      throw error
+    }
+  }
+
   if (action === "queue" && method === "DELETE") {
     const messageId = new URL(request.url).searchParams.get("id")
     if (messageId !== null) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(messageId)) {
         return sendError(400, "INVALID_REQUEST", "Invalid queued message id", headers)
+      }
+      try {
+        await agentRuns.mirrorQueueWithdraw(id, messageId)
+      } catch (error: unknown) {
+        if (error instanceof SidecarRequestError) {
+          return sendError(error.status, error.code, error.message, headers)
+        }
+        throw error
       }
       if (!store.settleQueuedMessage(id, messageId, "withdrawn")) {
         return sendError(404, "QUEUED_MESSAGE_NOT_FOUND", "Queued message is not awaiting delivery", headers)
@@ -621,7 +710,7 @@ export const handleLifecycleRoutes = async (
 
   switch (collection) {
     case "sessions":
-      return handleSessionRoutes(request, id, action, headers, store, rewindDeps)
+      return handleSessionRoutes(request, id, action, headers, store, agentRuns, rewindDeps)
     case "runs":
       return handleRunRoutes(request, url, id, action, headers, store, agentRuns)
     case "checkpoints":

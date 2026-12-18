@@ -20,11 +20,27 @@ import { handleLifecycleRoutes } from "./sessions/routes.ts"
 import { createWorkspaceSnapshotStore, type WorkspaceSnapshotStore } from "./sessions/workspace-snapshots.ts"
 import { handleSkillRoutes } from "./skills/routes.ts"
 import { createSkillCatalog, type SkillCatalog } from "./skills/index.ts"
+import { handleMcpRoutes } from "./mcp/routes.ts"
+import { createMcpRegistry, type McpAuthorizationRequest, type McpRegistry } from "./mcp/index.ts"
+import { createMcpHostTools } from "./mcp/tools.ts"
 import { handleWorkspaceRoutes } from "./workspace/routes.ts"
 import { createWorkspaceFiles, type WorkspaceFiles } from "./workspace/files.ts"
 import { createWorkspaceGit, type WorkspaceGit } from "./workspace/git.ts"
+import { createWorkspacePr, type WorkspacePr } from "./workspace/pr.ts"
 import { createWorkspaceChanges, type WorkspaceChanges } from "./workspace/changes.ts"
 import { handleReportsRoutes } from "./workspace/reports-routes.ts"
+import { createDoctorService, type DoctorService } from "./workspace/doctor.ts"
+import { handleActivityRoutes } from "./workspace/activity-routes.ts"
+import { createActivityService, type ActivityService } from "./workspace/activity.ts"
+import { createPreviewOrigin, type PreviewOrigin } from "./workspace/preview.ts"
+import { handleTerminalRoutes } from "./terminal/routes.ts"
+import { createTerminalManager, type TerminalManager } from "./terminal/index.ts"
+import { createNativeTerminalBackend } from "./terminal/native.ts"
+import { handleWorkspaceManagerRoutes } from "./workspace/manager-routes.ts"
+import { handleWorkspaceApplyRoutes, type WorkspaceApplyRouteDependencies } from "./workspace/apply.ts"
+import { handleWorkspaceCommentsRoutes } from "./workspace/comments-routes.ts"
+import { createWorkspaceComments, type WorkspaceComments } from "./workspace/comments.ts"
+import { createWorkspaceManager, type WorkspaceManager } from "./workspace/manager.ts"
 import { createApprovalGate, type PermissionEngine } from "./permissions/index.ts"
 import { createDockerSandboxManager, type DockerSandboxManagerOptions } from "./sandbox/manager.ts"
 import { LifecycleStore } from "./sessions/store.ts"
@@ -77,9 +93,19 @@ export interface SidecarAppOptions {
   readonly sandbox?: AgentRunSandbox
   readonly workspaceSnapshots?: WorkspaceSnapshotStore
   readonly skills?: SkillCatalog
+  readonly mcp?: McpRegistry
+  readonly authorizeMcpToolCall?: (request: McpAuthorizationRequest) => Promise<void> | void
   readonly workspaceFiles?: WorkspaceFiles
   readonly workspaceGit?: WorkspaceGit
+  readonly workspacePr?: WorkspacePr
   readonly workspaceChanges?: WorkspaceChanges
+  readonly preview?: PreviewOrigin
+  readonly terminals?: TerminalManager
+  readonly workspaceManager?: WorkspaceManager
+  readonly workspaceApply?: WorkspaceApplyRouteDependencies
+  readonly workspaceComments?: WorkspaceComments
+  readonly doctor?: DoctorService
+  readonly activity?: ActivityService
   readonly authorizeGit?: (request: { readonly operation: string; readonly detail: string }) => Promise<boolean> | boolean
   readonly webCapabilities?: WebCapabilityStatus
   readonly webAdmin?: WebAdminDependencies
@@ -99,6 +125,7 @@ export interface SidecarServerOptions {
   readonly enableFixtureTools?: boolean
   readonly agentLimits?: Partial<AgentRuntimeLimits>
   readonly sandbox?: DockerSandboxManagerOptions
+  readonly terminals?: TerminalManager
 }
 
 export interface SidecarServerHandle {
@@ -148,7 +175,7 @@ const buildCorsHeaders = (origin: string | null): Record<string, string> => {
   }
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
     Vary: "Origin",
   }
@@ -203,6 +230,34 @@ export const createSidecarApp = (
       ? { snapshots: options.workspaceSnapshots, workspacePath: options.sandbox.workspacePath }
       : undefined
 
+  const skillCatalog = options.skills ??
+    (options.lifecycle !== undefined && options.dataDir !== undefined
+      ? createSkillCatalog({
+          store: options.lifecycle,
+          userRoot: join(options.dataDir, "skills"),
+          ...(options.sandbox !== undefined ? { projectRoot: options.sandbox.workspacePath } : {}),
+        })
+      : undefined)
+
+  const mcp = options.mcp ??
+    (options.lifecycle !== undefined
+      ? createMcpRegistry({
+          store: options.lifecycle,
+          ...(options.vault !== undefined ? { vault: options.vault } : {}),
+          ...(options.authorizeMcpToolCall !== undefined
+            ? { authorizeToolCall: options.authorizeMcpToolCall }
+            : {}),
+        })
+      : undefined)
+
+  if (mcp !== undefined) {
+    for (const tool of createMcpHostTools(mcp)) {
+      if (!agentToolRegistry.has(tool.name)) {
+        agentToolRegistry.register(tool)
+      }
+    }
+  }
+
   const agentRunManager =
     options.agentRunManager ??
     new AgentRunManager({
@@ -214,7 +269,39 @@ export const createSidecarApp = (
       ...(options.workspaceSnapshots !== undefined
         ? { workspaceSnapshots: options.workspaceSnapshots }
         : {}),
+      ...(skillCatalog !== undefined ? { skills: skillCatalog } : {}),
     })
+
+  const activity = options.activity ??
+    (options.lifecycle !== undefined ? createActivityService({ store: options.lifecycle }) : undefined)
+
+  const doctor = options.doctor ?? (options.lifecycle !== undefined
+    ? createDoctorService({
+        store: options.lifecycle,
+        ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+        sandboxConfigured: options.sandbox !== undefined,
+      })
+    : undefined)
+
+  const workspaceComments = options.workspaceComments ??
+    (options.lifecycle !== undefined ? createWorkspaceComments({ store: options.lifecycle }) : undefined)
+
+  const sandboxWorkspaceApplyService = (options.sandbox !== undefined || options.agentRunManager !== undefined)
+    ? {
+      inspectWorkingCopyDiff: (runId: string) => agentRunManager.inspectWorkingCopyDiff(runId),
+      applyApprovedWorkingCopyChanges: (runId: string, approval: { readonly diffDigest: string }) =>
+        agentRunManager.applyApprovedWorkingCopyChanges(runId, approval),
+    }
+    : undefined
+  const workspaceApplyService = options.workspaceApply?.service ?? sandboxWorkspaceApplyService
+  const workspaceApplyAuthorize = options.workspaceApply?.authorize
+  const workspaceApplyRouteDeps: WorkspaceApplyRouteDependencies | undefined =
+    workspaceApplyService !== undefined || workspaceApplyAuthorize !== undefined
+      ? {
+        ...(workspaceApplyService !== undefined ? { service: workspaceApplyService } : {}),
+        ...(workspaceApplyAuthorize !== undefined ? { authorize: workspaceApplyAuthorize } : {}),
+      }
+      : undefined
 
   const workspaceRootPath = options.sandbox?.workspacePath
   const workspaceFiles = options.workspaceFiles ??
@@ -223,21 +310,20 @@ export const createSidecarApp = (
       : undefined)
   const workspaceGit = options.workspaceGit ??
     (workspaceRootPath !== undefined && existsSync(join(workspaceRootPath, ".git"))
-      ? createWorkspaceGit({ repoPath: workspaceRootPath })
+      ? createWorkspaceGit({
+          repoPath: workspaceRootPath,
+          ...(options.dataDir !== undefined ? { worktreesRoot: join(options.dataDir, "worktrees") } : {}),
+        })
+      : undefined)
+
+  const workspacePr = options.workspacePr ??
+    (workspaceGit !== undefined && workspaceRootPath !== undefined
+      ? createWorkspacePr({ repoPath: workspaceRootPath })
       : undefined)
 
   const workspaceChanges = options.workspaceChanges ??
     (workspaceGit !== undefined && workspaceRootPath !== undefined
       ? createWorkspaceChanges({ git: workspaceGit, repoPath: workspaceRootPath })
-      : undefined)
-
-  const skillCatalog = options.skills ??
-    (options.lifecycle !== undefined && options.dataDir !== undefined
-      ? createSkillCatalog({
-          store: options.lifecycle,
-          userRoot: join(options.dataDir, "skills"),
-          ...(options.sandbox !== undefined ? { projectRoot: options.sandbox.workspacePath } : {}),
-        })
       : undefined)
 
   const connections = options.connections
@@ -302,21 +388,66 @@ export const createSidecarApp = (
     }
 
     if (options.lifecycle !== undefined) {
-      const reportsResponse = handleReportsRoutes(request, url, corsHeaders, {
+      const reportsResponse = await handleReportsRoutes(request, url, corsHeaders, {
         lifecycle: options.lifecycle,
         startedAt,
         ...(options.getPort !== undefined ? { getPort: options.getPort } : {}),
+        ...(doctor !== undefined ? { doctor } : {}),
       })
       if (reportsResponse !== null) {
         return reportsResponse
       }
     }
 
-    if (workspaceFiles !== undefined || workspaceGit !== undefined || workspaceChanges !== undefined) {
+    if (workspaceApplyRouteDeps !== undefined) {
+      const applyResponse = await handleWorkspaceApplyRoutes(request, url, corsHeaders, workspaceApplyRouteDeps)
+      if (applyResponse !== null) {
+        return applyResponse
+      }
+    }
+
+    if (activity !== undefined) {
+      const activityResponse = await handleActivityRoutes(request, url, corsHeaders, { activity })
+      if (activityResponse !== null) {
+        return activityResponse
+      }
+    }
+
+    if (workspaceComments !== undefined) {
+      const commentsResponse = await handleWorkspaceCommentsRoutes(request, url, corsHeaders, {
+        comments: workspaceComments,
+      })
+      if (commentsResponse !== null) {
+        return commentsResponse
+      }
+    }
+
+    if (options.workspaceManager !== undefined) {
+      const managerResponse = await handleWorkspaceManagerRoutes(request, url, corsHeaders, {
+        manager: options.workspaceManager,
+      })
+      if (managerResponse !== null) {
+        return managerResponse
+      }
+    }
+
+    if (options.terminals !== undefined) {
+      const terminalResponse = await handleTerminalRoutes(request, url, corsHeaders, {
+        terminals: options.terminals,
+      })
+      if (terminalResponse !== null) {
+        return terminalResponse
+      }
+    }
+
+    if (workspaceFiles !== undefined || workspaceGit !== undefined || workspacePr !== undefined ||
+      workspaceChanges !== undefined || options.preview !== undefined || url.pathname === "/v1/preview/tickets") {
       const workspaceResponse = await handleWorkspaceRoutes(request, url, corsHeaders, {
         ...(workspaceFiles !== undefined ? { files: workspaceFiles } : {}),
         ...(workspaceGit !== undefined ? { git: workspaceGit } : {}),
+        ...(workspacePr !== undefined ? { pr: workspacePr } : {}),
         ...(workspaceChanges !== undefined ? { changes: workspaceChanges } : {}),
+        ...(options.preview !== undefined ? { preview: options.preview } : {}),
         ...(options.authorizeGit !== undefined ? { authorizeGit: options.authorizeGit } : {}),
       })
       if (workspaceResponse !== null) {
@@ -328,6 +459,13 @@ export const createSidecarApp = (
       const skillResponse = await handleSkillRoutes(request, url, corsHeaders, { catalog: skillCatalog })
       if (skillResponse !== null) {
         return skillResponse
+      }
+    }
+
+    if (mcp !== undefined) {
+      const mcpResponse = await handleMcpRoutes(request, url, corsHeaders, { registry: mcp })
+      if (mcpResponse !== null) {
+        return mcpResponse
       }
     }
 
@@ -505,6 +643,14 @@ export const startSidecarServer = async (
     sandbox = { manager: sandboxManager, workspacePath: sandboxOptions.workspaceRoot }
   }
 
+  const terminals = options.terminals ??
+    (sandbox !== undefined
+      ? createTerminalManager({
+          backend: createNativeTerminalBackend(),
+          workspaceRoot: sandbox.workspacePath,
+        })
+      : undefined)
+
   const workspaceSnapshots =
     sandbox !== undefined
       ? createWorkspaceSnapshotStore({
@@ -625,6 +771,13 @@ export const startSidecarServer = async (
     }
   }
 
+  const workspaceManager = createWorkspaceManager({
+    store: lifecycle,
+    dataDir: resolveSidecarDataDir(options),
+  })
+  const preview = createPreviewOrigin({
+    forbiddenPorts: () => (boundPort > 0 ? [boundPort] : []),
+  })
   const handler = createSidecarApp({
     ...(connections ? { connections } : {}),
     lifecycle,
@@ -642,7 +795,10 @@ export const startSidecarServer = async (
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
     ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
+    ...(terminals !== undefined ? { terminals } : {}),
     getPort: () => boundPort,
+    preview,
+    workspaceManager,
   })
 
   const server = Bun.serve({
@@ -682,6 +838,8 @@ export const startSidecarServer = async (
       } finally {
         try {
           await server.stop(true)
+          preview.close()
+          await terminals?.close()
           await egressGuard?.close()
           store?.close()
           lifecycle.close()

@@ -465,7 +465,13 @@ describe("Hound web tools in the agent runtime", () => {
 
     const runStart = events.find((event) => event.event === "run-start")
     expect(runStart?.data).toMatchObject({
-      tools: [WEB_TOOL_NAMES.webSearch, WEB_TOOL_NAMES.webFetch, WEB_TOOL_NAMES.webCrawl],
+      tools: [
+        WEB_TOOL_NAMES.webSearch,
+        WEB_TOOL_NAMES.webFetch,
+        WEB_TOOL_NAMES.webCrawl,
+        "mcp_list_tools",
+        "mcp_call_tool",
+      ],
     })
 
     expect(gateway.state.toolCalls).toHaveLength(1)

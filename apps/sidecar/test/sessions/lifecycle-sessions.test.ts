@@ -115,7 +115,7 @@ const createApp = (store: LifecycleStore, workspaceSnapshotsRoot?: string, works
 }
 
 describe("018 lifecycle store migration and session management", () => {
-  test("migrates a v1 database to v4 and fails closed on an unknown version", () => {
+  test("migrates a v1 database to v8 and fails closed on an unknown version", () => {
     const dir = tempDir()
     const path = join(dir, "legacy.sqlite")
     const legacy = new Database(path)
@@ -137,7 +137,7 @@ describe("018 lifecycle store migration and session management", () => {
 
     const check = new Database(path)
     const version = check.query<{ user_version: number }, []>("PRAGMA user_version").get()
-    expect(version?.user_version).toBe(4)
+    expect(version?.user_version).toBe(9)
     check.close()
 
     const unknownDir = tempDir()

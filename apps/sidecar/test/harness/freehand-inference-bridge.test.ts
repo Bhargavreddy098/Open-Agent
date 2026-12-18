@@ -84,6 +84,69 @@ afterEach(async () => {
 })
 
 describe("B · Inference bridge, dual auth, relay v1, and RunLedger (014 US3)", () => {
+  test("repins a model mid-run, rotates the grant, updates the snapshot and rejects the old model", async () => {
+    const tracker = new ResourceTracker()
+    trackers.push(tracker)
+    const mock = startMockBifrostServer()
+    tracker.register({ kind: "server", label: "mock-bifrost-repin", release: () => mock.close() })
+    const credentialModels: Array<string> = []
+    const bridge = createInferenceBridge({
+      hostSessionSecret: SYNTHETIC_HOST_SESSION_SECRET,
+      trustedBifrostBaseUrl: mock.baseUrl,
+      resolveCredential: async (_connectionId, model) => {
+        credentialModels.push(model)
+        return { providerId: "openai", apiKey: Secret.make("openai") }
+      },
+      snapshot: makeSnapshot(),
+      ceilings: { requests: 10, tokens: 100_000, cost: 1_000_000 },
+      connectionId: "conn-repin",
+      pinnedModel: "gpt-6.1-sol",
+      generation: "gen-repin",
+      runId: "run-repin",
+    })
+    tracker.register({ kind: "server", label: "bridge-repin", release: () => bridge.close() })
+    bridge.activateRun("run-repin")
+    const oldToken = bridge.grant.bearerToken
+    const post = (token: string, model: string) => fetch(`${bridge.url}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OpenAgent-Session": SYNTHETIC_HOST_SESSION_SECRET,
+        Authorization: `Bearer ${token}`,
+      },
+      body: makeValidChatBody(model),
+    })
+    expect((await post(oldToken, "gpt-6.1-sol")).status).toBe(200)
+
+    const newToken = bridge.repinModel({
+      pinnedModel: "gpt-6.2-sol",
+      snapshot: makeSnapshot({ pinnedModel: "gpt-6.2-sol", inputRate: 3_000_000, outputRate: 12_000_000 }),
+    })
+    expect(newToken).not.toBe(oldToken)
+    expect(bridge.grant.pinnedModel).toBe("gpt-6.2-sol")
+    expect(bridge.grant.bearerToken).toBe(newToken)
+    expect(bridge.ledger.snapshot.pinnedModel).toBe("gpt-6.2-sol")
+    expect(bridge.ledger.snapshot.inputRate).toBe(3_000_000)
+
+    const oldTokenResponse = await post(oldToken, "gpt-6.2-sol")
+    expect(oldTokenResponse.status).toBe(401)
+    expect(await oldTokenResponse.json()).toMatchObject({ error: { code: "AUTH_INVALID" } })
+    const oldModelResponse = await post(newToken, "gpt-6.1-sol")
+    expect(oldModelResponse.status).toBe(403)
+    expect(await oldModelResponse.json()).toMatchObject({ error: { code: "ROUTE_FORBIDDEN" } })
+    const repinned = await post(newToken, "gpt-6.2-sol")
+    expect(repinned.status).toBe(200)
+    await repinned.text()
+    expect(mock.requests.at(-1)?.bodyJson?.model).toBe("openai/gpt-6.2-sol")
+    expect(credentialModels).toEqual(["gpt-6.1-sol", "gpt-6.2-sol"])
+
+    expect(() => bridge.repinModel({
+      pinnedModel: "gpt-6.2-sol",
+      snapshot: makeSnapshot({ providerId: "other-provider", pinnedModel: "gpt-6.2-sol" }),
+    })).toThrow()
+  })
+
+
   test("validates trusted inference URLs and rejects disallowed origins and poisoned global BIFROST_VIRTUAL_KEY", async () => {
     expect(validateTrustedInferenceUrl("http://127.0.0.1:4010/")).toBe("http://127.0.0.1:4010")
     expect(validateTrustedInferenceUrl("https://gateway.example.internal/v1")).toBe("https://gateway.example.internal/v1")

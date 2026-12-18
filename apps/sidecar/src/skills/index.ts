@@ -16,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { join, relative, resolve, sep } from "node:path"
+import { dirname, join, relative, resolve, sep } from "node:path"
 import type { LifecycleStore } from "../sessions/store.ts"
 
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -76,6 +76,7 @@ export interface SkillCatalog {
   remove(name: string): void
   setTrust(name: string, trusted: boolean): SkillRecord
   resolveForModel(): ReadonlyArray<SkillRecord>
+  load(name: string): { readonly name: string; readonly description: string; readonly body: string }
 }
 
 interface RootSpec {
@@ -312,6 +313,24 @@ export const createSkillCatalog = (options: SkillCatalogOptions): SkillCatalog =
     list: () => discover().map((entry) => entry.record),
 
     resolveForModel: () => discover().map((entry) => entry.record).filter((record) => record.modelInvocable),
+
+    load: (rawName) => {
+      const name = validateName(rawName)
+      const found = discover().find((entry) => entry.record.name === name)
+      if (found === undefined || !found.record.modelInvocable) {
+        throw new SkillError(404, "SKILL_NOT_FOUND", "Skill not found or not trusted")
+      }
+      const bytes = readRegularSkillFile(dirname(found.absoluteFile), found.absoluteFile)
+      if (bytes === null) {
+        throw new SkillError(404, "SKILL_NOT_FOUND", "Skill not found or not trusted")
+      }
+      const parsed = parseFrontMatter(bytes.toString("utf8"))
+      return {
+        name: found.record.name,
+        description: found.record.description,
+        body: parsed.body.trim(),
+      }
+    },
 
     create: (input) => {
       const name = validateName(input.name)

@@ -10,6 +10,8 @@ import type {
   AgentExecutionEngine,
   AgentExecutionOutcome,
   AgentExecutionRequest,
+  LiveModelRepinControl,
+  LiveSteeringQueueControl,
 } from "../../agent/engine.ts"
 import type {
   AgentCompactionFinishEvent,
@@ -38,6 +40,7 @@ import {
   type WorkerHandle,
 } from "./process.ts"
 import type { WorkerConfigInput } from "./process-contracts.ts"
+import type { ModelPricingAndLimitsSnapshot } from "./inference-bridge.ts"
 import {
   createToolBridge,
   type ToolBridgeApprovalFn,
@@ -89,6 +92,8 @@ export interface FreehandExecutionEngineOptions {
   readonly workerDependencies?: WorkerDependencies
   /** Optional host-authorized tool bridge (016B); absent keeps Bash fail-closed. */
   readonly toolBridge?: FreehandToolBridgeOptions
+  /** Host model catalog callback resolving pricing/limits for a mid-run model re-pin. */
+  readonly resolveModelRepin?: (model: string) => Promise<{ readonly snapshot: ModelPricingAndLimitsSnapshot } | null>
 }
 
 const FIXED_TURN = 1
@@ -547,6 +552,9 @@ export const createFreehandExecutionEngine = (
               ...(options.toolBridge.requestApproval !== undefined
                 ? { requestApproval: options.toolBridge.requestApproval }
                 : {}),
+              ...(request.authorizeToolCall !== undefined
+                ? { authorizeToolCall: request.authorizeToolCall }
+                : {}),
               ...(options.toolBridge.maxOutputChars !== undefined
                 ? { maxOutputChars: options.toolBridge.maxOutputChars }
                 : {}),
@@ -613,10 +621,101 @@ export const createFreehandExecutionEngine = (
         }
         controls.emit("turn-start", turnStartEvent)
 
-        const promptResult = await worker.sessionPrompt(
-          { sessionId, prompt },
-          request.signal,
-        )
+        const liveQueue: LiveSteeringQueueControl = {
+          edit: async (acpQueueId, text, mode) => {
+            await worker.sessionQueueEdit(
+              { sessionId, queueId: acpQueueId, text, ...(mode !== undefined ? { mode } : {}) },
+              request.signal,
+            )
+          },
+          withdraw: async (acpQueueId) => {
+            await worker.sessionQueueWithdraw({ sessionId, queueId: acpQueueId }, request.signal)
+          },
+        }
+        request.registerLiveQueue?.(liveQueue)
+        const modelRepin: LiveModelRepinControl = {
+          repin: async (model, reasoningEffort) => {
+            const plan = options.resolveModelRepin !== undefined ? await options.resolveModelRepin(model) : null
+            if (plan === null) {
+              throw new Error("Model re-pin resolution is unavailable")
+            }
+            await worker.sessionRepinModel(
+              {
+                sessionId,
+                model,
+                snapshot: plan.snapshot,
+                ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+              },
+              request.signal,
+            )
+          },
+        }
+        request.registerModelRepin?.(modelRepin)
+        let steeringStopped = false
+        const steeringPump = (request.consumeSteering === undefined && request.consumeSteeringEntries === undefined)
+          ? undefined
+          : (async () => {
+              while (!steeringStopped && !request.signal.aborted) {
+                await new Promise<void>((resolveDelay) => {
+                  setTimeout(resolveDelay, 50)
+                })
+                if (steeringStopped || request.signal.aborted) break
+                if (request.consumeSteeringEntries !== undefined) {
+                  const entries = request.consumeSteeringEntries()
+                  for (const entry of entries) {
+                    const text = entry.text
+                    if (text.trim().length === 0 || request.signal.aborted) continue
+                    try {
+                      const result = await worker.sessionSteer({ sessionId, text, mode: "steer" }, request.signal)
+                      if (result.status === "queued") {
+                        request.reportSteeringResult?.(entry.id, {
+                          status: "queued",
+                          acpQueueId: result.queueId ?? null,
+                        })
+                      } else {
+                        request.reportSteeringResult?.(entry.id, { status: "started" })
+                      }
+                    } catch (steerError: unknown) {
+                      if (request.signal.aborted) break
+                      request.reportSteeringResult?.(entry.id, { status: "failed" })
+                      const detail = steerError instanceof Error ? steerError.message : "unknown error"
+                      console.error(`Freehand steering delivery failed: ${detail.slice(0, 120)}`)
+                    }
+                  }
+                  continue
+                }
+                const steered = request.consumeSteering?.() ?? []
+                for (const message of steered) {
+                  const text = Message.text(message)
+                  if (text.trim().length === 0 || request.signal.aborted) continue
+                  try {
+                    await worker.sessionSteer({ sessionId, text, mode: "steer" }, request.signal)
+                  } catch (steerError: unknown) {
+                    if (request.signal.aborted) break
+                    const detail = steerError instanceof Error ? steerError.message : "unknown error"
+                    console.error(`Freehand steering delivery failed: ${detail.slice(0, 120)}`)
+                  }
+                }
+              }
+            })()
+        let promptResult
+        try {
+          promptResult = await worker.sessionPrompt(
+            { sessionId, prompt },
+            request.signal,
+          )
+        } finally {
+          steeringStopped = true
+          request.registerLiveQueue?.(null)
+          request.registerModelRepin?.(null)
+          if (steeringPump !== undefined) {
+            try {
+              await steeringPump
+            } catch (pumpError: unknown) {
+              void pumpError
+            }
+          }
+        }
         // ACP notifications drain on microtasks; let queued updates land before closing the turn.
         await new Promise<void>((resolveSettle) => {
           setTimeout(resolveSettle, 0)

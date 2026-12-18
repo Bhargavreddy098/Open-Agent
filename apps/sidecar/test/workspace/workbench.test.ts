@@ -349,3 +349,120 @@ describe("6.3 diff parser and changes panel", () => {
     expect(await escape.json()).toMatchObject({ error: { code: "CHANGES_INVALID_PATH" } })
   })
 })
+
+describe("6.4 git fetch, fast-forward pull and stash", () => {
+  test("requires approval for network/stash writes and validates arguments", async () => {
+    const { repo } = gitFixture()
+    const service = createWorkspaceGit({ repoPath: repo })
+    const initial = await service.status()
+    expect(initial.clean).toBe(false)
+    git(repo, ["add", "README.md"])
+    git(repo, ["commit", "-m", "base"])
+    git(repo, ["push", "-u", "origin", "main"])
+
+    expect(await service.fetch()).toHaveProperty("output")
+    expect(await service.pull()).toHaveProperty("output")
+    expect(await service.stashList()).toEqual([])
+    writeFileSync(join(repo, "README.md"), "# modified\n", "utf8")
+    await service.stashPush("wip work")
+    const stashes = await service.stashList()
+    expect(stashes).toHaveLength(1)
+    expect(stashes[0]?.message).toContain("wip work")
+    expect((await service.status()).clean).toBe(true)
+    await service.stashApply(0)
+    expect((await service.status()).clean).toBe(false)
+    await service.stashDrop(0)
+    expect(await service.stashList()).toEqual([])
+    await expect(service.stashApply(-1)).rejects.toMatchObject({ code: "INVALID_REQUEST" })
+    await expect(service.stashPush("bad\nmessage")).rejects.toMatchObject({ code: "INVALID_REQUEST" })
+
+    let allow = false
+    const app = createSidecarApp({ token, workspaceGit: service, authorizeGit: () => allow })
+    const deniedFetch = await app(new Request("http://127.0.0.1/v1/workspace/git/fetch", { method: "POST", headers }))
+    expect(deniedFetch.status).toBe(403)
+    expect(await deniedFetch.json()).toMatchObject({ error: { code: "GIT_APPROVAL_REQUIRED" } })
+    const deniedStash = await app(new Request("http://127.0.0.1/v1/workspace/git/stash", {
+      method: "POST", headers, body: JSON.stringify({ message: "blocked" }),
+    }))
+    expect(deniedStash.status).toBe(403)
+
+    allow = true
+    const fetched = await app(new Request("http://127.0.0.1/v1/workspace/git/fetch", { method: "POST", headers }))
+    expect(fetched.status).toBe(200)
+    const pulled = await app(new Request("http://127.0.0.1/v1/workspace/git/pull", { method: "POST", headers }))
+    expect(pulled.status).toBe(200)
+    const pushed = await app(new Request("http://127.0.0.1/v1/workspace/git/stash", {
+      method: "POST", headers, body: JSON.stringify({ message: "route stash" }),
+    }))
+    expect(pushed.status).toBe(200)
+    const listed = await app(new Request("http://127.0.0.1/v1/workspace/git/stash", { headers }))
+    const listedJson = await listed.json() as { stashes: Array<{ index: number }> }
+    expect(listedJson.stashes).toHaveLength(1)
+    const applied = await app(new Request("http://127.0.0.1/v1/workspace/git/stash/apply", {
+      method: "POST", headers, body: JSON.stringify({ index: 0 }),
+    }))
+    expect(applied.status).toBe(200)
+    const dropped = await app(new Request("http://127.0.0.1/v1/workspace/git/stash/drop", {
+      method: "POST", headers, body: JSON.stringify({ index: 0 }),
+    }))
+    expect(dropped.status).toBe(200)
+    const badIndex = await app(new Request("http://127.0.0.1/v1/workspace/git/stash/apply", {
+      method: "POST", headers, body: JSON.stringify({ index: "zero" }),
+    }))
+    expect(badIndex.status).toBe(400)
+  })
+})
+
+describe("6.4 git managed worktrees", () => {
+  test("adds, lists and removes managed worktrees behind approval", async () => {
+    const { repo } = gitFixture()
+    git(repo, ["add", "README.md"])
+    git(repo, ["commit", "-m", "base"])
+    const worktreesRoot = tempDir("openagent-worktrees-")
+    const service = createWorkspaceGit({ repoPath: repo, worktreesRoot })
+    let allow = false
+    const app = createSidecarApp({ token, workspaceGit: service, authorizeGit: () => allow })
+
+    const initial = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees", { headers }))
+    expect(initial.status).toBe(200)
+    expect(await initial.json()).toEqual({ worktrees: [{ branch: expect.any(String), current: true, detached: false, prunable: false }] })
+
+    const denied = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees", {
+      method: "POST", headers, body: JSON.stringify({ branch: "feature/worktree" }),
+    }))
+    expect(denied.status).toBe(403)
+    allow = true
+    const added = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees", {
+      method: "POST", headers, body: JSON.stringify({ branch: "feature/worktree" }),
+    }))
+    expect(added.status).toBe(201)
+    const addedJson = await added.json() as { worktree: { branch: string; current: boolean; detached: boolean; prunable: boolean } }
+    expect(addedJson.worktree).toEqual({ branch: "feature/worktree", current: false, detached: false, prunable: false })
+    const listed = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees", { headers }))
+    const listedJson = await listed.json() as { worktrees: Array<{ branch: string | null; current: boolean; detached: boolean; prunable: boolean }> }
+    expect(listedJson.worktrees).toHaveLength(2)
+    expect(listedJson.worktrees.some((entry) => entry.branch === "feature/worktree" && !entry.current)).toBe(true)
+    expect(JSON.stringify(listedJson)).not.toContain(repo.replaceAll("\\", "\\\\"))
+
+    const duplicate = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees", {
+      method: "POST", headers, body: JSON.stringify({ branch: "feature/worktree" }),
+    }))
+    expect(duplicate.status).toBe(409)
+    const current = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees/remove", {
+      method: "POST", headers, body: JSON.stringify({ branch: (await service.status()).branch }),
+    }))
+    expect(current.status).toBe(409)
+    const removed = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees/remove", {
+      method: "POST", headers, body: JSON.stringify({ branch: "feature/worktree" }),
+    }))
+    expect(removed.status).toBe(200)
+    expect(await removed.json()).toEqual({ removed: "feature/worktree" })
+    const missing = await app(new Request("http://127.0.0.1/v1/workspace/git/worktrees/remove", {
+      method: "POST", headers, body: JSON.stringify({ branch: "feature/worktree" }),
+    }))
+    expect(missing.status).toBe(404)
+    const unavailable = createWorkspaceGit({ repoPath: repo })
+    await expect(unavailable.addWorktree("other")).rejects.toMatchObject({ code: "GIT_WORKTREE_UNAVAILABLE" })
+    await expect(unavailable.worktrees()).resolves.toHaveLength(1)
+  })
+})

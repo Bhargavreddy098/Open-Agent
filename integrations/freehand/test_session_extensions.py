@@ -90,6 +90,8 @@ class FakeController:
 
 def make_server(module: Any, active: bool = True) -> tuple[Any, FakeController]:
     module.configure_from_record({"pinnedModel": "pinned-model"})
+    if hasattr(FakeAcp.Server, "_openagent_session_extensions"):
+        delattr(FakeAcp.Server, "_openagent_session_extensions")
     module.install_hooks(FakeAcp)
     ctl = FakeController()
     FakeAcp.Server.initialized = True
@@ -174,13 +176,13 @@ def test_steer_and_queue_require_active_turn_and_validate_text() -> None:
         {"sessionId": "sess-1", "text": "focus on tests", "mode": "steer"},
         "rid-1",
     )
-    assert result == {"status": "queued", "mode": "steer"}
+    assert result == {"status": "queued", "mode": "steer", "queueId": "q-1"}
     queued = server.dispatch(
         "openagent/session/steer",
         {"sessionId": "sess-1", "text": "then update docs", "mode": "queue"},
         "rid-2",
     )
-    assert queued == {"status": "queued", "mode": "queue"}
+    assert queued == {"status": "queued", "mode": "queue", "queueId": "q-2"}
     assert [mode for _, _, mode in ctl.sent] == ["steer", "queue"]
 
     for payload in (
@@ -299,3 +301,56 @@ def test_configure_from_record_rejects_bad_pinned_model() -> None:
     for bad in ({"pinnedModel": ""}, {"pinnedModel": 5}, {"pinnedModel": "x" * 300}):
         with pytest.raises(module.ExtensionConfigError):
             module.configure_from_record(bad)
+
+def test_model_repin_requires_bridge_grant_and_rejects_old_model() -> None:
+    import os
+
+    module = load_module()
+    server, ctl = make_server(module)
+    grant = "A" * 43
+    previous = os.environ.get(module.GRANT_ENV_VAR)
+    try:
+        result = server.dispatch(
+            "openagent/session/configure",
+            {"sessionId": "sess-1", "model": "new-model", "reasoningEffort": "high", "bridgeGrant": grant},
+            "rid-repin",
+        )
+        assert result["model"] == "new-model"
+        assert result["applied"]["model"] == "new-model"
+        assert result["applied"]["reasoningEffort"] == "high"
+        assert ("reasoning_effort", "high") in ctl.configure_calls
+        assert ("model", "new-model") in ctl.configure_calls
+        assert os.environ.get(module.GRANT_ENV_VAR) == grant
+        assert module.guard_allows_model("pinned-model") is True
+        assert module.guard_allows_model("new-model") is True
+        assert module.guard_allows_model("pinned-model") is False
+
+        with pytest.raises(FakeRpcError) as missing_grant:
+            server.dispatch(
+                "openagent/session/configure",
+                {"sessionId": "sess-1", "model": "pinned-model"},
+                "rid-old",
+            )
+        assert missing_grant.value.code == -32000
+        assert "MODEL_PIN_VIOLATION" in missing_grant.value.message
+
+        with pytest.raises(FakeRpcError) as bad_grant:
+            server.dispatch(
+                "openagent/session/configure",
+                {"sessionId": "sess-1", "model": "another-model", "bridgeGrant": "short"},
+                "rid-bad-grant",
+            )
+        assert bad_grant.value.code == -32602
+
+        with pytest.raises(FakeRpcError) as orphan_grant:
+            server.dispatch(
+                "openagent/session/configure",
+                {"sessionId": "sess-1", "bridgeGrant": grant},
+                "rid-orphan",
+            )
+        assert orphan_grant.value.code == -32602
+    finally:
+        if previous is None:
+            os.environ.pop(module.GRANT_ENV_VAR, None)
+        else:
+            os.environ[module.GRANT_ENV_VAR] = previous

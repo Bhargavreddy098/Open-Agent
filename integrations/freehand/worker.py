@@ -258,7 +258,13 @@ def install_guards(record: dict[str, Any]) -> dict[str, Any]:
             raise fh_providers.HTTPStatusError(403, json.dumps({"error": {"code": "MODE_VIOLATION", "message": "Provider calls are disabled in handshakeOnly mode"}}))
         if str(cfg.get("provider") or "") != fh_providers.CHAT:
             raise fh_providers.HTTPStatusError(403, json.dumps({"error": {"code": "ROUTE_PIN_VIOLATION", "message": "Only openai-chat is permitted"}}))
-        if str(cfg.get("model") or "") != pinned_model:
+        current_model = str(cfg.get("model") or "")
+        allowed = (
+            session_extensions.guard_allows_model(current_model)
+            if hasattr(session_extensions, "guard_allows_model")
+            else current_model == pinned_model
+        )
+        if not allowed:
             raise fh_providers.HTTPStatusError(403, json.dumps({"error": {"code": "MODEL_PIN_VIOLATION", "message": "Model override rejected"}}))
         if not _is_exact_origin(cfg.get("api_base"), relay_origin):
             raise fh_providers.HTTPStatusError(403, json.dumps({"error": {"code": "ROUTE_PIN_VIOLATION", "message": "Alternate api_base rejected"}}))

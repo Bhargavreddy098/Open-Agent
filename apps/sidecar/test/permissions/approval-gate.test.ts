@@ -6,7 +6,7 @@ import { AI, Secret } from "@openagent/ai"
 import { AgentToolRegistry, type HostAgentTool } from "../../src/agent/tools.ts"
 import { createToolBridge } from "../../src/harness/freehand/index.ts"
 import { createToolchainSecurityPolicy } from "../../src/sandbox/backend.ts"
-import { createApprovalGate, TOOL_PERMISSION_VERSION, type PendingApprovalSummary, type PermissionRequest } from "../../src/permissions/index.ts"
+import { createApprovalGate, permissionPolicy, TOOL_PERMISSION_VERSION, type PendingApprovalSummary, type PermissionRequest } from "../../src/permissions/index.ts"
 import { LifecycleStore } from "../../src/sessions/store.ts"
 import { createSidecarApp, startSidecarServer, type SidecarServerHandle } from "../../src/server.ts"
 import { SYNTHETIC_HOST_SESSION_SECRET } from "../fixtures/freehand.ts"
@@ -627,5 +627,13 @@ describe("sandbox tools in agent run composition require a host approval", () =>
     )
     expect(await approval.json()).toMatchObject({ status: "cancelled" })
     expect(streamed).toContain('"status":"cancelled"')
+  })
+
+  test("host-mcp capability requires high-risk host approval", () => {
+    expect(permissionPolicy.requiresApproval("host-mcp")).toBe(true)
+    expect(permissionPolicy.requiresApproval("host-network")).toBe(false)
+    expect(permissionPolicy.classifyRisk("host-mcp")).toBe("high")
+    expect(permissionPolicy.describeAction("mcp_call_tool", { server: "fixture", tool: "echo" }))
+      .toContain("mcp_call_tool")
   })
 })

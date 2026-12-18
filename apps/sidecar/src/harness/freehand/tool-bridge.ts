@@ -5,6 +5,7 @@ import { ToolCallPart } from "@openagent/ai"
 import {
   validateAndExecuteToolCall,
   type AgentToolRegistry,
+  type ToolAuthorizationCheck,
 } from "../../agent/tools.ts"
 import {
   SandboxError,
@@ -13,6 +14,7 @@ import {
   type SandboxSecurityPolicy,
 } from "../../sandbox/backend.ts"
 import { WEB_TOOL_NAMES } from "../../web/contracts.ts"
+import { MCP_HOST_TOOL_NAMES } from "../../mcp/tools.ts"
 import { timingSafeEqualStrings } from "./inference-bridge.ts"
 import type { HarnessClock } from "./process-contracts.ts"
 
@@ -28,6 +30,7 @@ import type { HarnessClock } from "./process-contracts.ts"
 export const TOOL_BRIDGE_ROUTE_PREFIX = "/openagent/tool"
 export const TOOL_BRIDGE_BASH_PATH = `${TOOL_BRIDGE_ROUTE_PREFIX}/bash`
 export const TOOL_BRIDGE_WEB_PATH = `${TOOL_BRIDGE_ROUTE_PREFIX}/web`
+export const TOOL_BRIDGE_MCP_PATH = `${TOOL_BRIDGE_ROUTE_PREFIX}/mcp`
 
 export const TOOL_BRIDGE_TOKEN_TTL_MS = 15 * 60 * 1000
 export const MAX_TOOL_BRIDGE_BODY_BYTES = 1024 * 1024
@@ -116,6 +119,7 @@ export interface ToolBridgeOptions {
   readonly toolRegistry?: AgentToolRegistry
   readonly artifactDirectory?: string
   readonly requestApproval?: ToolBridgeApprovalFn
+  readonly authorizeToolCall?: ToolAuthorizationCheck
   readonly maxOutputChars?: number
   readonly maxTimeoutMs?: number
   readonly clock?: HarnessClock
@@ -259,9 +263,14 @@ interface ParsedWebRequest {
   readonly callId: string
 }
 
-const parseWebRequest = (raw: unknown): ParsedWebRequest => {
+const parseToolRequest = (
+  raw: unknown,
+  allowedNames: ReadonlyArray<string>,
+  prefix: string,
+  boundary: string,
+): ParsedWebRequest => {
   if (!isPlainObject(raw)) {
-    throw new ToolBridgeError(400, "INVALID_REQUEST", "Web tool request body must be a JSON object")
+    throw new ToolBridgeError(400, "INVALID_REQUEST", `${boundary} tool request body must be a JSON object`)
   }
   for (const key of Object.keys(raw)) {
     if (key !== "name" && key !== "input" && key !== "callId") {
@@ -269,15 +278,21 @@ const parseWebRequest = (raw: unknown): ParsedWebRequest => {
     }
   }
   const name = raw.name
-  if (typeof name !== "string" || !ALLOWED_WEB_TOOL_NAMES.includes(name)) {
-    throw new ToolBridgeError(403, "TOOL_UNAVAILABLE", "Tool is not exposed through the web tool boundary")
+  if (typeof name !== "string" || !allowedNames.includes(name)) {
+    throw new ToolBridgeError(403, "TOOL_UNAVAILABLE", `Tool is not exposed through the ${boundary} tool boundary`)
   }
   const callId =
     typeof raw.callId === "string" && raw.callId.trim().length > 0
       ? raw.callId.trim()
-      : `web-${crypto.randomUUID()}`
+      : `${prefix}-${crypto.randomUUID()}`
   return { name, input: raw.input, callId }
 }
+
+const parseWebRequest = (raw: unknown): ParsedWebRequest =>
+  parseToolRequest(raw, ALLOWED_WEB_TOOL_NAMES, "web", "web")
+
+const parseMcpRequest = (raw: unknown): ParsedWebRequest =>
+  parseToolRequest(raw, Object.values(MCP_HOST_TOOL_NAMES), "mcp", "MCP")
 
 const boundArtifactContent = (text: string): Buffer => {
   const data = Buffer.from(text, "utf8")
@@ -518,13 +533,17 @@ export function createToolBridge(options: ToolBridgeOptions): ToolBridgeHandle {
     }
   }
 
-  const executeWebTool = async (request: Request): Promise<Response> => {
-    const parsed = parseWebRequest(await readBoundedBody(request))
+  const executeHostTool = async (
+    request: Request,
+    parsed: ParsedWebRequest,
+    allowedNames: ReadonlySet<string>,
+    missingLabel: string,
+  ): Promise<Response> => {
     if (options.toolRegistry === undefined) {
       return jsonErrorResponse(403, "TOOL_UNAVAILABLE", "Host tool registry is unavailable")
     }
     if (!options.toolRegistry.has(parsed.name)) {
-      return jsonErrorResponse(404, "TOOL_UNAVAILABLE", "Requested web tool is not available")
+      return jsonErrorResponse(404, "TOOL_UNAVAILABLE", `Requested ${missingLabel} tool is not available`)
     }
     const controller = new AbortController()
     activeControllers.add(controller)
@@ -533,12 +552,13 @@ export function createToolBridge(options: ToolBridgeOptions): ToolBridgeHandle {
     }
     request.signal.addEventListener("abort", abortFromRequest, { once: true })
     try {
-      const allowedNames = new Set(ALLOWED_WEB_TOOL_NAMES)
       const result = await validateAndExecuteToolCall(
         ToolCallPart.make({ id: parsed.callId, name: parsed.name, input: parsed.input }),
         options.toolRegistry,
         allowedNames,
         controller.signal,
+        undefined,
+        options.authorizeToolCall,
       )
       return jsonResponse({
         ok: result.isError !== true,
@@ -551,13 +571,27 @@ export function createToolBridge(options: ToolBridgeOptions): ToolBridgeHandle {
     }
   }
 
+  const executeWebTool = async (request: Request): Promise<Response> => {
+    const parsed = parseWebRequest(await readBoundedBody(request))
+    return await executeHostTool(request, parsed, new Set(ALLOWED_WEB_TOOL_NAMES), "web")
+  }
+
+  const executeMcpTool = async (request: Request): Promise<Response> => {
+    const parsed = parseMcpRequest(await readBoundedBody(request))
+    return await executeHostTool(request, parsed, new Set(Object.values(MCP_HOST_TOOL_NAMES)), "MCP")
+  }
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const url = new URL(request.url)
       const serverPort = server.port ?? 0
-      if (url.pathname !== TOOL_BRIDGE_BASH_PATH && url.pathname !== TOOL_BRIDGE_WEB_PATH) {
+      if (
+        url.pathname !== TOOL_BRIDGE_BASH_PATH &&
+        url.pathname !== TOOL_BRIDGE_WEB_PATH &&
+        url.pathname !== TOOL_BRIDGE_MCP_PATH
+      ) {
         return jsonErrorResponse(404, "ROUTE_FORBIDDEN", "Unknown tool bridge route")
       }
       if (request.method !== "POST") {
@@ -570,6 +604,9 @@ export function createToolBridge(options: ToolBridgeOptions): ToolBridgeHandle {
       try {
         if (url.pathname === TOOL_BRIDGE_BASH_PATH) {
           return await executeBash(request)
+        }
+        if (url.pathname === TOOL_BRIDGE_MCP_PATH) {
+          return await executeMcpTool(request)
         }
         return await executeWebTool(request)
       } catch (error: unknown) {

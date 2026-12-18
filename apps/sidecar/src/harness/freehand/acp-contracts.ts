@@ -79,6 +79,7 @@ export type AcpConfigureResult = {
 export type AcpSteerResult = {
   readonly status: "started" | "queued"
   readonly mode: "steer" | "queue"
+  readonly queueId?: string
 }
 
 export type AcpQueueWithdrawResult = {

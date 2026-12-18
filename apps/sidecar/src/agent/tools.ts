@@ -17,11 +17,14 @@ export type ToolInputParseResult =
 export interface HostAgentToolContext {
   readonly signal: AbortSignal
   readonly callId?: string
+  /** True only after the host authorization seam returned allow for this call. */
+  readonly authorized?: boolean
 }
 
 export const AGENT_TOOL_CAPABILITY_KINDS = [
   "host-fixture",
   "host-network",
+  "host-mcp",
   "sandbox",
 ] as const
 
@@ -323,6 +326,7 @@ export const validateAndExecuteToolCall = async (
     return makeToolErrorResult(call, `Invalid arguments for "${call.name}": ${parsed.error}`)
   }
 
+  let authorized = false
   if (authorizeToolCall !== undefined) {
     let decision: ToolAuthorizationDecision
     try {
@@ -337,10 +341,11 @@ export const validateAndExecuteToolCall = async (
     if (!decision.allow) {
       return makeToolErrorResult(call, decision.reason ?? `Tool "${call.name}" was not approved`)
     }
+    authorized = true
   }
 
   try {
-    const output = await tool.execute(parsed.value, { signal, callId: call.id })
+    const output = await tool.execute(parsed.value, { signal, callId: call.id, authorized })
     if (signal.aborted) {
       throw createAbortError(signal.reason)
     }

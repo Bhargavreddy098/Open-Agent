@@ -11,16 +11,21 @@ import {
   type BridgeErrorCode,
   type BridgeServerOptions,
   type InferenceBridgeHandle,
+  type ModelPricingAndLimitsSnapshot,
   type RelayProcessHandle,
   type RunLedger,
 } from "./inference-bridge.ts"
 import { TOOL_BRIDGE_ROUTE_PREFIX } from "./tool-bridge.ts"
 import {
   FreehandAcpError,
+  type AcpConfigureResult,
   type AcpInitializeResult,
   type AcpPromptBlock,
   type AcpPromptResult,
   type AcpSessionNewResult,
+  type AcpSteerResult,
+  type AcpQueueEditResult,
+  type AcpQueueWithdrawResult,
   type OrderedSessionUpdate,
   type ToolCallSnapshot,
 } from "./acp-contracts.ts"
@@ -167,6 +172,24 @@ export interface WorkerHandle {
   sessionNew(params: { readonly cwd: string; readonly mcpServers?: ReadonlyArray<unknown> }, signal?: AbortSignal): Promise<AcpSessionNewResult>
   sessionLoad(params: { readonly sessionId: string; readonly cwd: string; readonly mcpServers?: ReadonlyArray<unknown> }, signal?: AbortSignal): Promise<Record<string, never>>
   sessionPrompt(params: { readonly sessionId: string; readonly prompt: ReadonlyArray<AcpPromptBlock> }, signal?: AbortSignal): Promise<AcpPromptResult>
+  sessionSteer(params: { readonly sessionId: string; readonly text: string; readonly mode?: "steer" | "queue" }, signal?: AbortSignal): Promise<AcpSteerResult>
+  sessionQueueEdit(
+    params: { readonly sessionId: string; readonly queueId: string; readonly text: string; readonly mode?: "steer" | "queue" },
+    signal?: AbortSignal,
+  ): Promise<AcpQueueEditResult>
+  sessionQueueWithdraw(
+    params: { readonly sessionId: string; readonly queueId?: string; readonly text?: string },
+    signal?: AbortSignal,
+  ): Promise<AcpQueueWithdrawResult>
+  sessionRepinModel(
+    params: {
+      readonly sessionId: string
+      readonly model: string
+      readonly snapshot: ModelPricingAndLimitsSnapshot
+      readonly reasoningEffort?: string
+    },
+    signal?: AbortSignal,
+  ): Promise<AcpConfigureResult>
   sessionCancel(sessionId: string): Promise<void>
   subscribeUpdates(sessionId: string, listener: (update: OrderedSessionUpdate) => Promise<void> | void): () => void
   getToolSnapshot(sessionId: string, toolCallId: string): ToolCallSnapshot | null
@@ -1259,6 +1282,85 @@ export async function startWorker(
         return Promise.reject(new FreehandLifecycleError("MODE_VIOLATION", "Worker is not ready", { generation, elapsedMs: elapsed() }))
       }
       return acpClient.sessionPrompt(params, callSignal)
+    },
+    sessionSteer: (params, callSignal) => {
+      if (config.handshakeOnly) {
+        return Promise.reject(
+          new FreehandLifecycleError("MODE_VIOLATION", "openagent/session/steer is rejected locally in handshakeOnly mode", {
+            generation,
+            elapsedMs: elapsed(),
+          }),
+        )
+      }
+      if (!acpClient || state !== "ready") {
+        return Promise.reject(new FreehandLifecycleError("MODE_VIOLATION", "Worker is not ready", { generation, elapsedMs: elapsed() }))
+      }
+      return acpClient.sessionSteer(params, callSignal)
+    },
+    sessionRepinModel: async (params, callSignal) => {
+      if (config.handshakeOnly) {
+        throw new FreehandLifecycleError("MODE_VIOLATION", "Model re-pin is rejected locally in handshakeOnly mode", {
+          generation,
+          elapsedMs: elapsed(),
+        })
+      }
+      if (!acpClient || state !== "ready") {
+        throw new FreehandLifecycleError("MODE_VIOLATION", "Worker is not ready", { generation, elapsedMs: elapsed() })
+      }
+      const bridge = bridgeRuntime?.bridge
+      if (bridge === undefined) {
+        throw new FreehandLifecycleError("MODE_VIOLATION", "Bridge re-authorization is unavailable", {
+          generation,
+          elapsedMs: elapsed(),
+        })
+      }
+      const prior = {
+        pinnedModel: bridge.grant.pinnedModel,
+        snapshot: bridge.ledger.snapshot,
+      }
+      const workerGrant = bridge.repinModel({ pinnedModel: params.model, snapshot: params.snapshot })
+      try {
+        return await acpClient.sessionConfigure(
+          {
+            sessionId: params.sessionId,
+            model: params.model,
+            ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
+            bridgeGrant: workerGrant,
+          },
+          callSignal,
+        )
+      } catch (error: unknown) {
+        bridge.repinModel(prior)
+        throw error
+      }
+    },
+    sessionQueueEdit: (params, callSignal) => {
+      if (config.handshakeOnly) {
+        return Promise.reject(
+          new FreehandLifecycleError("MODE_VIOLATION", "openagent/session/queue_edit is rejected locally in handshakeOnly mode", {
+            generation,
+            elapsedMs: elapsed(),
+          }),
+        )
+      }
+      if (!acpClient || state !== "ready") {
+        return Promise.reject(new FreehandLifecycleError("MODE_VIOLATION", "Worker is not ready", { generation, elapsedMs: elapsed() }))
+      }
+      return acpClient.sessionQueueEdit(params, callSignal)
+    },
+    sessionQueueWithdraw: (params, callSignal) => {
+      if (config.handshakeOnly) {
+        return Promise.reject(
+          new FreehandLifecycleError("MODE_VIOLATION", "openagent/session/queue_withdraw is rejected locally in handshakeOnly mode", {
+            generation,
+            elapsedMs: elapsed(),
+          }),
+        )
+      }
+      if (!acpClient || state !== "ready") {
+        return Promise.reject(new FreehandLifecycleError("MODE_VIOLATION", "Worker is not ready", { generation, elapsedMs: elapsed() }))
+      }
+      return acpClient.sessionQueueWithdraw(params, callSignal)
     },
     sessionCancel: (sessionId) => {
       if (!acpClient || state !== "ready") {

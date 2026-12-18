@@ -701,7 +701,8 @@
         "UNAUTHORIZED",
         "FORBIDDEN_ORIGIN",
         "INVALID_REQUEST",
-        "QUEUED_MESSAGE_NOT_FOUND"
+        "QUEUED_MESSAGE_NOT_FOUND",
+        "QUEUE_MIRROR_REJECTED"
       ]
     },
     {
@@ -1000,6 +1001,962 @@
         "UNAUTHORIZED",
         "FORBIDDEN_ORIGIN"
       ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/preview/tickets",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "PREVIEW_INVALID_PORT",
+        "PREVIEW_PORT_FORBIDDEN",
+        "PREVIEW_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/terminals",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/terminals",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/terminals/:terminalId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/terminals/:terminalId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/terminals/:terminalId/output",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/terminals/:terminalId/input",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/terminals/:terminalId/resize",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/terminals/:terminalId/interrupt",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/terminals/:terminalId/restart",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/terminals/:terminalId/share",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "TERMINAL_NOT_FOUND",
+        "TERMINAL_INVALID_CWD",
+        "TERMINAL_CWD_NOT_FOUND",
+        "TERMINAL_INVALID_SHELL",
+        "TERMINAL_INVALID_SIZE",
+        "TERMINAL_INVALID_TITLE",
+        "TERMINAL_INVALID_INPUT",
+        "TERMINAL_NOT_RUNNING",
+        "TERMINAL_LIMIT",
+        "TERMINAL_BACKEND_FAILED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspaces",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspaces/open",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspaces/:workspaceId/trust",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspaces/:workspaceId/pin",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/workspaces/:workspaceId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspaces/:workspaceId/lock",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/workspaces/:workspaceId/lock",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace-groups",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace-groups",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/workspace-groups/:groupId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace-groups/:groupId/members",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/workspace-groups/:groupId/members",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_IN_USE",
+        "WORKSPACE_LOCK_OWNER",
+        "WORKSPACE_GROUP_EXISTS",
+        "WORKSPACE_GROUP_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/storage/stats",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/fetch",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/pull",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/git/stash",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/stash",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/stash/apply",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/stash/drop",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspaces/:workspaceId/scripts",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "PUT",
+      "pathTemplate": "/v1/workspaces/:workspaceId/scripts",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspaces/:workspaceId/scripts/run",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND",
+        "SCRIPT_NOT_FOUND",
+        "SCRIPT_RUNNER_UNAVAILABLE",
+        "SCRIPT_APPROVAL_REQUIRED",
+        "SCRIPT_RUN_FAILED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/runs/:runId/workspace/changes",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_APPLY_UNAVAILABLE",
+        "WORKSPACE_APPLY_APPROVAL_REQUIRED",
+        "WORKSPACE_APPLY_CONFLICT",
+        "WORKSPACE_APPLY_NOT_FOUND",
+        "WORKSPACE_APPLY_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/runs/:runId/workspace/changes/apply",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_APPLY_UNAVAILABLE",
+        "WORKSPACE_APPLY_APPROVAL_REQUIRED",
+        "WORKSPACE_APPLY_CONFLICT",
+        "WORKSPACE_APPLY_NOT_FOUND",
+        "WORKSPACE_APPLY_FAILED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspaces/:workspaceId/comments",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND",
+        "COMMENTS_INVALID_PATH",
+        "COMMENTS_GIT_DENIED",
+        "COMMENTS_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspaces/:workspaceId/comments",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND",
+        "COMMENTS_INVALID_PATH",
+        "COMMENTS_GIT_DENIED",
+        "COMMENTS_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "pathTemplate": "/v1/workspaces/:workspaceId/comments/:commentId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND",
+        "COMMENTS_INVALID_PATH",
+        "COMMENTS_GIT_DENIED",
+        "COMMENTS_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/workspaces/:workspaceId/comments/:commentId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "WORKSPACE_NOT_FOUND",
+        "COMMENTS_INVALID_PATH",
+        "COMMENTS_GIT_DENIED",
+        "COMMENTS_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/git/worktrees",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_BRANCH",
+        "GIT_WORKTREE_UNAVAILABLE",
+        "GIT_WORKTREE_EXISTS",
+        "GIT_WORKTREE_NOT_FOUND",
+        "GIT_WORKTREE_CURRENT",
+        "GIT_WORKTREE_DENIED",
+        "GIT_WORKTREE_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/worktrees",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_BRANCH",
+        "GIT_WORKTREE_UNAVAILABLE",
+        "GIT_WORKTREE_EXISTS",
+        "GIT_WORKTREE_NOT_FOUND",
+        "GIT_WORKTREE_CURRENT",
+        "GIT_WORKTREE_DENIED",
+        "GIT_WORKTREE_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/worktrees/remove",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_BRANCH",
+        "GIT_WORKTREE_UNAVAILABLE",
+        "GIT_WORKTREE_EXISTS",
+        "GIT_WORKTREE_NOT_FOUND",
+        "GIT_WORKTREE_CURRENT",
+        "GIT_WORKTREE_DENIED",
+        "GIT_WORKTREE_FAILED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/doctor",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "METHOD_NOT_ALLOWED",
+        "DOCTOR_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/activity",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "METHOD_NOT_ALLOWED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/activity/read",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "METHOD_NOT_ALLOWED"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "pathTemplate": "/v1/sessions/:sessionId/queue",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "SESSION_NOT_FOUND",
+        "QUEUED_MESSAGE_NOT_FOUND",
+        "QUEUE_MIRROR_REJECTED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/mcp/servers",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "MCP_ERROR"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/mcp/servers",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "MCP_INVALID_SERVER",
+        "MCP_SERVER_EXISTS"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "pathTemplate": "/v1/mcp/servers/:serverId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "MCP_SERVER_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/mcp/servers/:serverId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "MCP_SERVER_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/mcp/servers/:serverId/tools",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "MCP_SERVER_NOT_FOUND",
+        "MCP_SERVER_DISABLED",
+        "MCP_CREDENTIAL_UNAVAILABLE",
+        "MCP_TIMEOUT",
+        "MCP_TRANSPORT_ERROR",
+        "MCP_PROTOCOL_ERROR",
+        "MCP_RESPONSE_TOO_LARGE",
+        "MCP_TOOL_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/mcp/servers/:serverId/tools/call",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "MCP_SERVER_NOT_FOUND",
+        "MCP_SERVER_DISABLED",
+        "MCP_TOOL_NOT_ALLOWED",
+        "MCP_APPROVAL_REQUIRED",
+        "MCP_CREDENTIAL_UNAVAILABLE",
+        "MCP_TIMEOUT",
+        "MCP_TRANSPORT_ERROR",
+        "MCP_PROTOCOL_ERROR",
+        "MCP_RESPONSE_TOO_LARGE",
+        "MCP_TOOL_FAILED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/model",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "SESSION_NOT_FOUND",
+        "SESSION_TRASHED",
+        "MODEL_REPIN_REJECTED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/pr",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "PR_INVALID_REQUEST",
+        "PR_COMMAND_FAILED",
+        "PR_RESPONSE_INVALID",
+        "PR_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/pr/current",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "PR_COMMAND_FAILED",
+        "PR_RESPONSE_INVALID",
+        "PR_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/pr",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "PR_INVALID_REQUEST",
+        "PR_INVALID_BRANCH",
+        "PR_COMMAND_FAILED",
+        "PR_RESPONSE_INVALID",
+        "PR_UNAVAILABLE"
+      ]
     }
   ],
   "sseEvents": [
@@ -1111,6 +2068,69 @@
     "CHANGES_INVALID_PATH",
     "CHANGES_GIT_DENIED",
     "CHANGES_NOT_FOUND",
-    "CHANGES_CONFLICT"
+    "CHANGES_CONFLICT",
+    "PREVIEW_INVALID_PORT",
+    "PREVIEW_PORT_FORBIDDEN",
+    "PREVIEW_UNAVAILABLE",
+    "PREVIEW_METHOD_NOT_ALLOWED",
+    "PREVIEW_TICKET_INVALID",
+    "PREVIEW_TICKET_EXPIRED",
+    "PREVIEW_UPSTREAM_FAILED",
+    "PREVIEW_UNSAFE_REDIRECT",
+    "PREVIEW_RESPONSE_TOO_LARGE",
+    "TERMINAL_NOT_FOUND",
+    "TERMINAL_INVALID_CWD",
+    "TERMINAL_CWD_NOT_FOUND",
+    "TERMINAL_INVALID_SHELL",
+    "TERMINAL_INVALID_SIZE",
+    "TERMINAL_INVALID_TITLE",
+    "TERMINAL_INVALID_INPUT",
+    "TERMINAL_NOT_RUNNING",
+    "TERMINAL_LIMIT",
+    "TERMINAL_BACKEND_FAILED",
+    "WORKSPACE_IN_USE",
+    "WORKSPACE_LOCK_OWNER",
+    "WORKSPACE_GROUP_EXISTS",
+    "WORKSPACE_GROUP_NOT_FOUND",
+    "SCRIPT_NOT_FOUND",
+    "SCRIPT_RUNNER_UNAVAILABLE",
+    "SCRIPT_APPROVAL_REQUIRED",
+    "SCRIPT_RUN_FAILED",
+    "WORKSPACE_APPLY_UNAVAILABLE",
+    "WORKSPACE_APPLY_APPROVAL_REQUIRED",
+    "WORKSPACE_APPLY_CONFLICT",
+    "WORKSPACE_APPLY_NOT_FOUND",
+    "WORKSPACE_APPLY_FAILED",
+    "COMMENTS_INVALID_PATH",
+    "COMMENTS_GIT_DENIED",
+    "COMMENTS_NOT_FOUND",
+    "GIT_WORKTREE_UNAVAILABLE",
+    "GIT_WORKTREE_EXISTS",
+    "GIT_WORKTREE_NOT_FOUND",
+    "GIT_WORKTREE_CURRENT",
+    "GIT_WORKTREE_DENIED",
+    "GIT_WORKTREE_FAILED",
+    "DOCTOR_UNAVAILABLE",
+    "MCP_INVALID_SERVER",
+    "MCP_SERVER_EXISTS",
+    "MCP_SERVER_NOT_FOUND",
+    "MCP_SERVER_DISABLED",
+    "MCP_TOOL_NOT_ALLOWED",
+    "MCP_APPROVAL_REQUIRED",
+    "MCP_CREDENTIAL_UNAVAILABLE",
+    "MCP_TIMEOUT",
+    "MCP_TRANSPORT_ERROR",
+    "MCP_PROTOCOL_ERROR",
+    "MCP_RESPONSE_TOO_LARGE",
+    "MCP_TOOL_FAILED",
+    "MCP_ERROR",
+    "QUEUE_MIRROR_REJECTED",
+    "MODEL_REPIN_REJECTED",
+    "PR_UNAVAILABLE",
+    "PR_COMMAND_FAILED",
+    "PR_RESPONSE_INVALID",
+    "PR_INVALID_REQUEST",
+    "PR_INVALID_BRANCH",
+    "PR_REPOSITORY_UNAVAILABLE"
   ]
 }

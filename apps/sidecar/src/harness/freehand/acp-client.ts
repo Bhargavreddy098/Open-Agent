@@ -830,6 +830,7 @@ export class FreehandAcpClient {
       readonly modelOptions?: Readonly<Record<string, unknown>>
       readonly model?: string
       readonly connectionId?: string
+      readonly bridgeGrant?: string
     },
     signal?: AbortSignal,
   ): Promise<AcpConfigureResult> {
@@ -841,6 +842,7 @@ export class FreehandAcpClient {
     if (params.modelOptions !== undefined) payload.modelOptions = params.modelOptions
     if (params.model !== undefined) payload.model = params.model
     if (params.connectionId !== undefined) payload.connectionId = params.connectionId
+    if (params.bridgeGrant !== undefined) payload.bridgeGrant = params.bridgeGrant
     const { result } = await this.sendRequest(
       "openagent/session/configure",
       payload,
@@ -876,7 +878,15 @@ export class FreehandAcpClient {
     if ((status !== "started" && status !== "queued") || record.mode !== mode) {
       throw new FreehandAcpError("RPC_ERROR", "ACP steer returned an invalid result")
     }
-    return { status, mode }
+    const queueId = record.queueId
+    if (queueId !== undefined && queueId !== null && typeof queueId !== "string") {
+      throw new FreehandAcpError("RPC_ERROR", "ACP steer returned an invalid queueId")
+    }
+    return {
+      status,
+      mode,
+      ...(typeof queueId === "string" && queueId.length > 0 ? { queueId } : {}),
+    }
   }
 
   async sessionQueueWithdraw(

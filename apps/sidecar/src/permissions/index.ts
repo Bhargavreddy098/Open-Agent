@@ -94,13 +94,15 @@ const classifyCapabilityRisk = (capability: PermissionCapabilityKind): ApprovalR
       return "high"
     case "host-network":
       return "medium"
+    case "host-mcp":
+      return "high"
     case "host-fixture":
       return "low"
   }
 }
 
 export const permissionPolicy: PermissionPolicy = {
-  requiresApproval: (capability) => capability === "sandbox",
+  requiresApproval: (capability) => capability === "sandbox" || capability === "host-mcp",
   classifyRisk: classifyCapabilityRisk,
   describeAction: (toolName, args) => {
     const preview = `${toolName} ${describeValue(args)}`

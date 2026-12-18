@@ -970,3 +970,185 @@ describe("015B Freehand execution engine adapter", () => {
     }
   })
 })
+
+describe("5.17 Freehand adapter steering", () => {
+  test("forwards consumed steering messages over openagent/session/steer during an active prompt", async () => {
+    const mock = createMockBifrost()
+    const harness = createHarness(mock, {
+      onPrompt: async (control) => {
+        await new Promise<void>((resolveDelay) => {
+          setTimeout(resolveDelay, 140)
+        })
+        control.sendUpdate({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steered answer." },
+        })
+        control.replyPrompt({ stopReason: "end_turn" })
+      },
+    })
+    const controls: AgentExecutionControls = {
+      emit: () => undefined,
+      onStatus: () => undefined,
+      onTurnStart: () => undefined,
+      onTurnResolved: () => undefined,
+      recordAssistantMessage: () => undefined,
+      saveCheckpoint: () => undefined,
+      recordToolResult: () => undefined,
+    }
+    let consumed = false
+    const outcome = await harness.engine.run({
+      runId: "run-steer",
+      model: modelForTest(),
+      messages: [Message.user("original prompt")],
+      maxTurns: 1,
+      toolDefinitions: [],
+      allowedToolNames: new Set(),
+      signal: new AbortController().signal,
+      consumeSteering: () => {
+        if (consumed) return []
+        consumed = true
+        return [Message.user("steer mid-turn")]
+      },
+    }, controls)
+    expect(outcome.terminalStatus).toBe("completed")
+    const worker = harness.workers[0]
+    expect(worker).toBeDefined()
+    const steerFrame = worker?.receivedFrames.find((frame) => frame.method === "openagent/session/steer")
+    expect(steerFrame).toMatchObject({
+      params: {
+        sessionId: "freehand-session-1",
+        text: "steer mid-turn",
+        mode: "steer",
+      },
+    })
+  })
+
+  test("reports ACP queue ids and mirrors edits and withdrawals through the live worker", async () => {
+    const mock = createMockBifrost()
+    const harness = createHarness(mock, {
+      onPrompt: async (control) => {
+        await new Promise<void>((resolveDelay) => {
+          setTimeout(resolveDelay, 320)
+        })
+        control.replyPrompt({ stopReason: "end_turn" })
+      },
+    })
+    const controls: AgentExecutionControls = {
+      emit: () => undefined,
+      onStatus: () => undefined,
+      onTurnStart: () => undefined,
+      onTurnResolved: () => undefined,
+      recordAssistantMessage: () => undefined,
+      saveCheckpoint: () => undefined,
+      recordToolResult: () => undefined,
+    }
+    let consumed = false
+    const reports: Array<{ readonly id: string; readonly result: unknown }> = []
+    let liveControl: unknown
+    const runPromise = harness.engine.run({
+      runId: "run-mirror",
+      model: modelForTest(),
+      messages: [Message.user("original prompt")],
+      maxTurns: 1,
+      toolDefinitions: [],
+      allowedToolNames: new Set(),
+      signal: new AbortController().signal,
+      consumeSteeringEntries: () => {
+        if (consumed) return []
+        consumed = true
+        return [{ id: "host-queue-1", text: "queued steer" }]
+      },
+      reportSteeringResult: (id, result) => {
+        reports.push({ id, result })
+      },
+      registerLiveQueue: (control) => {
+        if (control !== null) liveControl = control
+      },
+    }, controls)
+    const deadline = Date.now() + 3000
+    while (reports.length === 0 && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 15))
+    }
+    expect(reports).toEqual([{ id: "host-queue-1", result: { status: "queued", acpQueueId: "acp-q-1" } }])
+    const control = liveControl as {
+      readonly edit: (queueId: string, text: string, mode?: "steer" | "queue") => Promise<void>
+      readonly withdraw: (queueId: string) => Promise<void>
+    }
+    expect(control).toBeDefined()
+    await control.edit("acp-q-1", "edited steer", "steer")
+    await control.withdraw("acp-q-1")
+    await runPromise
+    const worker = harness.workers[0]
+    const editFrame = worker?.receivedFrames.find((frame) => frame.method === "openagent/session/queue_edit")
+    expect(editFrame).toMatchObject({
+      params: { sessionId: "freehand-session-1", queueId: "acp-q-1", text: "edited steer", mode: "steer" },
+    })
+    const withdrawFrame = worker?.receivedFrames.find((frame) => frame.method === "openagent/session/queue_withdraw")
+    expect(withdrawFrame).toMatchObject({ params: { sessionId: "freehand-session-1", queueId: "acp-q-1" } })
+  })
+
+  test("re-pins the live model through bridge re-authorization and configure", async () => {
+    const mock = createMockBifrost()
+    const harness = createHarness(mock, {
+      onPrompt: async (control) => {
+        await new Promise<void>((resolveDelay) => {
+          setTimeout(resolveDelay, 180)
+        })
+        control.replyPrompt({ stopReason: "end_turn" })
+      },
+    })
+    const engine = createFreehandExecutionEngine({
+      ...harness.options,
+      resolveModelRepin: async () => ({
+        snapshot: {
+          pricingVersion: "2026-12-14-v1",
+          providerId: "openai",
+          pinnedModel: "gpt-6.2-sol",
+          contextWindow: 8_000,
+          maxOutputTokens: 1_000,
+          inputRate: 3_000_000,
+          outputRate: 12_000_000,
+        },
+      }),
+    })
+    const controls: AgentExecutionControls = {
+      emit: () => undefined,
+      onStatus: () => undefined,
+      onTurnStart: () => undefined,
+      onTurnResolved: () => undefined,
+      recordAssistantMessage: () => undefined,
+      saveCheckpoint: () => undefined,
+      recordToolResult: () => undefined,
+    }
+    let repinControl: { readonly repin: (model: string, reasoningEffort?: string) => Promise<void> } | undefined
+    const runPromise = engine.run({
+      runId: "run-repin",
+      model: modelForTest(),
+      messages: [Message.user("original prompt")],
+      maxTurns: 1,
+      toolDefinitions: [],
+      allowedToolNames: new Set(),
+      signal: new AbortController().signal,
+      registerModelRepin: (control) => {
+        if (control !== null) repinControl = control
+      },
+    }, controls)
+    const deadline = Date.now() + 3000
+    while (repinControl === undefined && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10))
+    }
+    expect(repinControl).toBeDefined()
+    await repinControl?.repin("gpt-6.2-sol", "high")
+    await runPromise
+    expect(harness.bridge()?.grant.pinnedModel).toBe("gpt-6.2-sol")
+    expect(harness.bridge()?.ledger.snapshot.inputRate).toBe(3_000_000)
+    const worker = harness.workers[0]
+    const configureFrame = worker?.receivedFrames.find((frame) => frame.method === "openagent/session/configure")
+    expect(configureFrame).toMatchObject({
+      params: { sessionId: "freehand-session-1", model: "gpt-6.2-sol", reasoningEffort: "high" },
+    })
+    const params = configureFrame?.params as { readonly bridgeGrant?: unknown } | undefined
+    expect(typeof params?.bridgeGrant).toBe("string")
+    expect(String(params?.bridgeGrant).length).toBe(43)
+  })
+})

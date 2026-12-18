@@ -2,11 +2,15 @@ import { sendError, sendJson } from "../http/respond.ts"
 import { WorkspaceFileError, type WorkspaceFiles } from "./files.ts"
 import { GitError, type WorkspaceGit } from "./git.ts"
 import { ChangesError, type WorkspaceChanges } from "./changes.ts"
+import { PreviewError, type PreviewOrigin } from "./preview.ts"
+import { PrError, type WorkspacePr } from "./pr.ts"
 
 export interface WorkspaceRouteDependencies {
   readonly files?: WorkspaceFiles
   readonly git?: WorkspaceGit
+  readonly pr?: WorkspacePr
   readonly changes?: WorkspaceChanges
+  readonly preview?: PreviewOrigin
   readonly authorizeGit?: (request: { readonly operation: string; readonly detail: string }) => Promise<boolean> | boolean
 }
 
@@ -25,10 +29,22 @@ export const handleWorkspaceRoutes = async (
   corsHeaders: Record<string, string>,
   deps: WorkspaceRouteDependencies,
 ): Promise<Response | null> => {
-  if (!url.pathname.startsWith("/v1/workspace/")) {
+  if (!url.pathname.startsWith("/v1/workspace/") && url.pathname !== "/v1/preview/tickets") {
     return null
   }
   try {
+    const authorize = async (operation: string, detail: string): Promise<boolean> => {
+      if (deps.authorizeGit === undefined) return false
+      try {
+        return await deps.authorizeGit({ operation, detail })
+      } catch {
+        return false
+      }
+    }
+    const requireWrite = async (operation: string, detail: string): Promise<Response | null> => {
+      if (await authorize(operation, detail)) return null
+      return sendError(403, "GIT_APPROVAL_REQUIRED", "Git write operation requires approval", corsHeaders)
+    }
     if (deps.files !== undefined) {
       if (url.pathname === "/v1/workspace/files/tree" && request.method === "GET") {
         const depthRaw = parseOptionalInt(url.searchParams.get("depth"))
@@ -68,6 +84,23 @@ export const handleWorkspaceRoutes = async (
         const matches = deps.files.search(query, limit ?? 50)
         return sendJson(200, { matches }, corsHeaders)
       }
+    }
+
+    if (url.pathname === "/v1/preview/tickets" && request.method === "POST") {
+      if (deps.preview === undefined) {
+        return sendError(503, "PREVIEW_UNAVAILABLE", "Preview origin is not configured", corsHeaders)
+      }
+      const payload = await request.json().catch(() => null) as Record<string, unknown> | null
+      if (payload === null || typeof payload !== "object" || Object.keys(payload).some((key) => key !== "port" && key !== "viewport") ||
+        typeof payload.port !== "number" || !Number.isSafeInteger(payload.port) ||
+        (payload.viewport !== undefined && payload.viewport !== "desktop" && payload.viewport !== "mobile")) {
+        return sendError(400, "INVALID_REQUEST", "port and optional viewport are required", corsHeaders)
+      }
+      const ticket = deps.preview.issueTicket(
+        payload.port,
+        payload.viewport === "mobile" ? "mobile" : "desktop",
+      )
+      return sendJson(201, ticket, corsHeaders)
     }
 
     if (deps.changes !== undefined) {
@@ -111,18 +144,6 @@ export const handleWorkspaceRoutes = async (
 
     if (deps.git !== undefined) {
       const git = deps.git
-      const authorize = async (operation: string, detail: string): Promise<boolean> => {
-        if (deps.authorizeGit === undefined) return false
-        try {
-          return await deps.authorizeGit({ operation, detail })
-        } catch {
-          return false
-        }
-      }
-      const requireWrite = async (operation: string, detail: string): Promise<Response | null> => {
-        if (await authorize(operation, detail)) return null
-        return sendError(403, "GIT_APPROVAL_REQUIRED", "Git write operation requires approval", corsHeaders)
-      }
       if (url.pathname === "/v1/workspace/git/status" && request.method === "GET") {
         return sendJson(200, await git.status(), corsHeaders)
       }
@@ -143,6 +164,67 @@ export const handleWorkspaceRoutes = async (
       }
       if (url.pathname === "/v1/workspace/git/branches" && request.method === "GET") {
         return sendJson(200, { branches: await git.branches() }, corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/fetch" && request.method === "POST") {
+        const denied = await requireWrite("fetch", "fetch origin")
+        if (denied !== null) return denied
+        return sendJson(200, await git.fetch(), corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/pull" && request.method === "POST") {
+        const denied = await requireWrite("pull", "fast-forward pull")
+        if (denied !== null) return denied
+        return sendJson(200, await git.pull(), corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/stash" && request.method === "GET") {
+        return sendJson(200, { stashes: await git.stashList() }, corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/stash" && request.method === "POST") {
+        const payload = await request.json().catch(() => null) as Record<string, unknown> | null
+        if (payload === null || typeof payload !== "object" ||
+          Object.keys(payload).some((key) => key !== "message") ||
+          (payload.message !== undefined && typeof payload.message !== "string")) {
+          return sendError(400, "INVALID_REQUEST", "message must be a string", corsHeaders)
+        }
+        const denied = await requireWrite("stash-push", "stash working changes")
+        if (denied !== null) return denied
+        return sendJson(200, await git.stashPush(payload.message as string | undefined), corsHeaders)
+      }
+      if ((url.pathname === "/v1/workspace/git/stash/apply" || url.pathname === "/v1/workspace/git/stash/drop") &&
+        request.method === "POST") {
+        const payload = await request.json().catch(() => null) as Record<string, unknown> | null
+        if (payload === null || typeof payload !== "object" ||
+          Object.keys(payload).some((key) => key !== "index") || typeof payload.index !== "number") {
+          return sendError(400, "INVALID_REQUEST", "index number is required", corsHeaders)
+        }
+        const operation = url.pathname.endsWith("/apply") ? "stash-apply" : "stash-drop"
+        const denied = await requireWrite(operation, `${operation} stash@${payload.index}`)
+        if (denied !== null) return denied
+        return sendJson(200, operation === "stash-apply"
+          ? await git.stashApply(payload.index)
+          : await git.stashDrop(payload.index), corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/worktrees" && request.method === "GET") {
+        return sendJson(200, { worktrees: await git.worktrees() }, corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/worktrees" && request.method === "POST") {
+        const payload = await request.json().catch(() => null) as Record<string, unknown> | null
+        if (payload === null || typeof payload !== "object" ||
+          Object.keys(payload).some((key) => key !== "branch") || typeof payload.branch !== "string") {
+          return sendError(400, "INVALID_REQUEST", "branch string is required", corsHeaders)
+        }
+        const denied = await requireWrite("worktree-add", "add git worktree")
+        if (denied !== null) return denied
+        return sendJson(201, { worktree: await git.addWorktree(payload.branch) }, corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/git/worktrees/remove" && request.method === "POST") {
+        const payload = await request.json().catch(() => null) as Record<string, unknown> | null
+        if (payload === null || typeof payload !== "object" ||
+          Object.keys(payload).some((key) => key !== "branch") || typeof payload.branch !== "string") {
+          return sendError(400, "INVALID_REQUEST", "branch string is required", corsHeaders)
+        }
+        const denied = await requireWrite("worktree-remove", "remove git worktree")
+        if (denied !== null) return denied
+        return sendJson(200, await git.removeWorktree(payload.branch), corsHeaders)
       }
       if (url.pathname === "/v1/workspace/git/stage" || url.pathname === "/v1/workspace/git/unstage") {
         if (request.method !== "POST") {
@@ -180,6 +262,44 @@ export const handleWorkspaceRoutes = async (
         return sendJson(200, await git.push(payload.branch), corsHeaders)
       }
     }
+    if (deps.pr !== undefined) {
+      const pr = deps.pr
+      if (url.pathname === "/v1/workspace/pr" && request.method === "GET") {
+        const limit = parseOptionalInt(url.searchParams.get("limit"))
+        if (limit === "invalid") {
+          return sendError(400, "INVALID_REQUEST", "limit must be a positive integer", corsHeaders)
+        }
+        return sendJson(200, { pullRequests: await pr.list(limit ?? 20) }, corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/pr/current" && request.method === "GET") {
+        return sendJson(200, { pullRequest: await pr.current() }, corsHeaders)
+      }
+      if (url.pathname === "/v1/workspace/pr" && request.method === "POST") {
+        const payload = await request.json().catch(() => null) as Record<string, unknown> | null
+        if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+          return sendError(400, "INVALID_REQUEST", "Pull request body must be a JSON object", corsHeaders)
+        }
+        const allowed = new Set(["title", "body", "base", "head", "draft"])
+        const unknown = Object.keys(payload).find((key) => !allowed.has(key))
+        if (unknown !== undefined) {
+          return sendError(400, "INVALID_REQUEST", `Unknown field: ${unknown}`, corsHeaders)
+        }
+        const head = typeof payload.head === "string" ? payload.head.slice(0, 80) : ""
+        const denied = await requireWrite(
+          "pr-create",
+          head.length > 0 ? `create pull request from ${head}` : "create pull request",
+        )
+        if (denied !== null) return denied
+        const created = await pr.create({
+          title: payload.title as string,
+          ...(payload.body !== undefined ? { body: payload.body as string } : {}),
+          ...(payload.base !== undefined ? { base: payload.base as string } : {}),
+          ...(payload.head !== undefined ? { head: payload.head as string } : {}),
+          ...(payload.draft !== undefined ? { draft: payload.draft as boolean } : {}),
+        })
+        return sendJson(201, created, corsHeaders)
+      }
+    }
     return sendError(404, "NOT_FOUND", "Workspace route not found", corsHeaders)
   } catch (error: unknown) {
     if (error instanceof WorkspaceFileError) {
@@ -190,6 +310,12 @@ export const handleWorkspaceRoutes = async (
     }
     if (error instanceof ChangesError) {
       return sendError(error.status, error.code, error.message, corsHeaders, error.details)
+    }
+    if (error instanceof PreviewError) {
+      return sendError(error.status, error.code, error.message, corsHeaders)
+    }
+    if (error instanceof PrError) {
+      return sendError(error.status, error.code, error.message, corsHeaders)
     }
     throw error
   }

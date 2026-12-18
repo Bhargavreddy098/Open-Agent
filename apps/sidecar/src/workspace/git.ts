@@ -5,8 +5,8 @@
 //! option injection are impossible through this API.
 
 import { execFile } from "node:child_process"
-import { existsSync, lstatSync, realpathSync } from "node:fs"
-import { isAbsolute, relative, resolve, sep } from "node:path"
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 
 const GIT_TIMEOUT_MS = 15_000
 const MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -49,8 +49,16 @@ export interface GitBranch {
   readonly current: boolean
 }
 
+export interface GitWorktree {
+  readonly branch: string | null
+  readonly current: boolean
+  readonly detached: boolean
+  readonly prunable: boolean
+}
+
 export interface WorkspaceGitOptions {
   readonly repoPath: string
+  readonly worktreesRoot?: string
 }
 
 export interface WorkspaceGit {
@@ -63,6 +71,15 @@ export interface WorkspaceGit {
   commit(message: string): Promise<{ readonly hash: string; readonly output: string }>
   push(branch: string): Promise<{ readonly branch: string; readonly output: string }>
   revertFile(path: string): Promise<{ readonly reverted: string }>
+  fetch(): Promise<{ readonly output: string }>
+  pull(): Promise<{ readonly output: string }>
+  stashList(): Promise<ReadonlyArray<{ readonly index: number; readonly message: string }>>
+  stashPush(message?: string): Promise<{ readonly output: string }>
+  stashApply(index: number): Promise<{ readonly output: string }>
+  stashDrop(index: number): Promise<{ readonly output: string }>
+  worktrees(): Promise<ReadonlyArray<GitWorktree>>
+  addWorktree(branch: string): Promise<GitWorktree>
+  removeWorktree(branch: string): Promise<{ readonly removed: string }>
 }
 
 export class GitError extends Error {
@@ -176,6 +193,67 @@ export const createWorkspaceGit = (options: WorkspaceGitOptions): WorkspaceGit =
     }
     return normalized
   }
+
+  const worktreesRootPath = (): string => {
+    if (options.worktreesRoot === undefined) {
+      throw new GitError(503, "GIT_WORKTREE_UNAVAILABLE", "Worktrees are not configured")
+    }
+    const rawRoot = resolve(options.worktreesRoot)
+    if (existsSync(rawRoot)) {
+      const stat = lstatSync(rawRoot)
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new GitError(400, "GIT_WORKTREE_DENIED", "Worktree root must be a physical directory")
+      }
+      return realpathSync(rawRoot)
+    }
+    mkdirSync(rawRoot, { recursive: true })
+    return realpathSync(rawRoot)
+  }
+
+  const worktreeEntries = async (): Promise<Array<{
+    readonly path: string
+    readonly branch: string | null
+    readonly detached: boolean
+    readonly prunable: boolean
+  }>> => {
+    const { stdout } = await runGit(canonicalRoot, ["worktree", "list", "--porcelain"])
+    const entries: Array<{ readonly path: string; readonly branch: string | null; readonly detached: boolean; readonly prunable: boolean }> = []
+    for (const block of stdout.split(/\r?\n\r?\n/)) {
+      let path = ""
+      let branch: string | null = null
+      let detached = false
+      let prunable = false
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith("worktree ")) path = line.slice("worktree ".length)
+        else if (line.startsWith("branch ")) {
+          const ref = line.slice("branch ".length)
+          branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref
+        } else if (line === "detached") detached = true
+        else if (line.startsWith("prunable")) prunable = true
+      }
+      if (path.length > 0) entries.push({ path, branch, detached, prunable })
+    }
+    return entries
+  }
+
+  const samePhysicalPath = (candidate: string): boolean => {
+    if (existsSync(candidate)) {
+      return realpathSync(candidate) === canonicalRoot
+    }
+    return resolve(candidate) === canonicalRoot
+  }
+
+  const publicWorktree = (entry: {
+    readonly path: string
+    readonly branch: string | null
+    readonly detached: boolean
+    readonly prunable: boolean
+  }): GitWorktree => ({
+    branch: entry.branch,
+    current: samePhysicalPath(entry.path),
+    detached: entry.detached,
+    prunable: entry.prunable,
+  })
 
   return {
     status: async () => {
@@ -312,6 +390,97 @@ export const createWorkspaceGit = (options: WorkspaceGitOptions): WorkspaceGit =
       const path = confinePath(rawPath)
       await runGit(canonicalRoot, ["restore", "--source=HEAD", "--staged", "--worktree", "--", path])
       return { reverted: path }
+    },
+
+    fetch: async () => {
+      const { stdout, stderr } = await runGit(canonicalRoot, ["fetch", "--prune", "origin"])
+      return { output: sanitizeOutput(`${stdout}${stderr}`) }
+    },
+
+    pull: async () => {
+      const { stdout, stderr } = await runGit(canonicalRoot, ["pull", "--ff-only"])
+      return { output: sanitizeOutput(`${stdout}${stderr}`) }
+    },
+
+    stashList: async () => {
+      const { stdout } = await runGit(canonicalRoot, ["stash", "list", "--format=%gd%x1f%gs"])
+      return stdout.split(/\r?\n/).filter((line) => line.length > 0).map((line) => {
+        const [ref = "", message = ""] = line.split("\x1f")
+        const match = /stash@\{(\d+)\}/.exec(ref)
+        return { index: match?.[1] === undefined ? NaN : Number(match[1]), message }
+      }).filter((entry) => Number.isSafeInteger(entry.index))
+    },
+
+    stashPush: async (message) => {
+      const args = ["stash", "push"]
+      if (message !== undefined) {
+        if (typeof message !== "string" || message.trim().length === 0 || message.length > 200 ||
+          /[\u0000\r\n]/.test(message)) {
+          throw new GitError(400, "INVALID_REQUEST", "Stash message must be a single line of 1..200 characters")
+        }
+        args.push("-m", message.trim())
+      }
+      const { stdout, stderr } = await runGit(canonicalRoot, args)
+      return { output: sanitizeOutput(`${stdout}${stderr}`) }
+    },
+
+    stashApply: async (index) => {
+      if (!Number.isSafeInteger(index) || index < 0 || index > 99) {
+        throw new GitError(400, "INVALID_REQUEST", "Stash index must be 0..99")
+      }
+      const { stdout, stderr } = await runGit(canonicalRoot, ["stash", "apply", `stash@{${index}}`])
+      return { output: sanitizeOutput(`${stdout}${stderr}`) }
+    },
+
+    stashDrop: async (index) => {
+      if (!Number.isSafeInteger(index) || index < 0 || index > 99) {
+        throw new GitError(400, "INVALID_REQUEST", "Stash index must be 0..99")
+      }
+      const { stdout, stderr } = await runGit(canonicalRoot, ["stash", "drop", `stash@{${index}}`])
+      return { output: sanitizeOutput(`${stdout}${stderr}`) }
+    },
+
+    worktrees: async () => (await worktreeEntries()).map(publicWorktree),
+
+    addWorktree: async (rawBranch) => {
+      const branch = validateBranch(rawBranch)
+      const root = worktreesRootPath()
+      const entries = await worktreeEntries()
+      if (entries.some((entry) => entry.branch === branch)) {
+        throw new GitError(409, "GIT_WORKTREE_EXISTS", "Branch is already checked out in a worktree")
+      }
+      const dir = join(root, Buffer.from(branch, "utf8").toString("hex"))
+      if (!isInside(root, dir)) {
+        throw new GitError(400, "GIT_WORKTREE_DENIED", "Worktree path escapes the managed root")
+      }
+      if (existsSync(dir)) {
+        throw new GitError(409, "GIT_WORKTREE_EXISTS", "Worktree directory already exists")
+      }
+      await runGit(canonicalRoot, ["worktree", "add", "-b", branch, dir])
+      const created = (await worktreeEntries()).find((entry) => entry.branch === branch)
+      if (created === undefined) {
+        throw new GitError(500, "GIT_WORKTREE_FAILED", "Worktree was not registered after creation")
+      }
+      return publicWorktree(created)
+    },
+
+    removeWorktree: async (rawBranch) => {
+      const branch = validateBranch(rawBranch)
+      const root = worktreesRootPath()
+      const entries = await worktreeEntries()
+      const entry = entries.find((item) => item.branch === branch)
+      if (entry === undefined) {
+        throw new GitError(404, "GIT_WORKTREE_NOT_FOUND", "Worktree not found")
+      }
+      if (samePhysicalPath(entry.path)) {
+        throw new GitError(409, "GIT_WORKTREE_CURRENT", "Cannot remove the current worktree")
+      }
+      const candidate = resolve(entry.path)
+      if (!isInside(root, candidate)) {
+        throw new GitError(403, "GIT_WORKTREE_DENIED", "Only managed worktrees can be removed")
+      }
+      await runGit(canonicalRoot, ["worktree", "remove", "--", candidate])
+      return { removed: branch }
     },
   }
 }

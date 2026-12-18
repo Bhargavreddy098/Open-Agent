@@ -8,6 +8,7 @@ import {
   type StreamEvent,
   type ToolResultPart,
   type Usage,
+  type UserContentPart,
 } from "@openagent/ai"
 import {
   validateAndExecuteToolCall,
@@ -16,6 +17,7 @@ import {
   type ToolAuthorizationCheck,
 } from "./tools.ts"
 import type {
+  AgentContextEditedEvent,
   AgentRunActiveStatus,
   AgentToolResultEvent,
   AgentTurnFinishEvent,
@@ -31,6 +33,25 @@ import type {
  * composition time in `server.ts`; no request field, route or UI control
  * selects an engine.
  */
+export interface SteeringQueueEntry {
+  readonly id: string
+  readonly text: string
+}
+
+export type SteeringDeliveryResult =
+  | { readonly status: "started" }
+  | { readonly status: "queued"; readonly acpQueueId: string | null }
+  | { readonly status: "failed" }
+
+export interface LiveSteeringQueueControl {
+  edit(acpQueueId: string, text: string, mode?: "steer" | "queue"): Promise<void>
+  withdraw(acpQueueId: string): Promise<void>
+}
+
+export interface LiveModelRepinControl {
+  repin(model: string, reasoningEffort?: string): Promise<void>
+}
+
 export interface AgentExecutionRequest {
   readonly runId: string
   /** Host session row this run belongs to, when persisted. */
@@ -44,6 +65,12 @@ export interface AgentExecutionRequest {
   readonly signal: AbortSignal
   /** Host permission seam; absent means the registry allowlist is the only gate. */
   readonly authorizeToolCall?: ToolAuthorizationCheck
+  readonly consumeSteering?: () => ReadonlyArray<Message>
+  /** Ordered host steering entries with persistence ids for live ACP queue mirroring. */
+  readonly consumeSteeringEntries?: () => ReadonlyArray<SteeringQueueEntry>
+  readonly reportSteeringResult?: (id: string, result: SteeringDeliveryResult) => void
+  readonly registerLiveQueue?: (control: LiveSteeringQueueControl | null) => void
+  readonly registerModelRepin?: (control: LiveModelRepinControl | null) => void
 }
 
 export interface AgentTurnCheckpoint {
@@ -157,6 +184,75 @@ export const reconstructAssistantMessage = (parts: {
   return Message.assistant(content)
 }
 
+const IMAGE_REMOVED_TEXT =
+  "[harness] an attached image was removed because the API rejected it as invalid image data]"
+
+const IMAGE_REJECTION_PATTERN =
+  /input_image image_url normalization error|\binvalid_image(?:_[a-z]+)?\b|\binvalid image\b|\bimage data\b.*\b(?:invalid|valid image|decode)\b/i
+
+const providerErrorText = (error: unknown): string => {
+  const parts: Array<string> = []
+  if (error instanceof Error) {
+    parts.push(error.message)
+    const record = error as unknown as Record<string, unknown>
+    if (typeof record["code"] === "string") parts.push(record["code"])
+    if (typeof record["reason"] === "string") parts.push(record["reason"])
+  } else if (typeof error === "string") {
+    parts.push(error)
+  }
+  return parts.join(" ").slice(0, 2000)
+}
+
+const providerErrorStatus = (error: unknown): number | undefined => {
+  if (typeof error !== "object" || error === null) return undefined
+  const status = (error as { readonly status?: unknown }).status
+  return typeof status === "number" && Number.isInteger(status) ? status : undefined
+}
+
+export const isImageRejectionError = (error: unknown): boolean => {
+  const text = providerErrorText(error)
+  if (IMAGE_REJECTION_PATTERN.test(text)) return true
+  const status = providerErrorStatus(error)
+  return (status === 400 || status === 422) && /\b(?:image|vision|multimodal)\b/i.test(text)
+}
+
+const countMediaParts = (messages: ReadonlyArray<Message>): number => {
+  let total = 0
+  for (const message of messages) {
+    if (message.role === "tool") continue
+    for (const part of message.content) {
+      if (part.type === "media") total += 1
+    }
+  }
+  return total
+}
+
+export const stripImageParts = (
+  messages: ReadonlyArray<Message>,
+): { readonly messages: Array<Message>; readonly removed: number } => {
+  let removed = 0
+  const next = messages.map((message): Message => {
+    if (message.role === "user") {
+      const content = message.content.map((part): UserContentPart => {
+        if (part.type !== "media") return part
+        removed += 1
+        return { type: "text", text: IMAGE_REMOVED_TEXT }
+      })
+      return { ...message, content }
+    }
+    if (message.role === "assistant") {
+      const content = message.content.map((part): AssistantContentPart => {
+        if (part.type !== "media") return part
+        removed += 1
+        return { type: "text", text: IMAGE_REMOVED_TEXT }
+      })
+      return { ...message, content }
+    }
+    return message
+  })
+  return { messages: next, removed }
+}
+
 export interface SdkExecutionEngineOptions {
   readonly client: AIClient
   readonly toolRegistry: AgentToolRegistry
@@ -190,6 +286,10 @@ export const createSdkExecutionEngine = (
 
         currentTurn += 1
         controls.onStatus("running_model")
+        const steered = request.consumeSteering?.() ?? []
+        if (steered.length > 0) {
+          conversationMessages.push(...steered)
+        }
         controls.onTurnStart(currentTurn)
         const turnStartEvent: AgentTurnStartEvent = {
           type: "turn-start",
@@ -198,82 +298,118 @@ export const createSdkExecutionEngine = (
         }
         controls.emit("turn-start", turnStartEvent)
 
-        const textBuffers = new Map<string, string>()
-        const textOrder: Array<string> = []
-        const reasoningBuffers = new Map<string, string>()
-        const reasoningOrder: Array<string> = []
-        const mediaAssets: Array<MediaAsset> = []
-        const streamedToolCalls: Array<Extract<StreamEvent, { readonly type: "tool-call" }>> = []
+        let textBuffers = new Map<string, string>()
+        let textOrder: Array<string> = []
+        let reasoningBuffers = new Map<string, string>()
+        let reasoningOrder: Array<string> = []
+        let mediaAssets: Array<MediaAsset> = []
+        let streamedToolCalls: Array<Extract<StreamEvent, { readonly type: "tool-call" }>> = []
 
         let turnFinish: AgentTurnFinishEvent["finish"] | undefined
         let turnUsage: Usage | undefined
         let turnExplicitMessage: AssistantMessage | undefined
 
-        const modelStream = client.stream(
-          {
-            model: request.model,
-            messages: conversationMessages,
-            ...(request.system !== undefined ? { system: request.system } : {}),
-            ...(request.toolDefinitions.length > 0 ? { tools: request.toolDefinitions } : {}),
-          },
-          { signal: request.signal },
-        )
+        while (true) {
+          textBuffers = new Map<string, string>()
+          textOrder = []
+          reasoningBuffers = new Map<string, string>()
+          reasoningOrder = []
+          mediaAssets = []
+          streamedToolCalls = []
+          turnFinish = undefined
+          turnUsage = undefined
+          turnExplicitMessage = undefined
+          try {
+            const modelStream = client.stream(
+              {
+                model: request.model,
+                messages: conversationMessages,
+                ...(request.system !== undefined ? { system: request.system } : {}),
+                ...(request.toolDefinitions.length > 0 ? { tools: request.toolDefinitions } : {}),
+              },
+              { signal: request.signal },
+            )
 
-        for await (const event of modelStream) {
-          if (request.signal.aborted) {
+            for await (const event of modelStream) {
+              if (request.signal.aborted) {
+                break
+              }
+
+              switch (event.type) {
+                case "text-start":
+                  if (!textBuffers.has(event.id)) {
+                    textBuffers.set(event.id, "")
+                    textOrder.push(event.id)
+                  }
+                  break
+                case "text-delta":
+                  if (!textBuffers.has(event.id)) {
+                    textBuffers.set(event.id, "")
+                    textOrder.push(event.id)
+                  }
+                  textBuffers.set(event.id, (textBuffers.get(event.id) ?? "") + event.text)
+                  break
+                case "reasoning-start":
+                  if (!reasoningBuffers.has(event.id)) {
+                    reasoningBuffers.set(event.id, "")
+                    reasoningOrder.push(event.id)
+                  }
+                  break
+                case "reasoning-delta":
+                  if (!reasoningBuffers.has(event.id)) {
+                    reasoningBuffers.set(event.id, "")
+                    reasoningOrder.push(event.id)
+                  }
+                  reasoningBuffers.set(
+                    event.id,
+                    (reasoningBuffers.get(event.id) ?? "") + event.text,
+                  )
+                  break
+                case "media":
+                  mediaAssets.push(event.asset)
+                  break
+                case "tool-call":
+                  streamedToolCalls.push(event)
+                  break
+                case "finish":
+                  turnFinish = event.finish
+                  turnUsage = event.usage
+                  turnExplicitMessage = event.message
+                  continue
+                default:
+                  break
+              }
+
+              controls.emit(event.type, {
+                ...event,
+                runId: request.runId,
+                turn: currentTurn,
+              })
+            }
             break
+          } catch (error) {
+            if (request.signal.aborted) break
+            if (!isImageRejectionError(error)) throw error
+            const imagesBefore = countMediaParts(conversationMessages)
+            if (imagesBefore === 0) throw error
+            const stripped = stripImageParts(conversationMessages)
+            if (stripped.removed === 0) throw error
+            conversationMessages.splice(0, conversationMessages.length, ...stripped.messages)
+            const edited: AgentContextEditedEvent = {
+              type: "context-edited",
+              runId: request.runId,
+              turn: currentTurn,
+              phase: "accepted",
+              when: "image rejection",
+              itemsBefore: conversationMessages.length,
+              itemsAfter: conversationMessages.length,
+              imagesBefore,
+              imagesAfter: Math.max(0, imagesBefore - stripped.removed),
+              viewedImages: 0,
+              errorSummary: providerErrorText(error),
+            }
+            controls.emit("context-edited", edited)
           }
-
-          switch (event.type) {
-            case "text-start":
-              if (!textBuffers.has(event.id)) {
-                textBuffers.set(event.id, "")
-                textOrder.push(event.id)
-              }
-              break
-            case "text-delta":
-              if (!textBuffers.has(event.id)) {
-                textBuffers.set(event.id, "")
-                textOrder.push(event.id)
-              }
-              textBuffers.set(event.id, (textBuffers.get(event.id) ?? "") + event.text)
-              break
-            case "reasoning-start":
-              if (!reasoningBuffers.has(event.id)) {
-                reasoningBuffers.set(event.id, "")
-                reasoningOrder.push(event.id)
-              }
-              break
-            case "reasoning-delta":
-              if (!reasoningBuffers.has(event.id)) {
-                reasoningBuffers.set(event.id, "")
-                reasoningOrder.push(event.id)
-              }
-              reasoningBuffers.set(
-                event.id,
-                (reasoningBuffers.get(event.id) ?? "") + event.text,
-              )
-              break
-            case "media":
-              mediaAssets.push(event.asset)
-              break
-            case "tool-call":
-              streamedToolCalls.push(event)
-              break
-            case "finish":
-              turnFinish = event.finish
-              turnUsage = event.usage
-              turnExplicitMessage = event.message
-              continue
-            default:
-              break
-          }
-
-          controls.emit(event.type, {
-            ...event,
-            runId: request.runId,
-            turn: currentTurn,
-          })
         }
 
         if (request.signal.aborted) {

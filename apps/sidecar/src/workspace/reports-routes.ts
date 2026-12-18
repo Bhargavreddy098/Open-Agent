@@ -1,5 +1,6 @@
 import { sendError, sendJson } from "../http/respond.ts"
 import type { LifecycleStore } from "../sessions/store.ts"
+import type { DoctorService } from "./doctor.ts"
 import {
   buildDiagnosticsReport,
   computeUsageStats,
@@ -11,16 +12,26 @@ export interface ReportsRouteDependencies {
   readonly lifecycle: LifecycleStore
   readonly startedAt: number
   readonly getPort?: () => number
+  readonly doctor?: DoctorService
 }
 
-export const handleReportsRoutes = (
+export const handleReportsRoutes = async (
   request: Request,
   url: URL,
   corsHeaders: Record<string, string>,
   deps: ReportsRouteDependencies,
-): Response | null => {
+): Promise<Response | null> => {
   if (request.method === "GET" && url.pathname === "/v1/stats/usage") {
     return sendJson(200, computeUsageStats(deps.lifecycle), corsHeaders)
+  }
+  if (url.pathname === "/v1/doctor") {
+    if (request.method !== "GET") {
+      return sendError(405, "METHOD_NOT_ALLOWED", "Use GET for service doctor", corsHeaders)
+    }
+    if (deps.doctor === undefined) {
+      return sendError(503, "DOCTOR_UNAVAILABLE", "Service doctor is not configured", corsHeaders)
+    }
+    return sendJson(200, await deps.doctor.report(), corsHeaders)
   }
   if (request.method === "GET" && url.pathname === "/v1/diagnostics") {
     const uptimeMs = Math.max(0, Date.now() - deps.startedAt)

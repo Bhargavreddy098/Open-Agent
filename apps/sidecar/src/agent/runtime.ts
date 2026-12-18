@@ -7,6 +7,9 @@ import {
 import { TOOL_PERMISSION_VERSION, type PermissionEngine } from "../permissions/index.ts"
 import {
   mergeUsage,
+  type LiveModelRepinControl,
+  type LiveSteeringQueueControl,
+  type SteeringDeliveryResult,
   type AgentExecutionEngine,
 } from "./engine.ts"
 import {
@@ -22,6 +25,13 @@ import {
 } from "./types.ts"
 import type { LifecycleStore } from "../sessions/store.ts"
 import type { SandboxManager } from "../sandbox/manager.ts"
+import {
+  SandboxError,
+  SandboxErrorCode,
+  type ApprovedWorkspaceApply,
+  type WorkspaceDiff,
+  type WorkspaceFileChange,
+} from "../sandbox/backend.ts"
 import type { WorkspaceSnapshotStore } from "../sessions/workspace-snapshots.ts"
 import { SidecarRequestError } from "../http/errors.ts"
 import { formatSseFrame, normalizeSseError, type SidecarSseError } from "../http/sse.ts"
@@ -30,15 +40,25 @@ const MAX_TERMINAL_STATUS_CACHE = 256
 
 interface ActiveAgentRun {
   readonly runId: string
+  sessionId?: string
   status: AgentRunActiveStatus
   readonly abortController: AbortController
   abortCause?: "cancelled" | "timeout" | "disconnect"
   readonly completionPromise: Promise<void>
+  liveQueue?: LiveSteeringQueueControl | undefined
+  modelRepin?: LiveModelRepinControl | undefined
+  readonly steeringDispatched: Set<string>
+  readonly steeringQueueIds: Map<string, string | null>
 }
 
 export interface AgentRunSandbox {
   readonly manager: SandboxManager
   readonly workspacePath: string
+}
+
+export interface RuntimeSkillSource {
+  resolveForModel(): ReadonlyArray<{ readonly name: string; readonly description: string }>
+  load(name: string): { readonly name: string; readonly description: string; readonly body: string }
 }
 
 export interface AgentRunManagerOptions {
@@ -49,6 +69,7 @@ export interface AgentRunManagerOptions {
   readonly sandbox?: AgentRunSandbox
   readonly permissions?: PermissionEngine
   readonly workspaceSnapshots?: WorkspaceSnapshotStore
+  readonly skills?: RuntimeSkillSource
 }
 
 export interface StartAgentRunOptions {
@@ -78,6 +99,7 @@ export class AgentRunManager {
   private readonly sandbox: AgentRunSandbox | undefined
   private readonly permissions: PermissionEngine | undefined
   private readonly workspaceSnapshots: WorkspaceSnapshotStore | undefined
+  private readonly skills: RuntimeSkillSource | undefined
 
   constructor(options: AgentRunManagerOptions) {
     this.lifecycle = options.lifecycle
@@ -87,6 +109,7 @@ export class AgentRunManager {
     this.sandbox = options.sandbox
     this.permissions = options.permissions
     this.workspaceSnapshots = options.workspaceSnapshots
+    this.skills = options.skills
   }
 
   get activeRunCount(): number {
@@ -163,6 +186,81 @@ export class AgentRunManager {
     }
   }
 
+  private findActiveSessionRun(sessionId: string): ActiveAgentRun | undefined {
+    for (const active of this.activeRuns.values()) {
+      if (active.sessionId === sessionId) return active
+    }
+    return undefined
+  }
+
+  async repinLiveModel(sessionId: string, model: string, reasoningEffort?: string): Promise<"repinned" | "none"> {
+    if (typeof model !== "string" || model.trim().length === 0 || model.trim().length > 200) {
+      throw new SidecarRequestError(400, "INVALID_REQUEST", "Model must be a bounded non-empty string")
+    }
+    if (
+      reasoningEffort !== undefined
+      && (typeof reasoningEffort !== "string" || reasoningEffort.trim().length === 0 || reasoningEffort.trim().length > 32)
+    ) {
+      throw new SidecarRequestError(400, "INVALID_REQUEST", "Reasoning effort must be a bounded non-empty string")
+    }
+    const active = this.findActiveSessionRun(sessionId)
+    const control = active?.modelRepin
+    if (active === undefined || control === undefined) return "none"
+    try {
+      await control.repin(model.trim(), reasoningEffort === undefined ? undefined : reasoningEffort.trim())
+      return "repinned"
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "unknown error"
+      console.error(`Live model re-pin failed for session ${sessionId}: ${message.slice(0, 160)}`)
+      throw new SidecarRequestError(409, "MODEL_REPIN_REJECTED", "The live Freehand session rejected the model switch")
+    }
+  }
+
+  async mirrorQueueEdit(
+    sessionId: string,
+    id: string,
+    text: string,
+    mode?: "steer" | "queue",
+  ): Promise<"mirrored" | "none"> {
+    const active = this.findActiveSessionRun(sessionId)
+    const control = active?.liveQueue
+    const acpQueueId = active?.steeringQueueIds.get(id)
+    if (active === undefined || control === undefined || acpQueueId === undefined || acpQueueId === null) {
+      return "none"
+    }
+    try {
+      await control.edit(acpQueueId, text, mode)
+      return "mirrored"
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "unknown error"
+      if (/already|read|delivered|unknown|not found|no active/i.test(message)) {
+        this.lifecycle?.settleQueuedMessage(sessionId, id, "delivered")
+        active.steeringQueueIds.delete(id)
+      }
+      throw new SidecarRequestError(409, "QUEUE_MIRROR_REJECTED", "The live Freehand queue rejected the edit")
+    }
+  }
+
+  async mirrorQueueWithdraw(sessionId: string, id: string): Promise<"mirrored" | "none"> {
+    const active = this.findActiveSessionRun(sessionId)
+    const control = active?.liveQueue
+    const acpQueueId = active?.steeringQueueIds.get(id)
+    if (active === undefined || control === undefined || acpQueueId === undefined || acpQueueId === null) {
+      return "none"
+    }
+    try {
+      await control.withdraw(acpQueueId)
+      return "mirrored"
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "unknown error"
+      if (/already|read|delivered|unknown|not found|no active/i.test(message)) {
+        this.lifecycle?.settleQueuedMessage(sessionId, id, "delivered")
+        active.steeringQueueIds.delete(id)
+      }
+      throw new SidecarRequestError(409, "QUEUE_MIRROR_REJECTED", "The live Freehand queue rejected the withdrawal")
+    }
+  }
+
   startRun(options: StartAgentRunOptions): {
     readonly runId: string
     readonly stream: ReadableStream<Uint8Array>
@@ -178,6 +276,37 @@ export class AgentRunManager {
     )
     const toolDefinitions = this.toolRegistry.toToolDefinitions(options.tools)
     const allowedToolNames = new Set(toolDefinitions.map((tool) => tool.name))
+    const skills = this.skills
+    let systemPrompt = options.system
+    if (skills !== undefined) {
+      const available = skills.resolveForModel()
+      if (available.length > 0) {
+        const indexLines = available.slice(0, 50)
+          .map((entry) => `- ${entry.name}: ${entry.description}`)
+          .join("\n")
+        const block = `Available skills (invoke with /skill <name>):\n${indexLines}`
+        systemPrompt = systemPrompt === undefined ? block : `${systemPrompt}\n\n${block}`
+      }
+    }
+    const expandUserText = (text: string): Message => {
+      const trimmed = text.trim()
+      if (!trimmed.startsWith("/skill")) return Message.user(text)
+      const match = /^\/skill\s+([a-z0-9][a-z0-9-]{0,63})(?:\s+([\s\S]*))?$/.exec(trimmed)
+      if (match === null) {
+        throw new SidecarRequestError(400, "INVALID_REQUEST", "Use /skill <name>")
+      }
+      if (skills === undefined) {
+        throw new SidecarRequestError(404, "SKILL_NOT_FOUND", "Skill not found or not trusted")
+      }
+      const loaded = skills.load(match[1] ?? "")
+      const args = (match[2] ?? "").trim()
+      const content = args.length > 0
+        ? `# Skill: ${loaded.name}\n\n${loaded.body}\n\nUser arguments: ${args}`
+        : `# Skill: ${loaded.name}\n\n${loaded.body}`
+      return Message.user(content)
+    }
+    const preparedMessages: ReadonlyArray<Message> = options.messages.map((message) =>
+      message.role === "user" ? expandUserText(Message.text(message)) : message)
 
     const abortController = new AbortController()
     let resolveCompletion!: () => void
@@ -190,10 +319,13 @@ export class AgentRunManager {
       status: "queued",
       abortController,
       completionPromise,
+      steeringDispatched: new Set(),
+      steeringQueueIds: new Map(),
     }
 
     const lifecycle = this.lifecycle
     let runScope: { readonly sessionId: string; readonly workspaceId: string } | undefined
+    let runMessages: ReadonlyArray<Message> = preparedMessages
     if (lifecycle) {
       const sessionId = options.sessionId ?? lifecycle.createSession("local").id
       const session = lifecycle.session(sessionId)
@@ -202,15 +334,23 @@ export class AgentRunManager {
         throw new SidecarRequestError(409, "SESSION_INACTIVE", "Session is not active")
       }
       runScope = { sessionId, workspaceId: session.workspaceId }
+      activeRun.sessionId = sessionId
       if (session.state === "starting") lifecycle.transitionSession(sessionId, "active")
+      const queued = lifecycle.queuedMessages(sessionId)
+      if (queued.length > 0) {
+        runMessages = [...preparedMessages, ...queued.map((entry) => expandUserText(entry.text))]
+      }
       const parameters = {
         model: options.model.id, provider: options.model.provider,
         maxTurns: effectiveMaxTurns, maxDurationMs: effectiveMaxDurationMs,
         tools: [...allowedToolNames],
       }
-      lifecycle.createRun(sessionId, runId, parameters, options.messages
+      lifecycle.createRun(sessionId, runId, parameters, runMessages
         .filter(message => message.role === "user" || message.role === "assistant")
         .map(message => ({ role: message.role, content: Message.text(message) })))
+      for (const entry of queued) {
+        lifecycle.settleQueuedMessage(sessionId, entry.id, "delivered")
+      }
       lifecycle.transition(runId, "queued")
     }
     this.activeRuns.set(runId, activeRun)
@@ -314,13 +454,51 @@ export class AgentRunManager {
               runId,
               ...(runScope !== undefined ? { sessionId: runScope.sessionId } : {}),
               model: options.model,
-              messages: options.messages,
-              ...(options.system !== undefined ? { system: options.system } : {}),
+              messages: runMessages,
+              ...(systemPrompt !== undefined ? { system: systemPrompt } : {}),
               maxTurns: effectiveMaxTurns,
               toolDefinitions,
               allowedToolNames,
               signal: abortController.signal,
               ...(authorizeToolCall !== undefined ? { authorizeToolCall } : {}),
+              ...(runScope !== undefined && lifecycle !== undefined
+                ? {
+                    consumeSteering: () => {
+                      const steering = lifecycle.queuedMessages(runScope.sessionId)
+                        .filter((entry) => entry.mode === "steer")
+                      const delivered: Array<Message> = []
+                      for (const entry of steering) {
+                        if (!lifecycle.settleQueuedMessage(runScope.sessionId, entry.id, "delivered")) continue
+                        delivered.push(expandUserText(entry.text))
+                      }
+                      return delivered
+                    },
+                    consumeSteeringEntries: () => {
+                      const entries = lifecycle.queuedMessages(runScope.sessionId)
+                        .filter((entry) => entry.mode === "steer" && !activeRun.steeringDispatched.has(entry.id))
+                      for (const entry of entries) activeRun.steeringDispatched.add(entry.id)
+                      return entries.map((entry) => ({ id: entry.id, text: entry.text }))
+                    },
+                    reportSteeringResult: (id: string, result: SteeringDeliveryResult) => {
+                      if (result.status === "started") {
+                        lifecycle.settleQueuedMessage(runScope.sessionId, id, "delivered")
+                        activeRun.steeringQueueIds.delete(id)
+                        return
+                      }
+                      if (result.status === "queued") {
+                        activeRun.steeringQueueIds.set(id, result.acpQueueId)
+                        return
+                      }
+                      activeRun.steeringQueueIds.delete(id)
+                    },
+                    registerLiveQueue: (control: LiveSteeringQueueControl | null) => {
+                      activeRun.liveQueue = control ?? undefined
+                    },
+                    registerModelRepin: (control: LiveModelRepinControl | null) => {
+                      activeRun.modelRepin = control ?? undefined
+                    },
+                  }
+                : {}),
             },
             {
               emit: (eventName, data) => {
@@ -414,6 +592,16 @@ export class AgentRunManager {
             }
           }
 
+          if (terminalStatus === "completed" || terminalStatus === "max_turns") {
+            const sessionId = activeRun.sessionId
+            if (lifecycle !== undefined && sessionId !== undefined) {
+              for (const mirroredId of activeRun.steeringQueueIds.keys()) {
+                lifecycle.settleQueuedMessage(sessionId, mirroredId, "delivered")
+              }
+            }
+          }
+          activeRun.liveQueue = undefined
+          activeRun.modelRepin = undefined
           try {
             lifecycle?.transition(runId, terminalStatus, undefined, {
               turns: currentTurn,
@@ -517,6 +705,31 @@ export class AgentRunManager {
     if (this.sandbox !== undefined) {
       await this.sandbox.manager.reapLeakedContainers()
     }
+  }
+
+  async inspectWorkingCopyDiff(runId: string): Promise<WorkspaceDiff> {
+    if (this.sandbox === undefined) {
+      throw new SandboxError(
+        SandboxErrorCode.PolicyViolation,
+        "No sandbox is configured for working copy inspection",
+        "AgentRunManager.inspectWorkingCopyDiff",
+      )
+    }
+    return this.sandbox.manager.inspectWorkingCopyDiff(runId)
+  }
+
+  async applyApprovedWorkingCopyChanges(
+    runId: string,
+    approval: ApprovedWorkspaceApply,
+  ): Promise<ReadonlyArray<WorkspaceFileChange>> {
+    if (this.sandbox === undefined) {
+      throw new SandboxError(
+        SandboxErrorCode.PolicyViolation,
+        "No sandbox is configured for working copy apply",
+        "AgentRunManager.applyApprovedWorkingCopyChanges",
+      )
+    }
+    return this.sandbox.manager.applyApprovedWorkingCopyChanges(runId, approval)
   }
 }
 

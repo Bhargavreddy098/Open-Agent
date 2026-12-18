@@ -240,6 +240,49 @@ export interface QueuedMessageRecord {
   readonly updatedAt: number
 }
 
+export interface WorkspaceRecord {
+  readonly id: string
+  readonly path: string
+  readonly name: string
+  readonly trusted: boolean
+  readonly pinned: boolean
+  readonly createdAt: number
+  readonly lastOpenedAt: number
+}
+
+export interface ActivityRecord {
+  readonly id: string
+  readonly kind: string
+  readonly sessionId: string | null
+  readonly runId: string | null
+  readonly summary: string
+  readonly createdAt: number
+  readonly readAt: number | null
+}
+
+export interface ChangeCommentRecord {
+  readonly id: string
+  readonly workspaceId: string
+  readonly path: string
+  readonly line: number
+  readonly body: string
+  readonly createdAt: number
+  readonly resolvedAt: number | null
+}
+
+export interface ProjectScriptRecord {
+  readonly name: string
+  readonly command: string
+  readonly setup: boolean
+}
+
+export interface WorkspaceGroupRecord {
+  readonly id: string
+  readonly name: string
+  readonly createdAt: number
+  readonly workspaceIds: ReadonlyArray<string>
+}
+
 export interface SessionRow {
   readonly id: string
   readonly draft: string
@@ -256,6 +299,27 @@ export interface SessionRow {
   readonly updatedAt: number
 }
 
+export interface McpServerRow {
+  readonly id: string
+  readonly name: string
+  readonly transport: "stdio" | "http"
+  readonly command: string | null
+  readonly args: ReadonlyArray<string>
+  readonly url: string | null
+  readonly secretRef: string | null
+  readonly allowedTools: ReadonlyArray<string>
+  readonly enabled: boolean
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+const normalizeMcpRow = (row: McpServerRow): McpServerRow => ({
+  ...row,
+  args: JSON.parse(typeof row.args === "string" ? row.args : "[]") as ReadonlyArray<string>,
+  allowedTools: JSON.parse(typeof row.allowedTools === "string" ? row.allowedTools : "[]") as ReadonlyArray<string>,
+  enabled: Boolean(row.enabled),
+})
+
 export class LifecycleStore {
   private readonly db: Database
 
@@ -266,7 +330,7 @@ export class LifecycleStore {
       this.db.transaction(() => {
         const migration = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()
         const version = migration?.user_version ?? 0
-        if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
+        if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) {
           throw new Error("Unsupported lifecycle database version")
         }
         if (version === 0) this.db.exec(`
@@ -369,6 +433,83 @@ export class LifecycleStore {
             trusted_at INTEGER NOT NULL
           );
           PRAGMA user_version = 4;
+        `)
+        if (version < 5) this.db.exec(`
+          CREATE TABLE workspaces (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            trusted INTEGER NOT NULL DEFAULT 0,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            last_opened_at INTEGER NOT NULL
+          );
+          CREATE INDEX workspaces_recent ON workspaces(pinned DESC, last_opened_at DESC);
+          CREATE TABLE workspace_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            created_at INTEGER NOT NULL
+          );
+          CREATE TABLE workspace_group_members (
+            group_id TEXT NOT NULL REFERENCES workspace_groups(id) ON DELETE CASCADE,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            PRIMARY KEY(group_id, workspace_id)
+          );
+          PRAGMA user_version = 5;
+        `)
+        if (version < 6) this.db.exec(`
+          CREATE TABLE project_scripts (
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            command TEXT NOT NULL,
+            setup INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(workspace_id, position)
+          );
+          PRAGMA user_version = 6;
+        `)
+        if (version < 7) this.db.exec(`
+          CREATE TABLE change_comments (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            path TEXT NOT NULL,
+            line INTEGER NOT NULL CHECK(line >= 1),
+            body TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            resolved_at INTEGER
+          );
+          CREATE INDEX change_comments_workspace ON change_comments(workspace_id, path, line, created_at);
+          PRAGMA user_version = 7;
+        `)
+        if (version < 8) this.db.exec(`
+          CREATE TABLE activity_feed (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            session_id TEXT,
+            run_id TEXT,
+            summary TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            read_at INTEGER
+          );
+          CREATE INDEX activity_feed_recent ON activity_feed(created_at DESC);
+          CREATE INDEX activity_feed_unread ON activity_feed(read_at) WHERE read_at IS NULL;
+          PRAGMA user_version = 8;
+        `)
+        if (version < 9) this.db.exec(`
+          CREATE TABLE mcp_servers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            transport TEXT NOT NULL CHECK(transport IN ('stdio','http')),
+            command TEXT,
+            args TEXT NOT NULL DEFAULT '[]',
+            url TEXT,
+            secret_ref TEXT,
+            allowed_tools TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          PRAGMA user_version = 9;
         `)
       }).immediate()
     } catch (error) {
@@ -517,6 +658,8 @@ export class LifecycleStore {
       const now = Date.now()
       this.db.run("UPDATE sessions SET trashed_at=?,pinned=0,updated_at=? WHERE id=?", [now, now, id])
       this.append(id, null, "session-trashed", { trashedAt: now })
+      this.recordActivity("session-trashed", "Session moved to trash", id, null)
+      this.withdrawAllQueuedMessages(id)
       return "ok" as const
     }).immediate()
   }
@@ -710,6 +853,12 @@ export class LifecycleStore {
           result ? JSON.stringify(result) : null, id])
       this.append(current.sessionId, id, status === "interrupted" ? "run-interrupted" : "run-record-updated",
         { from: current.status, status, reason, result })
+      if (transitions[status].length === 0) {
+        this.recordActivity(`run-${status}`, `Run ${status}`, current.sessionId, id)
+      }
+      if (status === "cancelled" || status === "interrupted") {
+        this.withdrawAllQueuedMessages(current.sessionId)
+      }
       return true
     }).immediate()
   }
@@ -851,6 +1000,7 @@ export class LifecycleStore {
         inputHash, version, sessionScopeHash, workspaceScopeHash, riskLevel, requestedAt, expiresAt ?? null,
       ])
       this.append(binding.sessionId, binding.runId, "approval-requested", { ...request, approvalId: id })
+      this.recordActivity("approval-requested", `Approval requested: ${binding.toolName}`, binding.sessionId, binding.runId)
       return request
     }).immediate()
   }
@@ -904,6 +1054,7 @@ export class LifecycleStore {
       this.db.run("UPDATE approvals SET status=?,decided_at=?,decided_by=? WHERE id=?", [status, now, actor, id])
       const eventType = { approved: "approval-granted", denied: "approval-denied", cancelled: "approval-cancelled" }[status]
       this.append(row.sessionId, row.runId, eventType, { approvalId: id, decidedBy: actor, decidedAt: now })
+      this.recordActivity("approval-decided", `Approval ${status}: ${row.toolName}`, row.sessionId, row.runId)
       return true
     }).immediate()
     if (!changed) throw new Error("Approval decision conflicts with stored state")
@@ -1172,6 +1323,29 @@ export class LifecycleStore {
     return rows
   }
 
+  editQueuedMessage(sessionId: string, id: string, text: string, mode?: "steer" | "queue"): QueuedMessageRecord | null {
+    if (text.trim().length === 0 || text.length > 64_000) {
+      throw new Error("Queued message text must be nonempty and bounded")
+    }
+    if (mode !== undefined && mode !== "steer" && mode !== "queue") {
+      throw new Error("Queued message mode is invalid")
+    }
+    return this.db.transaction(() => {
+      const existing = this.db.query<{
+        id: string; sessionId: string; runId: string | null; text: string; mode: "steer" | "queue";
+        state: "queued" | "delivered" | "withdrawn"; createdAt: number; updatedAt: number;
+      }, [string, string]>(`SELECT id,session_id AS sessionId,run_id AS runId,text,mode,state,
+          created_at AS createdAt,updated_at AS updatedAt FROM queued_messages
+          WHERE session_id=? AND id=? AND state='queued'`).get(sessionId, id)
+      if (!existing) return null
+      const nextMode = mode ?? existing.mode
+      const updatedAt = Date.now()
+      this.db.run("UPDATE queued_messages SET text=?, mode=?, updated_at=? WHERE session_id=? AND id=? AND state='queued'",
+        [text, nextMode, updatedAt, sessionId, id])
+      return { ...existing, text, mode: nextMode, updatedAt }
+    }).immediate()
+  }
+
   settleQueuedMessage(sessionId: string, id: string, state: "delivered" | "withdrawn"): boolean {
     return this.db.transaction(() => {
       const result = this.db.run(
@@ -1208,6 +1382,269 @@ export class LifecycleStore {
       "SELECT digest FROM skill_trust WHERE path=?",
     ).get(path)
     return row?.digest === digest
+  }
+
+  private decodeWorkspace(row: {
+    id: string; path: string; name: string; trusted: number; pinned: number; createdAt: number; lastOpenedAt: number;
+  }): WorkspaceRecord {
+    return {
+      id: row.id,
+      path: row.path,
+      name: row.name,
+      trusted: row.trusted === 1,
+      pinned: row.pinned === 1,
+      createdAt: row.createdAt,
+      lastOpenedAt: row.lastOpenedAt,
+    }
+  }
+
+  upsertWorkspace(path: string, name: string): WorkspaceRecord {
+    return this.db.transaction(() => {
+      const now = Date.now()
+      const existing = this.db.query<{
+        id: string; path: string; name: string; trusted: number; pinned: number;
+        createdAt: number; lastOpenedAt: number;
+      }, [string]>(`SELECT id,path,name,trusted,pinned,created_at AS createdAt,last_opened_at AS lastOpenedAt
+        FROM workspaces WHERE path=?`).get(path)
+      if (existing) {
+        this.db.run("UPDATE workspaces SET name=?, last_opened_at=? WHERE id=?", [name, now, existing.id])
+        return this.decodeWorkspace({ ...existing, name, lastOpenedAt: now })
+      }
+      const id = crypto.randomUUID()
+      this.db.run("INSERT INTO workspaces(id,path,name,trusted,pinned,created_at,last_opened_at) VALUES (?,?,?,0,0,?,?)",
+        [id, path, name, now, now])
+      return this.decodeWorkspace({ id, path, name, trusted: 0, pinned: 0, createdAt: now, lastOpenedAt: now })
+    }).immediate()
+  }
+
+  workspaceById(id: string): WorkspaceRecord | null {
+    const row = this.db.query<{
+      id: string; path: string; name: string; trusted: number; pinned: number;
+      createdAt: number; lastOpenedAt: number;
+    }, [string]>(`SELECT id,path,name,trusted,pinned,created_at AS createdAt,last_opened_at AS lastOpenedAt
+      FROM workspaces WHERE id=?`).get(id)
+    return row ? this.decodeWorkspace(row) : null
+  }
+
+  recentWorkspaces(limit = 20): ReadonlyArray<WorkspaceRecord> {
+    const bounded = Math.max(1, Math.min(100, Math.trunc(limit)))
+    return this.db.query<{
+      id: string; path: string; name: string; trusted: number; pinned: number;
+      createdAt: number; lastOpenedAt: number;
+    }, [number]>(`SELECT id,path,name,trusted,pinned,created_at AS createdAt,last_opened_at AS lastOpenedAt
+      FROM workspaces ORDER BY pinned DESC, last_opened_at DESC LIMIT ?`).all(bounded).map((row) => this.decodeWorkspace(row))
+  }
+
+  updateWorkspace(id: string, patch: { readonly trusted?: boolean; readonly pinned?: boolean }): WorkspaceRecord | null {
+    return this.db.transaction(() => {
+      const existing = this.workspaceById(id)
+      if (existing === null) return null
+      const trusted = patch.trusted ?? existing.trusted
+      const pinned = patch.pinned ?? existing.pinned
+      this.db.run("UPDATE workspaces SET trusted=?, pinned=? WHERE id=?",
+        [trusted ? 1 : 0, pinned ? 1 : 0, id])
+      return { ...existing, trusted, pinned }
+    }).immediate()
+  }
+
+  removeWorkspace(id: string): boolean {
+    return this.db.run("DELETE FROM workspaces WHERE id=?", [id]).changes > 0
+  }
+
+  workspaceGroups(): ReadonlyArray<WorkspaceGroupRecord> {
+    const groups = this.db.query<{ id: string; name: string; createdAt: number }, []>(
+      "SELECT id,name,created_at AS createdAt FROM workspace_groups ORDER BY name COLLATE NOCASE, id",
+    ).all()
+    return groups.map((group) => ({
+      ...group,
+      workspaceIds: this.db.query<{ workspaceId: string }, [string]>(
+        "SELECT workspace_id AS workspaceId FROM workspace_group_members WHERE group_id=? ORDER BY workspace_id",
+      ).all(group.id).map((row) => row.workspaceId),
+    }))
+  }
+
+  createWorkspaceGroup(name: string): WorkspaceGroupRecord {
+    return this.db.transaction(() => {
+      const existing = this.db.query<{ id: string }, [string]>(
+        "SELECT id FROM workspace_groups WHERE name=? COLLATE NOCASE",
+      ).get(name)
+      if (existing) throw new Error("Workspace group already exists")
+      const id = crypto.randomUUID()
+      const createdAt = Date.now()
+      this.db.run("INSERT INTO workspace_groups(id,name,created_at) VALUES (?,?,?)", [id, name, createdAt])
+      return { id, name, createdAt, workspaceIds: [] }
+    }).immediate()
+  }
+
+  deleteWorkspaceGroup(id: string): boolean {
+    return this.db.run("DELETE FROM workspace_groups WHERE id=?", [id]).changes > 0
+  }
+
+  addWorkspaceGroupMember(groupId: string, workspaceId: string): boolean {
+    return this.db.transaction(() => {
+      if (this.workspaceById(workspaceId) === null) throw new Error("Workspace not found")
+      const group = this.db.query<{ id: string }, [string]>("SELECT id FROM workspace_groups WHERE id=?").get(groupId)
+      if (!group) throw new Error("Workspace group not found")
+      return this.db.run(
+        "INSERT OR IGNORE INTO workspace_group_members(group_id, workspace_id) VALUES (?,?)",
+        [groupId, workspaceId],
+      ).changes > 0
+    }).immediate()
+  }
+
+  removeWorkspaceGroupMember(groupId: string, workspaceId: string): boolean {
+    return this.db.run(
+      "DELETE FROM workspace_group_members WHERE group_id=? AND workspace_id=?",
+      [groupId, workspaceId],
+    ).changes > 0
+  }
+
+  projectScripts(workspaceId: string): ReadonlyArray<ProjectScriptRecord> {
+    return this.db.query<{ name: string; command: string; setup: number }, [string]>(
+      `SELECT name, command, setup FROM project_scripts WHERE workspace_id=? ORDER BY position ASC`,
+    ).all(workspaceId).map((row) => ({ name: row.name, command: row.command, setup: row.setup === 1 }))
+  }
+
+  replaceProjectScripts(workspaceId: string, scripts: ReadonlyArray<ProjectScriptRecord>): void {
+    this.db.transaction(() => {
+      this.db.run("DELETE FROM project_scripts WHERE workspace_id=?", [workspaceId])
+      for (let position = 0; position < scripts.length; position += 1) {
+        const script = scripts[position]
+        if (script === undefined) continue
+        this.db.run("INSERT INTO project_scripts (workspace_id,position,name,command,setup) VALUES (?,?,?,?,?)",
+          [workspaceId, position, script.name, script.command, script.setup ? 1 : 0])
+      }
+    }).immediate()
+  }
+
+  changeComments(workspaceId: string): ReadonlyArray<ChangeCommentRecord> {
+    return this.db.query<{
+      id: string; workspaceId: string; path: string; line: number; body: string;
+      createdAt: number; resolvedAt: number | null;
+    }, [string]>(`SELECT id, workspace_id AS workspaceId, path, line, body, created_at AS createdAt,
+      resolved_at AS resolvedAt FROM change_comments WHERE workspace_id=? ORDER BY path ASC, line ASC, created_at ASC`)
+      .all(workspaceId)
+  }
+
+  createChangeComment(id: string, workspaceId: string, path: string, line: number, body: string): ChangeCommentRecord {
+    const createdAt = Date.now()
+    this.db.run("INSERT INTO change_comments (id,workspace_id,path,line,body,created_at,resolved_at) VALUES (?,?,?,?,?,?,NULL)",
+      [id, workspaceId, path, line, body, createdAt])
+    return { id, workspaceId, path, line, body, createdAt, resolvedAt: null }
+  }
+
+  setChangeCommentResolved(workspaceId: string, id: string, resolved: boolean): ChangeCommentRecord | null {
+    const existing = this.db.query<{
+      id: string; workspaceId: string; path: string; line: number; body: string;
+      createdAt: number; resolvedAt: number | null;
+    }, [string, string]>(`SELECT id, workspace_id AS workspaceId, path, line, body, created_at AS createdAt,
+      resolved_at AS resolvedAt FROM change_comments WHERE workspace_id=? AND id=?`).get(workspaceId, id)
+    if (!existing) return null
+    const resolvedAt = resolved ? Date.now() : null
+    this.db.run("UPDATE change_comments SET resolved_at=? WHERE workspace_id=? AND id=?",
+      [resolvedAt, workspaceId, id])
+    return { ...existing, resolvedAt }
+  }
+
+  deleteChangeComment(workspaceId: string, id: string): boolean {
+    const result = this.db.run("DELETE FROM change_comments WHERE workspace_id=? AND id=?", [workspaceId, id])
+    return result.changes > 0
+  }
+
+  recordActivity(kind: string, summary: string, sessionId: string | null = null, runId: string | null = null): ActivityRecord {
+    const cleanKind = kind.trim()
+    const cleanSummary = summary.trim()
+    if (!/^[a-z][a-z0-9_-]{0,40}$/.test(cleanKind)) throw new Error("Invalid activity kind")
+    if (cleanSummary.length === 0 || cleanSummary.length > 240) throw new Error("Invalid activity summary")
+    const record: ActivityRecord = {
+      id: crypto.randomUUID(),
+      kind: cleanKind,
+      sessionId,
+      runId,
+      summary: cleanSummary,
+      createdAt: Date.now(),
+      readAt: null,
+    }
+    this.db.run("INSERT INTO activity_feed (id,kind,session_id,run_id,summary,created_at,read_at) VALUES (?,?,?,?,?,?,NULL)",
+      [record.id, record.kind, record.sessionId, record.runId, record.summary, record.createdAt])
+    return record
+  }
+
+  activityFeed(limit = 50, unreadOnly = false): ReadonlyArray<ActivityRecord> {
+    const bounded = Math.max(1, Math.min(200, Math.trunc(limit)))
+    const where = unreadOnly ? "WHERE read_at IS NULL " : ""
+    return this.db.query<{
+      id: string; kind: string; sessionId: string | null; runId: string | null;
+      summary: string; createdAt: number; readAt: number | null;
+    }, [number]>(`SELECT id, kind, session_id AS sessionId, run_id AS runId, summary,
+      created_at AS createdAt, read_at AS readAt FROM activity_feed ${where}
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(bounded)
+  }
+
+  unreadActivityCount(): number {
+    const row = this.db.query<{ count: number }, []>(
+      "SELECT COUNT(*) AS count FROM activity_feed WHERE read_at IS NULL",
+    ).get()
+    return row?.count ?? 0
+  }
+
+  markActivityRead(ids: ReadonlyArray<string> | null): number {
+    const now = Date.now()
+    if (ids === null) {
+      return this.db.run("UPDATE activity_feed SET read_at=? WHERE read_at IS NULL", [now]).changes
+    }
+    let updated = 0
+    for (const id of ids) {
+      updated += this.db.run("UPDATE activity_feed SET read_at=? WHERE id=? AND read_at IS NULL", [now, id]).changes
+    }
+    return updated
+  }
+
+  createMcpServer(input: {
+    readonly id: string; readonly name: string; readonly transport: "stdio" | "http";
+    readonly command: string | null; readonly args: ReadonlyArray<string>; readonly url: string | null;
+    readonly secretRef: string | null; readonly allowedTools: ReadonlyArray<string>; readonly enabled: boolean;
+  }): McpServerRow | null {
+    const now = Date.now()
+    const existing = this.db.query<{ id: string }, [string]>("SELECT id FROM mcp_servers WHERE name=?").get(input.name)
+    if (existing) return null
+    this.db.run(
+      `INSERT INTO mcp_servers(id,name,transport,command,args,url,secret_ref,allowed_tools,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [input.id, input.name, input.transport, input.command, JSON.stringify(input.args), input.url,
+        input.secretRef, JSON.stringify(input.allowedTools), input.enabled ? 1 : 0, now, now],
+    )
+    return this.mcpServer(input.id)
+  }
+
+  mcpServers(): ReadonlyArray<McpServerRow> {
+    return this.db.query<McpServerRow, []>(
+      `SELECT id,name,transport,command,args,url,secret_ref AS secretRef,allowed_tools AS allowedTools,
+       enabled,created_at AS createdAt,updated_at AS updatedAt FROM mcp_servers ORDER BY name, id`,
+    ).all().map(normalizeMcpRow)
+  }
+
+  mcpServer(id: string): McpServerRow | null {
+    const row = this.db.query<McpServerRow, [string]>(
+      `SELECT id,name,transport,command,args,url,secret_ref AS secretRef,allowed_tools AS allowedTools,
+       enabled,created_at AS createdAt,updated_at AS updatedAt FROM mcp_servers WHERE id=?`,
+    ).get(id)
+    return row ? normalizeMcpRow(row) : null
+  }
+
+  setMcpServerEnabled(id: string, enabled: boolean): McpServerRow | null {
+    const changes = this.db.run("UPDATE mcp_servers SET enabled=?, updated_at=? WHERE id=?",
+      [enabled ? 1 : 0, Date.now(), id]).changes
+    return changes > 0 ? this.mcpServer(id) : null
+  }
+
+  deleteMcpServer(id: string): boolean {
+    return this.db.run("DELETE FROM mcp_servers WHERE id=?", [id]).changes > 0
+  }
+
+  schemaVersion(): number {
+    const row = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()
+    return row?.user_version ?? 0
   }
 
   runUsageRows(): ReadonlyArray<{

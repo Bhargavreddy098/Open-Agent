@@ -89,7 +89,7 @@ export type RunLedgerStatus = "open" | "exhausted" | "uncertain" | "closed"
 
 export interface RunLedger {
   readonly runId: string
-  readonly snapshot: ModelPricingAndLimitsSnapshot
+  snapshot: ModelPricingAndLimitsSnapshot
   readonly ceilings: RunCeilings
   spent: LedgerAmounts
   reserved: LedgerAmounts
@@ -120,14 +120,14 @@ export type GrantStatus = "issued" | "active" | "revoked"
 
 export interface GrantRecord {
   readonly generation: string
-  readonly nonce: Uint8Array
+  nonce: Uint8Array
   readonly connectionId: string
-  readonly pinnedModel: string
+  pinnedModel: string
   readonly hostSessionBinding: string
-  readonly expiresAt: number
+  expiresAt: number
   activeRunId: string | null
   status: GrantStatus
-  readonly bearerToken: string
+  bearerToken: string
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -625,6 +625,11 @@ export interface InferenceBridgeHandle {
   readonly grant: GrantRecord
   readonly ledger: RunLedger
   activateRun(runId: string): void
+  /** Host-only mid-run model re-authorization; rotates the grant bearer and updates the pricing snapshot in place. */
+  repinModel(params: {
+    readonly pinnedModel: string
+    readonly snapshot: ModelPricingAndLimitsSnapshot
+  }): string
   revoke(reasonCode?: BridgeErrorCode): void
   abortActiveTurn(reasonCode?: BridgeErrorCode): void
   bindActiveAttemptAbort(abortFn: () => void): () => void
@@ -849,7 +854,7 @@ export function createInferenceBridge(options: BridgeServerOptions): InferenceBr
       // 4. Validate Chat Completions body once
       let sanitizedBody: Record<string, unknown>
       try {
-        sanitizedBody = validateChatCompletionsBody(rawBody, options.pinnedModel, ledger.snapshot.maxOutputTokens)
+        sanitizedBody = validateChatCompletionsBody(rawBody, grant.pinnedModel, ledger.snapshot.maxOutputTokens)
       } catch (error: unknown) {
         if (error instanceof FreehandBridgeError) {
           return jsonBridgeErrorResponse(error.status, error.code, error.message)
@@ -885,7 +890,7 @@ export function createInferenceBridge(options: BridgeServerOptions): InferenceBr
       let providerId: string
       let apiKey: Secret
       try {
-        const resolved = await options.resolveCredential(options.connectionId, options.pinnedModel)
+        const resolved = await options.resolveCredential(grant.connectionId, grant.pinnedModel)
         providerId = resolved.providerId
         apiKey = resolved.apiKey
       } catch {
@@ -921,7 +926,7 @@ export function createInferenceBridge(options: BridgeServerOptions): InferenceBr
       options.onGatewayDispatch?.()
       const upstreamPayload = JSON.stringify({
         ...sanitizedBody,
-        model: `${providerId}/${options.pinnedModel}`,
+        model: `${providerId}/${grant.pinnedModel}`,
       })
 
       let upstreamResp: Response
@@ -1126,6 +1131,37 @@ export function createInferenceBridge(options: BridgeServerOptions): InferenceBr
         grant.activeRunId = runId
         grant.status = "active"
       }
+    },
+    repinModel: (params) => {
+      if (closed || grant.status === "revoked") {
+        throw new FreehandBridgeError(403, "GRANT_REVOKED", "Worker grant has been revoked")
+      }
+      if (typeof params.pinnedModel !== "string" || params.pinnedModel.trim().length === 0 || params.pinnedModel.length > 200) {
+        throw new FreehandBridgeError(400, "INVALID_REQUEST", "Repin model must be a bounded non-empty string")
+      }
+      const nextModel = params.pinnedModel.trim()
+      const nextSnapshot = freezePricingAndLimitsSnapshot(params.snapshot, {
+        pinnedModel: nextModel,
+        providerId: ledger.snapshot.providerId,
+      })
+      if (nextSnapshot.providerId !== ledger.snapshot.providerId) {
+        throw new FreehandBridgeError(403, "MODEL_LIMITS_INVALID", "Provider identity cannot change during a run")
+      }
+      const nonce = new Uint8Array(randomBytes(32))
+      const expiresAt = clock.now() + GRANT_TTL_MS
+      const bearerToken = computeGrantBearer(options.hostSessionSecret, {
+        generation: grant.generation,
+        nonce,
+        connectionId: grant.connectionId,
+        pinnedModel: nextModel,
+        expiresAt,
+      })
+      grant.nonce = nonce
+      grant.pinnedModel = nextModel
+      grant.expiresAt = expiresAt
+      grant.bearerToken = bearerToken
+      ledger.snapshot = nextSnapshot
+      return bearerToken
     },
     revoke: (reasonCode: BridgeErrorCode = "GRANT_REVOKED") => {
       grant.status = "revoked"
