@@ -65,6 +65,7 @@ const manifest: InstallationManifestV1 = {
     "/opt/openagent/freehand/worker.py": "a".repeat(64),
     "/opt/openagent/freehand/tool_bridge.py": "c".repeat(64),
     "/opt/openagent/freehand/context_bridge.py": "d".repeat(64),
+    "/opt/openagent/freehand/session_extensions.py": "e".repeat(64),
     "/opt/openagent/freehand/requirements.lock.txt": "b".repeat(64),
   },
 }

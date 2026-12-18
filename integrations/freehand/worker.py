@@ -131,6 +131,25 @@ def _ensure_process_group() -> None:
 
 _TOOL_BRIDGE_MODULE: Any = None
 _CONTEXT_BRIDGE_MODULE: Any = None
+_SESSION_EXTENSIONS_MODULE: Any = None
+
+
+def _load_session_extensions() -> Any:
+    global _SESSION_EXTENSIONS_MODULE
+    if _SESSION_EXTENSIONS_MODULE is not None:
+        return _SESSION_EXTENSIONS_MODULE
+    import importlib.util
+
+    path = Path(__file__).with_name("session_extensions.py")
+    if not path.is_file():
+        raise RuntimeError("session_extensions.py is missing next to worker.py")
+    spec = importlib.util.spec_from_file_location("openagent_session_extensions", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load session_extensions.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _SESSION_EXTENSIONS_MODULE = module
+    return module
 
 
 def _load_context_bridge() -> Any:
@@ -209,6 +228,10 @@ def install_guards(record: dict[str, Any]) -> dict[str, Any]:
     context_bridge = _load_context_bridge()
     context_bridge.configure_from_record(record)
     context_bridge.install_hooks(fh_agent, fh_acp)
+
+    session_extensions = _load_session_extensions()
+    session_extensions.configure_from_record(record)
+    session_extensions.install_hooks(fh_acp)
 
     def guarded_tool_bash(self: Any, args: dict[str, Any], k: int) -> str:
         if not tool_bridge.bridge_configured():

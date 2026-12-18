@@ -1,49 +1,1006 @@
 {
   "schemaVersion": 1,
   "packageEntries": [
-    { "specifier": "@openagent/ai", "target": "./src/index.ts", "stability": "stable", "consumers": ["sidecar"] },
-    { "specifier": "@openagent/ai/effect", "target": "./src/effect.ts", "stability": "stable", "consumers": ["sidecar"] },
-    { "specifier": "@openagent/ai/internal", "target": "./src/internal.ts", "stability": "advanced-unstable", "consumers": ["ai"] },
-    { "specifier": "@openagent/ai/testing", "target": "./src/testing.ts", "stability": "stable", "consumers": ["sidecar"] },
-    { "specifier": "@openagent/ai/apis", "target": "./src/apis.ts", "stability": "stable", "consumers": ["sidecar"] },
-    { "specifier": "@openagent/ai/providers", "target": "./src/providers.ts", "stability": "stable", "consumers": ["sidecar"] }
+    {
+      "specifier": "@openagent/ai",
+      "target": "./src/index.ts",
+      "stability": "stable",
+      "consumers": [
+        "sidecar"
+      ]
+    },
+    {
+      "specifier": "@openagent/ai/effect",
+      "target": "./src/effect.ts",
+      "stability": "stable",
+      "consumers": [
+        "sidecar"
+      ]
+    },
+    {
+      "specifier": "@openagent/ai/internal",
+      "target": "./src/internal.ts",
+      "stability": "advanced-unstable",
+      "consumers": [
+        "ai"
+      ]
+    },
+    {
+      "specifier": "@openagent/ai/testing",
+      "target": "./src/testing.ts",
+      "stability": "stable",
+      "consumers": [
+        "sidecar"
+      ]
+    },
+    {
+      "specifier": "@openagent/ai/apis",
+      "target": "./src/apis.ts",
+      "stability": "stable",
+      "consumers": [
+        "sidecar"
+      ]
+    },
+    {
+      "specifier": "@openagent/ai/providers",
+      "target": "./src/providers.ts",
+      "stability": "stable",
+      "consumers": [
+        "sidecar"
+      ]
+    }
   ],
   "routes": [
-    { "method": "GET", "pathTemplate": "/v1/sessions", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": [] },
-    { "method": "POST", "pathTemplate": "/v1/sessions", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["INVALID_REQUEST"] },
-    { "method": "GET", "pathTemplate": "/v1/sessions/:sessionId", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["SESSION_NOT_FOUND"] },
-    { "method": "PUT", "pathTemplate": "/v1/sessions/:sessionId/draft", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["SESSION_NOT_FOUND", "INVALID_REQUEST"] },
-    { "method": "PUT", "pathTemplate": "/v1/sessions/:sessionId/state", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["SESSION_NOT_FOUND", "INVALID_REQUEST", "SESSION_TRANSITION_CONFLICT"] },
-    { "method": "DELETE", "pathTemplate": "/v1/sessions/:sessionId", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["SESSION_NOT_FOUND", "SESSION_BUSY"] },
-    { "method": "GET", "pathTemplate": "/v1/sessions/:sessionId/events", "auth": "bearer", "responseKind": "sse", "sseEvents": ["session-start", "session-update", "session-state-change", "run-record-created", "run-record-updated", "run-interrupted", "run-recovery-attempt", "run-recovered", "run-recovery-failed", "checkpoint-created", "checkpoint-deleted", "checkpoint-error", "approval-requested", "approval-granted", "approval-denied", "approval-expired", "approval-cancelled"], "errorCodes": ["SESSION_NOT_FOUND", "INVALID_CURSOR", "CURSOR_UNAVAILABLE"] },
-    { "method": "GET", "pathTemplate": "/v1/runs", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["INVALID_REQUEST"] },
-    { "method": "GET", "pathTemplate": "/v1/runs/:runId", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["RUN_NOT_FOUND"] },
-    { "method": "POST", "pathTemplate": "/v1/runs/:runId/interrupt", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["RUN_NOT_FOUND", "RUN_NOT_INTERRUPTIBLE"] },
-    { "method": "POST", "pathTemplate": "/v1/runs/:runId/recover", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["RUN_NOT_FOUND", "RUN_NOT_INTERRUPTED", "INVALID_REQUEST"] },
-    { "method": "GET", "pathTemplate": "/v1/sessions/:sessionId/checkpoints", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["SESSION_NOT_FOUND"] },
-    { "method": "POST", "pathTemplate": "/v1/sessions/:sessionId/checkpoints", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["SESSION_NOT_FOUND", "RUN_NOT_FOUND", "CHECKPOINT_INVALID", "INVALID_REQUEST"] },
-    { "method": "GET", "pathTemplate": "/v1/checkpoints/:checkpointId", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["CHECKPOINT_NOT_FOUND"] },
-    { "method": "DELETE", "pathTemplate": "/v1/checkpoints/:checkpointId", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["CHECKPOINT_NOT_FOUND"] },
-    { "method": "POST", "pathTemplate": "/v1/approvals", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["INVALID_REQUEST", "APPROVAL_INVALID", "RUN_NOT_FOUND"] },
-    { "method": "GET", "pathTemplate": "/v1/approvals/:approvalId", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["APPROVAL_NOT_FOUND"] },
-    { "method": "POST", "pathTemplate": "/v1/approvals/:approvalId/decisions", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["INVALID_REQUEST", "APPROVAL_NOT_FOUND", "APPROVAL_CONFLICT"] },
-    { "method": "GET", "pathTemplate": "/health", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED"] },
-    { "method": "GET", "pathTemplate": "/v1/web/capabilities", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN"] },
-    { "method": "POST", "pathTemplate": "/v1/documents/extract", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "INVALID_REQUEST", "NOT_FOUND", "METHOD_NOT_ALLOWED", "INTERNAL_ERROR"] },
-    { "method": "GET", "pathTemplate": "/v1/web/version", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "CAPABILITY_UNAVAILABLE", "METHOD_NOT_ALLOWED"] },
-    { "method": "POST", "pathTemplate": "/v1/web/screenshot", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "INVALID_REQUEST", "CAPABILITY_UNAVAILABLE", "METHOD_NOT_ALLOWED"] },
-    { "method": "POST", "pathTemplate": "/v1/web/cache/clear", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "INVALID_REQUEST", "CAPABILITY_UNAVAILABLE", "METHOD_NOT_ALLOWED"] },
-    { "method": "POST", "pathTemplate": "/v1/agent/run", "auth": "bearer", "responseKind": "sse", "sseEvents": ["run-start", "turn-start", "text-start", "text-delta", "text-end", "reasoning-start", "reasoning-delta", "reasoning-end", "tool-call", "tool-result", "approval-requested", "context-edited", "compaction-start", "compaction-finish", "meter", "turn-finish", "run-finish"], "errorCodes": ["INVALID_REQUEST", "INVALID_JSON", "UNAUTHORIZED", "MODEL_NOT_CONFIGURED", "MODEL_NOT_ALLOWED", "PROVIDER_NOT_CONNECTED", "PROVIDER_NOT_FOUND", "INTERNAL_ERROR"] },
-    { "method": "POST", "pathTemplate": "/v1/agent/runs/:runId/cancel", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["INVALID_REQUEST", "UNAUTHORIZED", "RUN_NOT_FOUND"] },
-    { "method": "GET", "pathTemplate": "/v1/providers/catalog", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE"] },
-    { "method": "GET", "pathTemplate": "/v1/provider-connections", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE"] },
-    { "method": "POST", "pathTemplate": "/v1/provider-connections", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "INVALID_REQUEST", "CONNECTION_CONFLICT"] },
-    { "method": "GET", "pathTemplate": "/v1/provider-connections/:id/models", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "NOT_FOUND", "CONNECTION_CONFLICT"] },
-    { "method": "POST", "pathTemplate": "/v1/provider-connections/:id/models/refresh", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "INVALID_REQUEST", "NOT_FOUND", "CONNECTION_CONFLICT"] },
-    { "method": "POST", "pathTemplate": "/v1/provider-connections/:id/rotate", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "INVALID_REQUEST", "NOT_FOUND", "CONNECTION_CONFLICT"] },
-    { "method": "POST", "pathTemplate": "/v1/provider-connections/:id/recover", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "INVALID_REQUEST", "NOT_FOUND", "CONNECTION_CONFLICT"] },
-    { "method": "DELETE", "pathTemplate": "/v1/provider-connections/:id", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "NOT_FOUND", "CONNECTION_CONFLICT"] },
-    { "method": "POST", "pathTemplate": "/v1/provider-connections/:id/delete", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE", "NOT_FOUND", "CONNECTION_CONFLICT"] }
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/sessions",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/sessions/:sessionId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "PUT",
+      "pathTemplate": "/v1/sessions/:sessionId/draft",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "PUT",
+      "pathTemplate": "/v1/sessions/:sessionId/state",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "INVALID_REQUEST",
+        "SESSION_TRANSITION_CONFLICT"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/sessions/:sessionId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "SESSION_BUSY",
+        "DELETE_UNCONFIRMED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/sessions/:sessionId/events",
+      "auth": "bearer",
+      "responseKind": "sse",
+      "sseEvents": [
+        "session-start",
+        "session-update",
+        "session-state-change",
+        "run-record-created",
+        "run-record-updated",
+        "run-interrupted",
+        "run-recovery-attempt",
+        "run-recovered",
+        "run-recovery-failed",
+        "checkpoint-created",
+        "checkpoint-deleted",
+        "checkpoint-error",
+        "approval-requested",
+        "approval-granted",
+        "approval-denied",
+        "approval-expired",
+        "approval-cancelled",
+        "session-forked",
+        "session-trashed",
+        "session-restored",
+        "session-rewound"
+      ],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "INVALID_CURSOR",
+        "CURSOR_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/runs",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/runs/:runId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "RUN_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/runs/:runId/interrupt",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "RUN_NOT_FOUND",
+        "RUN_NOT_INTERRUPTIBLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/runs/:runId/recover",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "RUN_NOT_FOUND",
+        "RUN_NOT_INTERRUPTED",
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/sessions/:sessionId/checkpoints",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/checkpoints",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "RUN_NOT_FOUND",
+        "CHECKPOINT_INVALID",
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/checkpoints/:checkpointId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "CHECKPOINT_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/checkpoints/:checkpointId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "CHECKPOINT_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/approvals",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "INVALID_REQUEST",
+        "APPROVAL_INVALID",
+        "RUN_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/approvals/:approvalId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "APPROVAL_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/approvals/:approvalId/decisions",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "INVALID_REQUEST",
+        "APPROVAL_NOT_FOUND",
+        "APPROVAL_CONFLICT"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/health",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/web/capabilities",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/documents/extract",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "INVALID_REQUEST",
+        "NOT_FOUND",
+        "METHOD_NOT_ALLOWED",
+        "INTERNAL_ERROR"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/web/version",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "CAPABILITY_UNAVAILABLE",
+        "METHOD_NOT_ALLOWED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/web/screenshot",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "INVALID_REQUEST",
+        "CAPABILITY_UNAVAILABLE",
+        "METHOD_NOT_ALLOWED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/web/cache/clear",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "INVALID_REQUEST",
+        "CAPABILITY_UNAVAILABLE",
+        "METHOD_NOT_ALLOWED"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "pathTemplate": "/v1/sessions/:sessionId",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/fork",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "SESSION_BUSY",
+        "SESSION_TRASHED",
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/trash",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "SESSION_BUSY"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/restore",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "SESSION_NOT_TRASHED"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/rewind",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "SESSION_NOT_FOUND",
+        "SESSION_BUSY",
+        "SESSION_TRASHED",
+        "CHECKPOINT_NOT_FOUND",
+        "INVALID_REQUEST",
+        "REWIND_CONFLICT",
+        "REWIND_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/agent/run",
+      "auth": "bearer",
+      "responseKind": "sse",
+      "sseEvents": [
+        "run-start",
+        "turn-start",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "reasoning-start",
+        "reasoning-delta",
+        "reasoning-end",
+        "tool-call",
+        "tool-result",
+        "approval-requested",
+        "context-edited",
+        "compaction-start",
+        "compaction-finish",
+        "meter",
+        "turn-finish",
+        "run-finish"
+      ],
+      "errorCodes": [
+        "INVALID_REQUEST",
+        "INVALID_JSON",
+        "UNAUTHORIZED",
+        "MODEL_NOT_CONFIGURED",
+        "MODEL_NOT_ALLOWED",
+        "PROVIDER_NOT_CONNECTED",
+        "PROVIDER_NOT_FOUND",
+        "INTERNAL_ERROR"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/agent/runs/:runId/cancel",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "INVALID_REQUEST",
+        "UNAUTHORIZED",
+        "RUN_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/providers/catalog",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/provider-connections",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/provider-connections",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "INVALID_REQUEST",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/provider-connections/:id/models",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "NOT_FOUND",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/provider-connections/:id/models/refresh",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "INVALID_REQUEST",
+        "NOT_FOUND",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/provider-connections/:id/rotate",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "INVALID_REQUEST",
+        "NOT_FOUND",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/provider-connections/:id/recover",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "INVALID_REQUEST",
+        "NOT_FOUND",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/provider-connections/:id",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "NOT_FOUND",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/provider-connections/:id/delete",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "GATEWAY_NOT_CONFIGURED",
+        "GATEWAY_UNAVAILABLE",
+        "NOT_FOUND",
+        "CONNECTION_CONFLICT"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/skills",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "SKILLS_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/skills",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "INVALID_SKILL_NAME",
+        "INVALID_SKILL_DESCRIPTION",
+        "INVALID_SKILL_BODY",
+        "INVALID_SKILL_FLAG",
+        "SKILL_EXISTS",
+        "UNSAFE_SKILL_PATH",
+        "SKILLS_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/skills/trust",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "INVALID_TRUST",
+        "SKILL_NOT_FOUND",
+        "UNSAFE_SKILL_PATH"
+      ]
+    },
+    {
+      "method": "PUT",
+      "pathTemplate": "/v1/skills/:name",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "INVALID_SKILL_NAME",
+        "INVALID_SKILL_DESCRIPTION",
+        "INVALID_SKILL_BODY",
+        "INVALID_SKILL_FLAG",
+        "SKILL_NOT_FOUND",
+        "UNSAFE_SKILL_PATH"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/skills/:name",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "INVALID_SKILL_NAME",
+        "SKILL_NOT_FOUND",
+        "UNSAFE_SKILL_PATH"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/sessions/:sessionId/queue",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/sessions/:sessionId/queue",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "SESSION_TRASHED"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "pathTemplate": "/v1/sessions/:sessionId/queue",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "QUEUED_MESSAGE_NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/files/tree",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_UNSAFE_PATH",
+        "WORKSPACE_GIT_DENIED",
+        "WORKSPACE_INVALID_DEPTH",
+        "WORKSPACE_INVALID_RANGE",
+        "WORKSPACE_INVALID_QUERY",
+        "WORKSPACE_NOT_A_FILE",
+        "WORKSPACE_NOT_A_DIRECTORY",
+        "WORKSPACE_TOO_LARGE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/files/content",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "WORKSPACE_INVALID_PATH",
+        "WORKSPACE_NOT_FOUND",
+        "WORKSPACE_UNSAFE_PATH",
+        "WORKSPACE_GIT_DENIED",
+        "WORKSPACE_INVALID_DEPTH",
+        "WORKSPACE_INVALID_RANGE",
+        "WORKSPACE_INVALID_QUERY",
+        "WORKSPACE_NOT_A_FILE",
+        "WORKSPACE_NOT_A_DIRECTORY",
+        "WORKSPACE_TOO_LARGE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/files/search",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "WORKSPACE_INVALID_QUERY"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/git/status",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/git/diff",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/git/log",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/git/branches",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/stage",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/unstage",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/commit",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/git/push",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED",
+        "GIT_INVALID_PATH",
+        "GIT_INVALID_BRANCH",
+        "GIT_METADATA_DENIED",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/changes",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "CHANGES_INVALID_PATH",
+        "CHANGES_GIT_DENIED",
+        "CHANGES_NOT_FOUND",
+        "CHANGES_CONFLICT",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/workspace/changes/diff",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "CHANGES_INVALID_PATH",
+        "CHANGES_GIT_DENIED",
+        "CHANGES_NOT_FOUND",
+        "CHANGES_CONFLICT",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE"
+      ]
+    },
+    {
+      "method": "POST",
+      "pathTemplate": "/v1/workspace/changes/revert",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "CHANGES_INVALID_PATH",
+        "CHANGES_GIT_DENIED",
+        "CHANGES_NOT_FOUND",
+        "CHANGES_CONFLICT",
+        "GIT_COMMAND_FAILED",
+        "GIT_UNAVAILABLE",
+        "GIT_REPOSITORY_UNAVAILABLE",
+        "INVALID_REQUEST",
+        "GIT_APPROVAL_REQUIRED"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/sessions/:sessionId/export",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN",
+        "INVALID_REQUEST",
+        "NOT_FOUND"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/stats/usage",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN"
+      ]
+    },
+    {
+      "method": "GET",
+      "pathTemplate": "/v1/diagnostics",
+      "auth": "bearer",
+      "responseKind": "json",
+      "sseEvents": [],
+      "errorCodes": [
+        "UNAUTHORIZED",
+        "FORBIDDEN_ORIGIN"
+      ]
+    }
   ],
   "sseEvents": [
     "run-start",
@@ -78,9 +1035,19 @@
     "context-edited",
     "compaction-start",
     "compaction-finish",
-    "meter"
+    "meter",
+    "session-forked",
+    "session-trashed",
+    "session-restored",
+    "session-rewound"
   ],
-  "terminalStatuses": ["completed", "max_turns", "timeout", "cancelled", "error"],
+  "terminalStatuses": [
+    "completed",
+    "max_turns",
+    "timeout",
+    "cancelled",
+    "error"
+  ],
   "errorCodes": [
     "INVALID_REQUEST",
     "INVALID_JSON",
@@ -108,6 +1075,42 @@
     "RUN_NOT_INTERRUPTIBLE",
     "SESSION_BUSY",
     "SESSION_NOT_FOUND",
-    "SESSION_TRANSITION_CONFLICT"
+    "SESSION_TRANSITION_CONFLICT",
+    "SESSION_TRASHED",
+    "SESSION_NOT_TRASHED",
+    "DELETE_UNCONFIRMED",
+    "REWIND_CONFLICT",
+    "REWIND_UNAVAILABLE",
+    "SKILL_EXISTS",
+    "SKILL_NOT_FOUND",
+    "INVALID_SKILL_NAME",
+    "INVALID_SKILL_DESCRIPTION",
+    "INVALID_SKILL_BODY",
+    "INVALID_SKILL_FLAG",
+    "INVALID_TRUST",
+    "UNSAFE_SKILL_PATH",
+    "SKILLS_UNAVAILABLE",
+    "QUEUED_MESSAGE_NOT_FOUND",
+    "WORKSPACE_INVALID_PATH",
+    "WORKSPACE_NOT_FOUND",
+    "WORKSPACE_UNSAFE_PATH",
+    "WORKSPACE_GIT_DENIED",
+    "WORKSPACE_INVALID_DEPTH",
+    "WORKSPACE_INVALID_RANGE",
+    "WORKSPACE_INVALID_QUERY",
+    "WORKSPACE_NOT_A_FILE",
+    "WORKSPACE_NOT_A_DIRECTORY",
+    "WORKSPACE_TOO_LARGE",
+    "GIT_APPROVAL_REQUIRED",
+    "GIT_INVALID_PATH",
+    "GIT_INVALID_BRANCH",
+    "GIT_METADATA_DENIED",
+    "GIT_COMMAND_FAILED",
+    "GIT_UNAVAILABLE",
+    "GIT_REPOSITORY_UNAVAILABLE",
+    "CHANGES_INVALID_PATH",
+    "CHANGES_GIT_DENIED",
+    "CHANGES_NOT_FOUND",
+    "CHANGES_CONFLICT"
   ]
 }

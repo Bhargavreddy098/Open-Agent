@@ -11,9 +11,13 @@ import {
   MAX_QUEUED_WRITE_BYTES,
   type AcpInitializeResult,
   type AcpMethod,
+  type AcpConfigureResult,
   type AcpPromptBlock,
   type AcpPromptResult,
+  type AcpQueueEditResult,
+  type AcpQueueWithdrawResult,
   type AcpSessionNewResult,
+  type AcpSteerResult,
   type FrameDecodeCounters,
   type OrderedSessionUpdate,
   type RequestRecord,
@@ -92,6 +96,16 @@ export function sanitizeRpcError(code: number, _rawMessage: string): FreehandAcp
   if (code === -32000) return new FreehandAcpError("STATE_CONFLICT", "ACP session busy or unavailable", { code })
   if (code === -32001) return new FreehandAcpError("OVERLOAD", "ACP too many open sessions", { code })
   return new FreehandAcpError("RPC_ERROR", `ACP request failed (${code})`, { code })
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const parseExtensionRecord = (value: unknown): Record<string, unknown> => {
+  if (!isPlainRecord(value)) {
+    throw new FreehandAcpError("RPC_ERROR", "ACP extension returned a non-object result")
+  }
+  return value
 }
 
 export class FreehandAcpClient {
@@ -775,8 +789,9 @@ export class FreehandAcpClient {
     if (session === undefined || session.phase !== "idle") {
       throw new FreehandAcpError("STATE_CONFLICT", "Session is missing or busy")
     }
-    if (params.prompt.length === 0 || params.prompt.every((b) => b.text.trim().length === 0)) {
-      throw new FreehandAcpError("RPC_ERROR", "Prompt must contain non-blank text")
+    if (params.prompt.length === 0 ||
+      params.prompt.every((b) => b.type === "text" && b.text.trim().length === 0)) {
+      throw new FreehandAcpError("RPC_ERROR", "Prompt must contain non-blank text or an image")
     }
     if (signal?.aborted) {
       throw new FreehandAcpError("CANCELLED", "session/prompt aborted before dispatch")
@@ -804,6 +819,142 @@ export class FreehandAcpClient {
       }
       throw error
     }
+  }
+
+  async sessionConfigure(
+    params: {
+      readonly sessionId: string
+      readonly reasoningEffort?: string
+      readonly maxOutputTokens?: number
+      readonly serviceTier?: string | null
+      readonly modelOptions?: Readonly<Record<string, unknown>>
+      readonly model?: string
+      readonly connectionId?: string
+    },
+    signal?: AbortSignal,
+  ): Promise<AcpConfigureResult> {
+    const session = this.requireExtensionSession(params.sessionId, false)
+    const payload: Record<string, unknown> = { sessionId: params.sessionId }
+    if (params.reasoningEffort !== undefined) payload.reasoningEffort = params.reasoningEffort
+    if (params.maxOutputTokens !== undefined) payload.maxOutputTokens = params.maxOutputTokens
+    if (params.serviceTier !== undefined) payload.serviceTier = params.serviceTier
+    if (params.modelOptions !== undefined) payload.modelOptions = params.modelOptions
+    if (params.model !== undefined) payload.model = params.model
+    if (params.connectionId !== undefined) payload.connectionId = params.connectionId
+    const { result } = await this.sendRequest(
+      "openagent/session/configure",
+      payload,
+      ACP_TIMEOUTS.sessionExtensionMs,
+      session.sessionId,
+      signal,
+    )
+    const record = parseExtensionRecord(result)
+    if (typeof record.model !== "string" || !isPlainRecord(record.applied)) {
+      throw new FreehandAcpError("RPC_ERROR", "ACP configure returned an invalid result")
+    }
+    return { model: record.model, applied: record.applied }
+  }
+
+  async sessionSteer(
+    params: { readonly sessionId: string; readonly text: string; readonly mode?: "steer" | "queue" },
+    signal?: AbortSignal,
+  ): Promise<AcpSteerResult> {
+    const session = this.requireExtensionSession(params.sessionId, true)
+    if (params.text.trim().length === 0) {
+      throw new FreehandAcpError("RPC_ERROR", "Steering text must not be blank")
+    }
+    const mode = params.mode ?? "steer"
+    const { result } = await this.sendRequest(
+      "openagent/session/steer",
+      { sessionId: session.sessionId, text: params.text, mode },
+      ACP_TIMEOUTS.sessionExtensionMs,
+      session.sessionId,
+      signal,
+    )
+    const record = parseExtensionRecord(result)
+    const status = record.status
+    if ((status !== "started" && status !== "queued") || record.mode !== mode) {
+      throw new FreehandAcpError("RPC_ERROR", "ACP steer returned an invalid result")
+    }
+    return { status, mode }
+  }
+
+  async sessionQueueWithdraw(
+    params: { readonly sessionId: string; readonly queueId?: string; readonly text?: string },
+    signal?: AbortSignal,
+  ): Promise<AcpQueueWithdrawResult> {
+    const session = this.requireExtensionSession(params.sessionId, true)
+    if (params.queueId === undefined && params.text === undefined) {
+      throw new FreehandAcpError("RPC_ERROR", "Withdraw requires a queueId or text")
+    }
+    const payload: Record<string, unknown> = { sessionId: session.sessionId }
+    if (params.queueId !== undefined) payload.queueId = params.queueId
+    if (params.text !== undefined) payload.text = params.text
+    const { result } = await this.sendRequest(
+      "openagent/session/queue_withdraw",
+      payload,
+      ACP_TIMEOUTS.sessionExtensionMs,
+      session.sessionId,
+      signal,
+    )
+    const record = parseExtensionRecord(result)
+    if (record.withdrawn !== true) {
+      throw new FreehandAcpError("RPC_ERROR", "ACP queue withdraw returned an invalid result")
+    }
+    return { withdrawn: true }
+  }
+
+  async sessionQueueEdit(
+    params: {
+      readonly sessionId: string
+      readonly queueId: string
+      readonly text: string
+      readonly mode?: "steer" | "queue"
+    },
+    signal?: AbortSignal,
+  ): Promise<AcpQueueEditResult> {
+    const session = this.requireExtensionSession(params.sessionId, true)
+    if (params.queueId.length === 0 || params.text.trim().length === 0) {
+      throw new FreehandAcpError("RPC_ERROR", "Queue edit requires a queueId and non-blank text")
+    }
+    const payload: Record<string, unknown> = {
+      sessionId: session.sessionId,
+      queueId: params.queueId,
+      text: params.text,
+    }
+    if (params.mode !== undefined) payload.mode = params.mode
+    const { result } = await this.sendRequest(
+      "openagent/session/queue_edit",
+      payload,
+      ACP_TIMEOUTS.sessionExtensionMs,
+      session.sessionId,
+      signal,
+    )
+    const record = parseExtensionRecord(result)
+    if (record.status !== "queued" || (record.queueId !== null && typeof record.queueId !== "string")) {
+      throw new FreehandAcpError("RPC_ERROR", "ACP queue edit returned an invalid result")
+    }
+    return { status: "queued", queueId: record.queueId as string | null }
+  }
+
+  private requireExtensionSession(
+    sessionId: string,
+    requirePrompting: boolean,
+  ): { readonly sessionId: string } {
+    if (this.handshakeOnly) {
+      throw new FreehandAcpError("MODE_VIOLATION", "Session extensions are rejected locally in handshakeOnly mode")
+    }
+    if (!this.initialized) {
+      throw new FreehandAcpError("STATE_CONFLICT", "ACP client is not initialized")
+    }
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) {
+      throw new FreehandAcpError("STATE_CONFLICT", "Session is missing")
+    }
+    if (requirePrompting && session.phase !== "prompting") {
+      throw new FreehandAcpError("STATE_CONFLICT", "Session has no active turn")
+    }
+    return session
   }
 
   async sessionCancel(sessionId: string): Promise<void> {

@@ -71,9 +71,10 @@ apps/sidecar/src/
 │   └── model.ts              Resolves a request into an SDK model; trusted URL validation
 ├── permissions/              Host permission policy and LifecycleStore-bound approval gate
 │   └── index.ts              PermissionPolicy, createApprovalGate, TOOL_PERMISSION_VERSION
-├── sessions/                 Durable sessions, runs, checkpoints, approvals
-│   ├── routes.ts             /v1/sessions, /v1/runs, /v1/checkpoints, /v1/approvals, SSE replay
-│   └── store.ts              SQLite store (LifecycleStore)
+├── sessions/                 Durable sessions, runs, checkpoints, approvals, workspace snapshots
+│   ├── routes.ts             /v1/sessions (+fork/trash/restore/rewind), /v1/runs, /v1/checkpoints, /v1/approvals, SSE replay
+│   ├── store.ts              SQLite v3 store (LifecycleStore, FTS5 session search, checkpoints, snapshots metadata)
+│   └── workspace-snapshots.ts Host workspace snapshot capture, conflict preview and restore (018)
 ├── gateway/                  Bifrost and provider connections
 │   ├── routes.ts             /v1/providers/catalog and /v1/provider-connections/*
 │   ├── catalog.ts            Provider catalog projection
@@ -112,7 +113,7 @@ Dependency direction inside the backend: `main.ts → server.ts → domain route
 apps/sidecar/test/
 ├── sidecar.test.ts           Server-level auth, routing, and shutdown
 ├── agent/                    agent.test.ts, providers.test.ts
-├── sessions/                 lifecycle-store.test.ts, lifecycle-runtime.test.ts (full-process recovery)
+├── sessions/                 lifecycle-store.test.ts, lifecycle-runtime.test.ts, lifecycle-sessions.test.ts, workspace-rewind.test.ts
 ├── gateway/                  Bifrost suite, egress guard, SSRF runtime, provider route contracts, fixtures
 ├── sandbox/                  Sandbox behavior, hardening, remediation, working copy, live Kiri, adversarial harness
 ├── web/                      Web tools, admin, contracts, live Hound

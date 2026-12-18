@@ -136,11 +136,14 @@
       "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
-      "consumerContract": "Authenticated sessions, state, draft and replay routes",
+      "consumerContract": "Authenticated sessions, state, draft, metadata, search, fork, trash/restore, rewind, Freehand session id binding and replay routes",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/sessions/store.ts",
-        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts",
+        "apps/sidecar/src/sessions/workspace-snapshots.ts",
+        "apps/sidecar/test/sessions/lifecycle-sessions.test.ts",
+        "apps/sidecar/test/sessions/workspace-rewind.test.ts"
       ]
     },
     {
@@ -150,11 +153,13 @@
       "ownerSymbol": "LifecycleStore",
       "ownerLayer": "sidecar",
       "persistence": "sidecar-sqlite:lifecycle.sqlite",
-      "consumerContract": "Authenticated checkpoint and run recovery routes",
+      "consumerContract": "Authenticated checkpoint, run recovery and conversation/code rewind routes with pre-rewind recovery checkpoints",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/sessions/store.ts",
-        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts"
+        "apps/sidecar/test/sessions/lifecycle-runtime.test.ts",
+        "apps/sidecar/src/sessions/workspace-snapshots.ts",
+        "apps/sidecar/test/sessions/workspace-rewind.test.ts"
       ]
     },
     {

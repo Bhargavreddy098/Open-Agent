@@ -1039,6 +1039,14 @@ export async function startWorker(
         { generation, elapsedMs: elapsed() },
       )
     }
+    const sessionExtensionsPath = Object.keys(manifest.files).find((p) => p.endsWith("session_extensions.py"))
+    if (!sessionExtensionsPath || dirname(sessionExtensionsPath) !== dirname(workerPyPath)) {
+      throw new FreehandLifecycleError(
+        "UNSAFE_INSTALLATION",
+        "Manifest missing session_extensions.py alongside worker.py",
+        { generation, elapsedMs: elapsed() },
+      )
+    }
     if (deps.toolBridge !== undefined) {
       const toolBridgePath = Object.keys(manifest.files).find((p) => p.endsWith("tool_bridge.py"))
       if (!toolBridgePath || dirname(toolBridgePath) !== dirname(workerPyPath)) {

@@ -25,9 +25,10 @@ export const sendError = (
   code: string,
   message: string,
   headers: Record<string, string>,
+  details?: unknown,
 ): Response => {
   const payload: SidecarErrorResponse = {
-    error: { code, message },
+    error: { code, message, ...(details !== undefined ? { details } : {}) },
   }
   return sendJson(status, payload, headers)
 }

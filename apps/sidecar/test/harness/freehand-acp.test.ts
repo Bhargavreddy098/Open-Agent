@@ -661,3 +661,124 @@ wslOptInTest(
   },
   120_000,
 )
+
+describe("B · OpenAgent session extension RPCs (019)", () => {
+  test("sends configure, steer, queue edit and withdraw over the existing ACP transport", async () => {
+    const peer = createTestPeer()
+    await initializePeer(peer)
+    const newPromise = peer.client.sessionNew({ cwd: "/tmp/ext" })
+    await Promise.resolve()
+    const newReq = peer.received.find((r) => r.method === "session/new")!
+    peer.sendToClient(encodeNdjsonLine({ jsonrpc: "2.0", id: newReq.id, result: { sessionId: "sess-ext" } }))
+    await newPromise
+
+    const configurePromise = peer.client.sessionConfigure({
+      sessionId: "sess-ext",
+      reasoningEffort: "high",
+      maxOutputTokens: 2048,
+      serviceTier: "priority",
+      modelOptions: { temperature: 0.2 },
+    })
+    await Promise.resolve()
+    const configureReq = peer.received.find((r) => r.method === "openagent/session/configure")!
+    expect(configureReq.params).toEqual({
+      sessionId: "sess-ext",
+      reasoningEffort: "high",
+      maxOutputTokens: 2048,
+      serviceTier: "priority",
+      modelOptions: { temperature: 0.2 },
+    })
+    peer.sendToClient(encodeNdjsonLine({
+      jsonrpc: "2.0",
+      id: configureReq.id,
+      result: { model: "pinned-model", applied: { reasoningEffort: "high" } },
+    }))
+    expect(await configurePromise).toEqual({
+      model: "pinned-model",
+      applied: { reasoningEffort: "high" },
+    })
+
+    await expect(
+      peer.client.sessionSteer({ sessionId: "sess-ext", text: "idle steer" }),
+    ).rejects.toMatchObject({ category: "STATE_CONFLICT" })
+
+    const promptPromise = peer.client.sessionPrompt({
+      sessionId: "sess-ext",
+      prompt: [{ type: "text", text: "start turn" }],
+    })
+    await Promise.resolve()
+    const promptReq = peer.received.find((r) => r.method === "session/prompt")!
+
+    const steerPromise = peer.client.sessionSteer({ sessionId: "sess-ext", text: "focus on tests" })
+    await Promise.resolve()
+    const steerReq = peer.received.find((r) => r.method === "openagent/session/steer")!
+    expect(steerReq.params).toEqual({ sessionId: "sess-ext", text: "focus on tests", mode: "steer" })
+    peer.sendToClient(encodeNdjsonLine({
+      jsonrpc: "2.0",
+      id: steerReq.id,
+      result: { status: "queued", mode: "steer" },
+    }))
+    expect(await steerPromise).toEqual({ status: "queued", mode: "steer" })
+
+    const editPromise = peer.client.sessionQueueEdit({
+      sessionId: "sess-ext",
+      queueId: "q-1",
+      text: "edited follow-up",
+    })
+    await Promise.resolve()
+    const editReq = peer.received.find((r) => r.method === "openagent/session/queue_edit")!
+    expect(editReq.params).toEqual({ sessionId: "sess-ext", queueId: "q-1", text: "edited follow-up" })
+    peer.sendToClient(encodeNdjsonLine({
+      jsonrpc: "2.0",
+      id: editReq.id,
+      result: { status: "queued", queueId: "q-2" },
+    }))
+    expect(await editPromise).toEqual({ status: "queued", queueId: "q-2" })
+
+    const withdrawPromise = peer.client.sessionQueueWithdraw({ sessionId: "sess-ext", queueId: "q-2" })
+    await Promise.resolve()
+    const withdrawReq = peer.received.find((r) => r.method === "openagent/session/queue_withdraw")!
+    expect(withdrawReq.params).toEqual({ sessionId: "sess-ext", queueId: "q-2" })
+    peer.sendToClient(encodeNdjsonLine({
+      jsonrpc: "2.0",
+      id: withdrawReq.id,
+      result: { withdrawn: true },
+    }))
+    expect(await withdrawPromise).toEqual({ withdrawn: true })
+
+    peer.sendToClient(encodeNdjsonLine({
+      jsonrpc: "2.0",
+      id: promptReq.id,
+      result: { stopReason: "end_turn" },
+    }))
+    expect(await promptPromise).toEqual({ stopReason: "end_turn" })
+
+    const imagePrompt = peer.client.sessionPrompt({
+      sessionId: "sess-ext",
+      prompt: [
+        { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+        { type: "text", text: "describe" },
+      ],
+    })
+    await Promise.resolve()
+    const imageReq = peer.received.filter((r) => r.method === "session/prompt")[1]!
+    expect(imageReq.params).toMatchObject({
+      sessionId: "sess-ext",
+      prompt: [
+        { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+        { type: "text", text: "describe" },
+      ],
+    })
+    peer.sendToClient(encodeNdjsonLine({
+      jsonrpc: "2.0",
+      id: imageReq.id,
+      result: { stopReason: "end_turn" },
+    }))
+    expect(await imagePrompt).toEqual({ stopReason: "end_turn" })
+
+    await expect(
+      peer.client.sessionPrompt({ sessionId: "sess-ext", prompt: [{ type: "text", text: "   " }] }),
+    ).rejects.toMatchObject({ category: "RPC_ERROR" })
+    peer.client.dispose()
+  })
+})

@@ -30,13 +30,13 @@ OpenAgent is agent-only. Freehand must own the sole production loop, and `AgentR
 
 `LifecycleStore` v2 binds approvals with HMAC-SHA256 over `(workspaceId, sessionId, runId, toolCallId, toolName, version, canonical args)` and expiry, adds one-shot `consumeApproval`, and stores exact-action scoped rules in `approval_rules`. `apps/sidecar/src/permissions/index.ts` (`createApprovalGate`, `permissionPolicy`) is the producer for sandbox-capability tools: it creates the approval, emits `approval-requested` on the run stream, waits for a decision, cancels pending approvals on abort, denies on expiry/mismatch/replay and honours unexpired exact-action scoped rules. `validateAndExecuteToolCall` consults the run-composition authorization seam before executing a tool; `AgentRunManager` and `server.ts` compose the gate. The desktop opens a GPUI Kit approval dialog and posts approve-once, approve-for-session and deny decisions. `layers.json` sets `permissionEnginePresent: true` and `ownership.json` promotes `permission-decisions` to `implemented`; `realToolsEnabled` stays false until `workspace-runtime` (deferred) is satisfied and the controlled cutover is authorized.
 
-### G6. Checkpoints record data only
+### G6. Checkpoints record data only (018 offline rewind delivered)
 
-`AgentRunManager` writes a checkpoint per turn from `conversationMessages` and tool results. Nothing creates file snapshots, inspects diffs, restores files or rewinds conversation. The desktop never calls checkpoint routes. Upstream `snapshots.py` semantics (per-turn git repo, conflict detection, restore paths) have no equivalent.
+018 adds conversation rewind with a pre-rewind recovery checkpoint, host workspace snapshot pairs, conflict preview requiring `confirm=true`, removed-file restore, unrelated-edit preservation and a pre-rewind recovery snapshot through `sessions/workspace-snapshots.ts` and `POST /v1/sessions/:id/rewind`. Still open: desktop consumer (021), per-turn snapshots captured inside a live Docker run beyond the configured runtime hooks, and upstream git-history parity (blocked by P-03/020).
 
-### G7. Durable session lifecycle routes have no consumer
+### G7. Durable session lifecycle routes have no consumer (018 offline session management delivered)
 
-`/v1/sessions`, `/v1/runs`, `/v1/sessions/:id/events`, checkpoints and approvals are implemented and tested by `test/sessions/*`. The desktop never calls them: it keeps the transcript in Rust memory, sends `messages` per run and no `sessionId`. Every desktop run creates a new lifecycle session row. There is no restore after restart, no search, no fork, no trash, no title.
+018 extends `/v1/sessions` with title/auto-title, pin, archive, FTS5 search, fork, soft trash/restore, confirmed permanent delete and rewind, and binds Freehand session ids through `LifecycleStore` v3. Still open: the desktop keeps the transcript in Rust memory, sends `messages` per run and no `sessionId`, so restore after restart and session search/fork/trash UI remain a 021 desktop item; live Freehand session files remain blocked by P-03.
 
 ### G8. Model-managed context synchronization absent (017 offline forwarding delivered)
 

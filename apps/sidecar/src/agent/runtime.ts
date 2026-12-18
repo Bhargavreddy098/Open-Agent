@@ -22,6 +22,7 @@ import {
 } from "./types.ts"
 import type { LifecycleStore } from "../sessions/store.ts"
 import type { SandboxManager } from "../sandbox/manager.ts"
+import type { WorkspaceSnapshotStore } from "../sessions/workspace-snapshots.ts"
 import { SidecarRequestError } from "../http/errors.ts"
 import { formatSseFrame, normalizeSseError, type SidecarSseError } from "../http/sse.ts"
 
@@ -47,6 +48,7 @@ export interface AgentRunManagerOptions {
   readonly lifecycle?: LifecycleStore
   readonly sandbox?: AgentRunSandbox
   readonly permissions?: PermissionEngine
+  readonly workspaceSnapshots?: WorkspaceSnapshotStore
 }
 
 export interface StartAgentRunOptions {
@@ -75,6 +77,7 @@ export class AgentRunManager {
   private readonly lifecycle: LifecycleStore | undefined
   private readonly sandbox: AgentRunSandbox | undefined
   private readonly permissions: PermissionEngine | undefined
+  private readonly workspaceSnapshots: WorkspaceSnapshotStore | undefined
 
   constructor(options: AgentRunManagerOptions) {
     this.lifecycle = options.lifecycle
@@ -83,6 +86,7 @@ export class AgentRunManager {
     this.limits = resolveAgentRuntimeLimits(options.limits)
     this.sandbox = options.sandbox
     this.permissions = options.permissions
+    this.workspaceSnapshots = options.workspaceSnapshots
   }
 
   get activeRunCount(): number {
@@ -135,6 +139,27 @@ export class AgentRunManager {
           console.error(`Sandbox cancellation failed for run ${activeRun.runId}: ${message}`)
         })
       }
+    }
+  }
+
+  private async captureWorkspaceSnapshot(
+    runId: string,
+    runScope: { readonly sessionId: string } | undefined,
+    phase: "before" | "after",
+  ): Promise<void> {
+    if (this.workspaceSnapshots === undefined || this.sandbox === undefined || runScope === undefined) {
+      return
+    }
+    try {
+      await this.workspaceSnapshots.capture({
+        sessionId: runScope.sessionId,
+        runId,
+        phase,
+        workspaceDir: this.sandbox.workspacePath,
+      })
+    } catch (snapshotError: unknown) {
+      const message = snapshotError instanceof Error ? snapshotError.message : "unknown error"
+      console.error(`Workspace snapshot (${phase}) failed for run ${runId}: ${message}`)
     }
   }
 
@@ -252,6 +277,7 @@ export class AgentRunManager {
           safeEnqueue("run-start", runStartEvent)
 
           if (this.sandbox !== undefined) {
+            await this.captureWorkspaceSnapshot(runId, runScope, "before")
             await this.sandbox.manager.provisionRun(runId, this.sandbox.workspacePath)
           }
           if (abortController.signal.aborted) {
@@ -286,6 +312,7 @@ export class AgentRunManager {
           const outcome = await this.engine.run(
             {
               runId,
+              ...(runScope !== undefined ? { sessionId: runScope.sessionId } : {}),
               model: options.model,
               messages: options.messages,
               ...(options.system !== undefined ? { system: options.system } : {}),
@@ -332,6 +359,19 @@ export class AgentRunManager {
               recordToolResult: (result) => {
                 lifecycle?.recordTool(runId, result.id, result.name, result.isError ?? false)
               },
+              ...(runScope !== undefined
+                ? {
+                    onExternalSessionId: (externalSessionId: string) => {
+                      if (!lifecycle) return
+                      try {
+                        lifecycle.bindFreehandSession(runScope.sessionId, externalSessionId)
+                      } catch (bindError: unknown) {
+                        const message = bindError instanceof Error ? bindError.message : "unknown error"
+                        console.error(`Freehand session binding failed for ${runId}: ${message}`)
+                      }
+                    },
+                  }
+                : {}),
             },
           )
           if (outcome.terminalStatus !== undefined) {
@@ -351,6 +391,7 @@ export class AgentRunManager {
           if (this.sandbox !== undefined) {
             try {
               await this.sandbox.manager.disposeRun(runId)
+              await this.captureWorkspaceSnapshot(runId, runScope, "after")
             } catch (error: unknown) {
               sandboxCleanupError = error
             }

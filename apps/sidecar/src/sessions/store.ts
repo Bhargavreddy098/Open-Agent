@@ -229,6 +229,33 @@ function scopeFingerprint(scope: {
   ])).digest("hex")
 }
 
+export interface QueuedMessageRecord {
+  readonly id: string
+  readonly sessionId: string
+  readonly runId: string | null
+  readonly text: string
+  readonly mode: "steer" | "queue"
+  readonly state: "queued" | "delivered" | "withdrawn"
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface SessionRow {
+  readonly id: string
+  readonly draft: string
+  readonly workspaceId: string
+  readonly state: SessionStatus
+  readonly providerId: string | null
+  readonly modelId: string | null
+  readonly title: string | null
+  readonly pinned: boolean
+  readonly archivedAt: number | null
+  readonly trashedAt: number | null
+  readonly freehandSessionId: string | null
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
 export class LifecycleStore {
   private readonly db: Database
 
@@ -239,7 +266,7 @@ export class LifecycleStore {
       this.db.transaction(() => {
         const migration = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()
         const version = migration?.user_version ?? 0
-        if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+        if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
           throw new Error("Unsupported lifecycle database version")
         }
         if (version === 0) this.db.exec(`
@@ -324,6 +351,25 @@ export class LifecycleStore {
           CREATE INDEX workspace_snapshots_session ON workspace_snapshots(session_id, created_at);
           PRAGMA user_version = 3;
         `)
+        if (version < 4) this.db.exec(`
+          CREATE TABLE queued_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            run_id TEXT,
+            text TEXT NOT NULL,
+            mode TEXT NOT NULL CHECK(mode IN ('steer','queue')),
+            state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','delivered','withdrawn')),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE INDEX queued_messages_session ON queued_messages(session_id, state, created_at);
+          CREATE TABLE skill_trust (
+            path TEXT PRIMARY KEY,
+            digest TEXT NOT NULL,
+            trusted_at INTEGER NOT NULL
+          );
+          PRAGMA user_version = 4;
+        `)
       }).immediate()
     } catch (error) {
       this.db.close()
@@ -340,20 +386,44 @@ export class LifecycleStore {
       [crypto.randomUUID(), sessionId, runId, type, Date.now(), JSON.stringify(payload)])
   }
 
+  private refreshSessionSearch(sessionId: string): void {
+    this.db.run(
+      "DELETE FROM session_search WHERE rowid IN (SELECT rowid FROM session_search WHERE session_id=?)",
+      [sessionId],
+    )
+    const row = this.db.query<{ title: string | null }, [string]>(
+      "SELECT title FROM sessions WHERE id=?",
+    ).get(sessionId)
+    if (!row) return
+    const body = this.db.query<{ content: string }, [string]>(
+      "SELECT content FROM messages WHERE session_id=? ORDER BY position",
+    ).all(sessionId).map((message) => message.content).join("\n")
+    this.db.run("INSERT INTO session_search(session_id,title,body) VALUES (?,?,?)", [
+      sessionId, row.title ?? "", body,
+    ])
+  }
+
   createSession(workspaceId: string): { readonly id: string; readonly workspaceId: string } {
     return this.db.transaction(() => {
       const id = crypto.randomUUID()
       const now = Date.now()
       this.db.run("INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES (?,?,?,?)", [id, workspaceId, now, now])
       this.append(id, null, "session-start", { metadata: { workspaceId }, state: "starting" })
+      this.refreshSessionSearch(id)
       return { id, workspaceId }
     }).immediate()
   }
 
-  session(id: string) {
-    return this.db.query<{ id: string; draft: string; workspaceId: string; state: SessionStatus; providerId: string | null; modelId: string | null }, [string]>(
-      "SELECT id,draft,state,workspace_id AS workspaceId,provider_id AS providerId,model_id AS modelId FROM sessions WHERE id=?",
-    ).get(id)
+  session(id: string): SessionRow | null {
+    const row = this.db.query<{
+      id: string; draft: string; workspaceId: string; state: SessionStatus; providerId: string | null;
+      modelId: string | null; title: string | null; pinned: number; archivedAt: number | null;
+      trashedAt: number | null; freehandSessionId: string | null; createdAt: number; updatedAt: number;
+    }, [string]>(`SELECT id,draft,state,workspace_id AS workspaceId,provider_id AS providerId,
+      model_id AS modelId,title,pinned,archived_at AS archivedAt,trashed_at AS trashedAt,
+      freehand_session_id AS freehandSessionId,created_at AS createdAt,updated_at AS updatedAt
+      FROM sessions WHERE id=?`).get(id)
+    return row ? { ...row, pinned: row.pinned !== 0 } : null
   }
 
   transitionSession(id: string, state: SessionStatus): boolean {
@@ -369,11 +439,194 @@ export class LifecycleStore {
   }
 
   deleteSession(id: string): boolean {
-    return this.db.transaction(() => this.db.run(
-      `DELETE FROM sessions WHERE id=? AND NOT EXISTS (
-        SELECT 1 FROM runs WHERE session_id=? AND status IN ${unfinished}
-      )`, [id, id],
-    ).changes === 1).immediate()
+    return this.db.transaction(() => {
+      const deleted = this.db.run(
+        `DELETE FROM sessions WHERE id=? AND NOT EXISTS (
+          SELECT 1 FROM runs WHERE session_id=? AND status IN ${unfinished}
+        )`, [id, id],
+      ).changes === 1
+      if (deleted) {
+        this.db.run(
+          "DELETE FROM session_search WHERE rowid IN (SELECT rowid FROM session_search WHERE session_id=?)",
+          [id],
+        )
+      }
+      return deleted
+    }).immediate()
+  }
+
+  private hasUnfinishedRun(sessionId: string): boolean {
+    return this.db.query(
+      `SELECT 1 FROM runs WHERE session_id=? AND status IN ${unfinished} LIMIT 1`,
+    ).get(sessionId) !== null
+  }
+
+  updateSessionMetadata(sessionId: string, patch: SessionMetadataPatch): SessionRow {
+    if (patch.title === undefined && patch.pinned === undefined && patch.archived === undefined) {
+      throw new Error("Session metadata update is empty")
+    }
+    let title: string | null | undefined
+    if (patch.title !== undefined) {
+      if (patch.title === null) {
+        title = null
+      } else {
+        const trimmed = clipTitle(patch.title, SESSION_TITLE_MAX_CHARS)
+        if (trimmed.length === 0 || Array.from(trimmed).length > SESSION_TITLE_MAX_CHARS ||
+          patch.title.trim().length > SESSION_TITLE_MAX_CHARS) {
+          throw new Error(`Session title must be 1 to ${SESSION_TITLE_MAX_CHARS} characters`)
+        }
+        title = trimmed
+      }
+    }
+    return this.db.transaction(() => {
+      const current = this.sessionRow(sessionId)
+      if (!current) throw new Error("Session not found")
+      const nextTitle = title === undefined ? current.title : title
+      const nextPinned = patch.pinned ?? current.pinned
+      let nextArchived = current.archivedAt
+      if (patch.archived === true) nextArchived = current.archivedAt ?? Date.now()
+      if (patch.archived === false) nextArchived = null
+      this.db.run(
+        "UPDATE sessions SET title=?,pinned=?,archived_at=?,updated_at=? WHERE id=?",
+        [nextTitle, Number(nextPinned), nextArchived, Date.now(), sessionId],
+      )
+      if (title !== undefined) this.refreshSessionSearch(sessionId)
+      this.append(sessionId, null, "session-update", {
+        changes: {
+          ...(patch.title !== undefined ? { title: nextTitle } : {}),
+          ...(patch.pinned !== undefined ? { pinned: nextPinned } : {}),
+          ...(patch.archived !== undefined ? { archived: nextArchived !== null } : {}),
+        },
+      })
+      const updated = this.sessionRow(sessionId)
+      if (!updated) throw new Error("Session not found")
+      return updated
+    }).immediate()
+  }
+
+  private sessionRow(id: string): SessionRow | null {
+    return this.session(id)
+  }
+
+  trashSession(id: string): "ok" | "missing" | "busy" {
+    return this.db.transaction(() => {
+      const current = this.sessionRow(id)
+      if (!current) return "missing" as const
+      if (this.hasUnfinishedRun(id)) return "busy" as const
+      if (current.trashedAt !== null) return "ok" as const
+      const now = Date.now()
+      this.db.run("UPDATE sessions SET trashed_at=?,pinned=0,updated_at=? WHERE id=?", [now, now, id])
+      this.append(id, null, "session-trashed", { trashedAt: now })
+      return "ok" as const
+    }).immediate()
+  }
+
+  restoreSession(id: string): "ok" | "missing" | "not-trashed" {
+    return this.db.transaction(() => {
+      const current = this.sessionRow(id)
+      if (!current) return "missing" as const
+      if (current.trashedAt === null) return "not-trashed" as const
+      const now = Date.now()
+      this.db.run("UPDATE sessions SET trashed_at=NULL,updated_at=? WHERE id=?", [now, id])
+      this.append(id, null, "session-restored", { restoredAt: now })
+      return "ok" as const
+    }).immediate()
+  }
+
+  forkSession(sourceId: string, options: SessionForkOptions = {}): SessionRow {
+    if (options.messageCount !== undefined &&
+      (!Number.isSafeInteger(options.messageCount) || options.messageCount < 0)) {
+      throw new Error("Session fork messageCount must be a non-negative integer")
+    }
+    return this.db.transaction(() => {
+      const source = this.sessionRow(sourceId)
+      if (!source) throw new Error("Session not found")
+      if (source.trashedAt !== null) throw new Error("Session is trashed")
+      if (this.hasUnfinishedRun(sourceId)) throw new Error("Session has unfinished runs")
+      const id = crypto.randomUUID()
+      const now = Date.now()
+      let title: string | null
+      if (options.title !== undefined) {
+        const trimmed = clipTitle(options.title, SESSION_TITLE_MAX_CHARS)
+        if (trimmed.length === 0 || options.title.trim().length > SESSION_TITLE_MAX_CHARS) {
+          throw new Error(`Session title must be 1 to ${SESSION_TITLE_MAX_CHARS} characters`)
+        }
+        title = trimmed
+      } else if (source.title !== null && source.title.length > 0) {
+        title = source.title.endsWith("(branch)")
+          ? source.title
+          : clipTitle(`${source.title} (branch)`, SESSION_TITLE_MAX_CHARS)
+      } else {
+        title = null
+      }
+      this.db.run(`INSERT INTO sessions(id,workspace_id,created_at,updated_at,state,draft,provider_id,model_id,title)
+        VALUES (?,?,?,?,'starting','',?,?,?)`, [
+        id, source.workspaceId, now, now, source.providerId, source.modelId, title,
+      ])
+      const sourceRuns = this.db.query<{
+        id: string; status: RunStatus; parameters: string; created_at: number; started_at: number | null;
+        finished_at: number | null; result: string | null;
+      }, [string]>(`SELECT id,status,parameters,created_at,started_at,finished_at,result FROM runs
+        WHERE session_id=? ORDER BY created_at,id`).all(sourceId)
+      const runMap = new Map<string, string>()
+      for (const run of sourceRuns) {
+        const newRunId = crypto.randomUUID()
+        runMap.set(run.id, newRunId)
+        this.db.run(`INSERT INTO runs(id,session_id,status,parameters,revision,created_at,started_at,finished_at,result)
+          VALUES (?,?,?,?,0,?,?,?,?)`, [
+          newRunId, id, run.status, run.parameters, run.created_at, run.started_at, run.finished_at, run.result,
+        ])
+      }
+      const sourceMessages = this.db.query<{
+        role: string; content: string; timestamp: number; runId: string;
+      }, [string]>(`SELECT role,content,run_id AS runId,timestamp FROM messages
+        WHERE session_id=? ORDER BY position`).all(sourceId)
+      const copied = options.messageCount === undefined
+        ? sourceMessages
+        : sourceMessages.slice(0, options.messageCount)
+      for (const message of copied) {
+        const runId = runMap.get(message.runId)
+        if (runId === undefined) continue
+        this.db.run("INSERT INTO messages(session_id,run_id,role,content,timestamp) VALUES (?,?,?,?,?)", [
+          id, runId, message.role, message.content, message.timestamp,
+        ])
+      }
+      this.append(id, null, "session-forked", { sourceSessionId: sourceId, messages: copied.length })
+      this.refreshSessionSearch(id)
+      const forked = this.sessionRow(id)
+      if (!forked) throw new Error("Session not found")
+      return forked
+    }).immediate()
+  }
+
+  bindFreehandSession(sessionId: string, freehandSessionId: string): SessionRow {
+    if (!FREEHAND_SESSION_ID_PATTERN.test(freehandSessionId)) {
+      throw new Error("Invalid Freehand session id")
+    }
+    return this.db.transaction(() => {
+      const current = this.sessionRow(sessionId)
+      if (!current) throw new Error("Session not found")
+      if (current.freehandSessionId === freehandSessionId) return current
+      if (current.freehandSessionId !== null) {
+        throw new Error("Session is already bound to a Freehand session")
+      }
+      if (this.sessionByFreehandId(freehandSessionId) !== null) {
+        throw new Error("Freehand session is already bound")
+      }
+      this.db.run("UPDATE sessions SET freehand_session_id=?,updated_at=? WHERE id=?",
+        [freehandSessionId, Date.now(), sessionId])
+      this.append(sessionId, null, "session-update", { changes: { freehandSessionBound: true } })
+      const updated = this.sessionRow(sessionId)
+      if (!updated) throw new Error("Session not found")
+      return updated
+    }).immediate()
+  }
+
+  sessionByFreehandId(freehandSessionId: string): SessionRow | null {
+    const row = this.db.query<{ id: string }, [string]>(
+      "SELECT id FROM sessions WHERE freehand_session_id=?",
+    ).get(freehandSessionId)
+    return row ? this.session(row.id) : null
   }
 
   saveDraft(sessionId: string, draft: string): void {
@@ -404,16 +657,27 @@ export class LifecycleStore {
         this.db.run("INSERT INTO messages(session_id,run_id,role,content,timestamp) VALUES (?,?,?,?,?)",
           [sessionId, id, message.role, redactText(message.content), now])
       }
-      this.db.run(`UPDATE sessions SET updated_at=?,provider_id=coalesce(?,provider_id),model_id=coalesce(?,model_id)
-        WHERE id=?`, [now, selection.provider ?? null, selection.model ?? null, sessionId])
+      const current = this.sessionRow(sessionId)
+      const autoTitle = current?.title === null ? deriveSessionTitle(messages) : null
+      this.db.run(`UPDATE sessions SET updated_at=?,provider_id=coalesce(?,provider_id),model_id=coalesce(?,model_id),
+        title=coalesce(?,title) WHERE id=?`, [
+        now, selection.provider ?? null, selection.model ?? null, autoTitle, sessionId,
+      ])
+      this.refreshSessionSearch(sessionId)
       this.append(sessionId, id, "run-record-created", { parameters: selection })
     }).immediate()
   }
 
   recordMessage(runId: string, message: Message): void {
-    this.db.run(`INSERT INTO messages(session_id,run_id,role,content,timestamp)
+    const changed = this.db.run(`INSERT INTO messages(session_id,run_id,role,content,timestamp)
       SELECT session_id,id,?,?,? FROM runs WHERE id=? AND status='running_model'`,
-      [message.role, redactText(message.content), Date.now(), runId])
+      [message.role, redactText(message.content), Date.now(), runId]).changes
+    if (changed === 1) {
+      const row = this.db.query<{ sessionId: string }, [string]>(
+        "SELECT session_id AS sessionId FROM runs WHERE id=?",
+      ).get(runId)
+      if (row) this.refreshSessionSearch(row.sessionId)
+    }
   }
 
   recordTool(runId: string, toolCallId: string, toolName: string, isError: boolean): void {
@@ -472,18 +736,24 @@ export class LifecycleStore {
     return this.db.transaction(() => {
       const run = this.run(runId)
       if (!run) throw new Error("Run not found")
-      const id = crypto.randomUUID()
-      const version = run.revision + 1
-      const payload = JSON.stringify(state)
-      const checksum = checkpointDigest({ id, runId, version, schemaVersion, payload })
-      this.db.run("UPDATE runs SET revision=? WHERE id=?", [version, runId])
-      this.db.run("INSERT INTO checkpoints VALUES (?,?,?,?,?,?,?)", [id, runId, version, schemaVersion, payload, checksum, Date.now()])
-      this.db.run(`DELETE FROM checkpoints WHERE run_id=? AND version NOT IN (
-        SELECT version FROM checkpoints WHERE run_id=? ORDER BY version DESC LIMIT 50
-      )`, [runId, runId])
-      this.append(run.sessionId, runId, "checkpoint-created", { checkpointId: id, version })
-      return { id, runId, version, schemaVersion, state }
+      return this.insertCheckpoint(run, state)
     }).immediate()
+  }
+
+  private insertCheckpoint(run: RunRow, state: CheckpointState) {
+    const id = crypto.randomUUID()
+    const version = run.revision + 1
+    const payload = JSON.stringify(state)
+    const checksum = checkpointDigest({ id, runId: run.id, version, schemaVersion, payload })
+    this.db.run("UPDATE runs SET revision=? WHERE id=?", [version, run.id])
+    this.db.run("INSERT INTO checkpoints VALUES (?,?,?,?,?,?,?)", [
+      id, run.id, version, schemaVersion, payload, checksum, Date.now(),
+    ])
+    this.db.run(`DELETE FROM checkpoints WHERE run_id=? AND version NOT IN (
+      SELECT version FROM checkpoints WHERE run_id=? ORDER BY version DESC LIMIT 50
+    )`, [run.id, run.id])
+    this.append(run.sessionId, run.id, "checkpoint-created", { checkpointId: id, version })
+    return { id, runId: run.id, version, schemaVersion, state }
   }
 
   checkpoint(id: string) {
@@ -731,9 +1001,256 @@ export class LifecycleStore {
     })
   }
 
-  sessions() {
-    return this.db.query(`SELECT id,workspace_id AS workspaceId,created_at AS createdAt,updated_at AS updatedAt,
-      state,provider_id AS providerId,model_id AS modelId FROM sessions ORDER BY created_at,id`).all()
+  sessions(options: SessionListOptions = {}): ReadonlyArray<SessionRow> {
+    const filters: Array<string> = []
+    const params: Array<string | number> = []
+    filters.push(options.trashed === true ? "s.trashed_at IS NOT NULL" : "s.trashed_at IS NULL")
+    if (options.includeArchived !== true) filters.push("s.archived_at IS NULL")
+    if (options.query !== undefined && options.query.trim().length > 0) {
+      const match = buildSearchQuery(options.query)
+      if (match === null) return []
+      filters.push("s.id IN (SELECT session_id FROM session_search WHERE session_search MATCH ?)")
+      params.push(match)
+    }
+    const rows = this.db.query<{
+      id: string; draft: string; workspaceId: string; state: SessionStatus; providerId: string | null;
+      modelId: string | null; title: string | null; pinned: number; archivedAt: number | null;
+      trashedAt: number | null; freehandSessionId: string | null; createdAt: number; updatedAt: number;
+    }, Array<string | number>>(`SELECT s.id,s.draft,s.state,s.workspace_id AS workspaceId,
+      s.provider_id AS providerId,s.model_id AS modelId,s.title,s.pinned,s.archived_at AS archivedAt,
+      s.trashed_at AS trashedAt,s.freehand_session_id AS freehandSessionId,s.created_at AS createdAt,
+      s.updated_at AS updatedAt FROM sessions s WHERE ${filters.join(" AND ")}
+      ORDER BY s.pinned DESC, s.updated_at DESC, s.id`).all(...params)
+    return rows.map((row) => ({ ...row, pinned: row.pinned !== 0 }))
+  }
+
+  latestCheckpointId(sessionId: string): string | null {
+    const row = this.db.query<{ id: string }, [string]>(`SELECT c.id AS id FROM checkpoints c
+      JOIN runs r ON r.id=c.run_id WHERE r.session_id=?
+      ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1`).get(sessionId)
+    return row?.id ?? null
+  }
+
+  rewindConversation(sessionId: string, checkpointId?: string) {
+    const targetId = checkpointId ?? this.latestCheckpointId(sessionId)
+    if (targetId === null) throw new Error("Checkpoint not found")
+    return this.db.transaction(() => {
+      const session = this.sessionRow(sessionId)
+      if (!session) throw new Error("Session not found")
+      if (session.trashedAt !== null) throw new Error("Session is trashed")
+      if (this.hasUnfinishedRun(sessionId)) throw new Error("Session has unfinished runs")
+      const checkpoint = this.checkpoint(targetId)
+      if (!checkpoint) throw new Error("Checkpoint not found")
+      const run = this.run(checkpoint.runId)
+      if (!run || run.sessionId !== sessionId) throw new Error("Checkpoint not found")
+      const currentMessages = this.db.query<{ role: string; content: string }, [string]>(
+        "SELECT role,content FROM messages WHERE session_id=? ORDER BY position",
+      ).all(sessionId)
+      const currentConversation = currentMessages
+        .filter((message) => message.role === "user" || message.role === "assistant")
+        .map((message) => ({ role: message.role, content: message.content }))
+      const recovery = this.insertCheckpoint(run, {
+        turn: checkpoint.state.turn,
+        conversation: currentConversation,
+        toolResults: this.toolResults(run.id),
+      })
+      const now = Date.now()
+      this.db.run("DELETE FROM messages WHERE session_id=?", [sessionId])
+      for (const message of checkpoint.state.conversation) {
+        this.db.run("INSERT INTO messages(session_id,run_id,role,content,timestamp) VALUES (?,?,?,?,?)", [
+          sessionId, run.id, message.role, message.content, now,
+        ])
+      }
+      this.db.run("UPDATE sessions SET state='active',updated_at=? WHERE id=?", [now, sessionId])
+      this.refreshSessionSearch(sessionId)
+      this.append(sessionId, run.id, "session-rewound", {
+        checkpointId: checkpoint.id,
+        recoveryCheckpointId: recovery.id,
+        messagesBefore: currentMessages.length,
+        messagesAfter: checkpoint.state.conversation.length,
+      })
+      return {
+        checkpointId: checkpoint.id,
+        recoveryCheckpointId: recovery.id,
+        runId: run.id,
+        messagesBefore: currentMessages.length,
+        messagesAfter: checkpoint.state.conversation.length,
+        messages: checkpoint.state.conversation,
+      }
+    }).immediate()
+  }
+
+  saveWorkspaceSnapshot(input: {
+    readonly sessionId: string
+    readonly runId: string
+    readonly phase: "before" | "after" | "recovery"
+    readonly digest: string
+    readonly files: ReadonlyArray<WorkspaceSnapshotFile>
+  }): WorkspaceSnapshotRecord {
+    return this.db.transaction(() => {
+      if (!this.sessionRow(input.sessionId)) throw new Error("Session not found")
+      const id = crypto.randomUUID()
+      const createdAt = Date.now()
+      this.db.run(`INSERT INTO workspace_snapshots(id,session_id,run_id,phase,digest,files,created_at)
+        VALUES (?,?,?,?,?,?,?)`, [
+        id, input.sessionId, input.runId, input.phase, input.digest,
+        JSON.stringify(input.files), createdAt,
+      ])
+      return { id, ...input, createdAt }
+    }).immediate()
+  }
+
+  private decodeWorkspaceSnapshot(row: {
+    id: string; sessionId: string; runId: string; phase: string; digest: string; files: string; createdAt: number;
+  }): WorkspaceSnapshotRecord {
+    const files = JSON.parse(row.files) as WorkspaceSnapshotFile[]
+    return { ...row, files }
+  }
+
+  workspaceSnapshot(id: string): WorkspaceSnapshotRecord | null {
+    const row = this.db.query<{
+      id: string; sessionId: string; runId: string; phase: string; digest: string; files: string;
+      createdAt: number;
+    }, [string]>(`SELECT id,session_id AS sessionId,run_id AS runId,phase,digest,files,created_at AS createdAt
+      FROM workspace_snapshots WHERE id=?`).get(id)
+    return row ? this.decodeWorkspaceSnapshot(row) : null
+  }
+
+  workspaceSnapshotPair(sessionId: string, runId?: string): {
+    readonly before: WorkspaceSnapshotRecord
+    readonly after: WorkspaceSnapshotRecord
+  } | null {
+    const rows = this.db.query<{
+      id: string; sessionId: string; runId: string; phase: string; digest: string; files: string;
+      createdAt: number;
+    }, [string]>(`SELECT id,session_id AS sessionId,run_id AS runId,phase,digest,files,created_at AS createdAt
+      FROM workspace_snapshots WHERE session_id=? ORDER BY created_at DESC, rowid DESC`).all(sessionId)
+      .map((row) => this.decodeWorkspaceSnapshot(row))
+    const candidateRunIds = runId !== undefined ? [runId] : Array.from(new Set(rows.map((row) => row.runId)))
+    for (const candidate of candidateRunIds) {
+      const before = rows.find((row) => row.runId === candidate && row.phase === "before")
+      const after = rows.find((row) => row.runId === candidate && row.phase === "after")
+      if (before && after) return { before, after }
+    }
+    return null
+  }
+
+  enqueueQueuedMessage(input: {
+    readonly id: string
+    readonly sessionId: string
+    readonly runId?: string | null
+    readonly text: string
+    readonly mode: "steer" | "queue"
+  }): QueuedMessageRecord {
+    if (input.text.trim().length === 0 || input.text.length > 64_000) {
+      throw new Error("Queued message text must be nonempty and bounded")
+    }
+    if (input.mode !== "steer" && input.mode !== "queue") {
+      throw new Error("Queued message mode is invalid")
+    }
+    return this.db.transaction(() => {
+      if (!this.sessionRow(input.sessionId)) throw new Error("Session not found")
+      const createdAt = Date.now()
+      this.db.run(`INSERT INTO queued_messages(id,session_id,run_id,text,mode,state,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?)`, [
+        input.id, input.sessionId, input.runId ?? null, input.text, input.mode, "queued", createdAt, createdAt,
+      ])
+      return {
+        id: input.id, sessionId: input.sessionId, runId: input.runId ?? null, text: input.text,
+        mode: input.mode, state: "queued" as const, createdAt, updatedAt: createdAt,
+      }
+    }).immediate()
+  }
+
+  queuedMessages(sessionId: string, includeSettled = false): ReadonlyArray<QueuedMessageRecord> {
+    const rows = this.db.query<{
+      id: string; sessionId: string; runId: string | null; text: string; mode: "steer" | "queue";
+      state: "queued" | "delivered" | "withdrawn"; createdAt: number; updatedAt: number;
+    }, [string]>(`SELECT id,session_id AS sessionId,run_id AS runId,text,mode,state,
+        created_at AS createdAt,updated_at AS updatedAt FROM queued_messages WHERE session_id=?
+        ${includeSettled ? "" : "AND state='queued'"} ORDER BY created_at, id`).all(sessionId)
+    return rows
+  }
+
+  settleQueuedMessage(sessionId: string, id: string, state: "delivered" | "withdrawn"): boolean {
+    return this.db.transaction(() => {
+      const result = this.db.run(
+        "UPDATE queued_messages SET state=?, updated_at=? WHERE id=? AND session_id=? AND state='queued'",
+        [state, Date.now(), id, sessionId],
+      )
+      return result.changes > 0
+    }).immediate()
+  }
+
+  withdrawAllQueuedMessages(sessionId: string): number {
+    return this.db.transaction(() => {
+      const result = this.db.run(
+        "UPDATE queued_messages SET state='withdrawn', updated_at=? WHERE session_id=? AND state='queued'",
+        [Date.now(), sessionId],
+      )
+      return result.changes
+    }).immediate()
+  }
+
+  setSkillTrust(path: string, digest: string, trusted: boolean): void {
+    this.db.transaction(() => {
+      if (trusted) {
+        this.db.run("INSERT INTO skill_trust(path,digest,trusted_at) VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET digest=excluded.digest, trusted_at=excluded.trusted_at",
+          [path, digest, Date.now()])
+      } else {
+        this.db.run("DELETE FROM skill_trust WHERE path=?", [path])
+      }
+    }).immediate()
+  }
+
+  isSkillTrusted(path: string, digest: string): boolean {
+    const row = this.db.query<{ digest: string }, [string]>(
+      "SELECT digest FROM skill_trust WHERE path=?",
+    ).get(path)
+    return row?.digest === digest
+  }
+
+  runUsageRows(): ReadonlyArray<{
+    readonly id: string
+    readonly sessionId: string
+    readonly status: string
+    readonly parameters: unknown
+    readonly result: unknown
+  }> {
+    const rows = this.db.query<{ id: string; sessionId: string; status: string; parameters: string; result: string | null }, []>(
+      "SELECT id,session_id AS sessionId,status,parameters,result FROM runs ORDER BY created_at, id",
+    ).all()
+    const parseSafe = (raw: string | null): unknown => {
+      if (raw === null) return null
+      try {
+        return JSON.parse(raw) as unknown
+      } catch {
+        return null
+      }
+    }
+    return rows.map((row) => ({
+      id: row.id,
+      sessionId: row.sessionId,
+      status: row.status,
+      parameters: parseSafe(row.parameters),
+      result: parseSafe(row.result),
+    }))
+  }
+
+  diagnosticsCounts(): {
+    readonly sessions: number
+    readonly runs: number
+    readonly messages: number
+    readonly toolExecutions: number
+  } {
+    const count = (table: string): number =>
+      this.db.query<{ value: number }, []>(`SELECT COUNT(*) AS value FROM ${table}`).get()?.value ?? 0
+    return {
+      sessions: count("sessions"),
+      runs: count("runs"),
+      messages: count("messages"),
+      toolExecutions: count("tool_executions"),
+    }
   }
 
   runs(limit = 100, offset = 0) {

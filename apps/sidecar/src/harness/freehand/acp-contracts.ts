@@ -11,6 +11,7 @@ export const ACP_TIMEOUTS = {
   sessionNewMs: 10_000,
   sessionLoadMs: 30_000,
   sessionPromptMs: 120_000,
+  sessionExtensionMs: 10_000,
   stallMs: STALL_TIMEOUT_MS,
   drainMs: DRAIN_TIMEOUT_MS,
 } as const
@@ -66,9 +67,27 @@ export interface AcpPromptResult {
   readonly stopReason: AcpStopReason
 }
 
-export type AcpPromptBlock = {
-  readonly type: "text"
-  readonly text: string
+export type AcpPromptBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly mimeType: string; readonly data: string }
+
+export type AcpConfigureResult = {
+  readonly model: string
+  readonly applied: Readonly<Record<string, unknown>>
+}
+
+export type AcpSteerResult = {
+  readonly status: "started" | "queued"
+  readonly mode: "steer" | "queue"
+}
+
+export type AcpQueueWithdrawResult = {
+  readonly withdrawn: true
+}
+
+export type AcpQueueEditResult = {
+  readonly status: "queued"
+  readonly queueId: string | null
 }
 
 export type AcpUpdateContent =
@@ -184,7 +203,16 @@ export interface SessionStateRecord {
 
 export type RequestCompletion = "allocated" | "pending" | "resolved" | "rejected" | "cancelled" | "timed_out"
 
-export type AcpMethod = "initialize" | "session/new" | "session/load" | "session/prompt" | "session/cancel"
+export type AcpMethod =
+  | "initialize"
+  | "session/new"
+  | "session/load"
+  | "session/prompt"
+  | "session/cancel"
+  | "openagent/session/configure"
+  | "openagent/session/steer"
+  | "openagent/session/queue_edit"
+  | "openagent/session/queue_withdraw"
 
 export interface RequestRecord {
   readonly generation: string

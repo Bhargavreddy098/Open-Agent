@@ -62,6 +62,7 @@ const manifest: InstallationManifestV1 = {
     "/opt/openagent/freehand/worker.py": "a".repeat(64),
     "/opt/openagent/freehand/tool_bridge.py": "c".repeat(64),
     "/opt/openagent/freehand/context_bridge.py": "d".repeat(64),
+    "/opt/openagent/freehand/session_extensions.py": "e".repeat(64),
     "/opt/openagent/freehand/requirements.lock.txt": "b".repeat(64),
   },
 }
@@ -179,6 +180,7 @@ const createHarness = (
       spawnedConfigs.push(spec.config)
       const worker = createEngineFakeWorker({
         pid: nextPid++,
+        sessionId: `freehand-session-${workers.length + 1}`,
         onPrompt: scripts.onPrompt,
       })
       workers.push(worker)
@@ -790,5 +792,181 @@ describe("015B Freehand execution engine adapter", () => {
       FreehandEngineError,
     )
     expect(harness.spawnedConfigs).toHaveLength(0)
+  })
+
+  test("forwards validated inline images and rejects unsupported or oversized attachments", async () => {
+    const mock = createMockBifrost()
+    const prompts: Array<ReadonlyArray<Record<string, unknown>>> = []
+    const harness = createHarness(mock, {
+      onPrompt: (control) => {
+        prompts.push(control.prompt)
+        control.sendUpdate({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Saw the image." },
+        })
+        control.replyPrompt({ stopReason: "end_turn" })
+      },
+    })
+    const controls: AgentExecutionControls = {
+      emit: () => undefined,
+      onStatus: () => undefined,
+      onTurnStart: () => undefined,
+      onTurnResolved: () => undefined,
+      recordAssistantMessage: () => undefined,
+      saveCheckpoint: () => undefined,
+      recordToolResult: () => undefined,
+    }
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+    const requestWith = (parts: Parameters<typeof Message.user>[0]): AgentExecutionRequest => ({
+      runId: "run-media",
+      model: modelForTest(),
+      messages: [Message.user(parts)],
+      maxTurns: 1,
+      toolDefinitions: [],
+      allowedToolNames: new Set(),
+      signal: new AbortController().signal,
+    })
+
+    await harness.engine.run(
+      requestWith([
+        { type: "text", text: "Describe this" },
+        { type: "media", media: png, mediaType: "image/png" },
+      ]),
+      controls,
+    )
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toEqual([
+      { type: "image", mimeType: "image/png", data: Buffer.from(png).toString("base64") },
+      { type: "text", text: "Describe this" },
+    ])
+
+    await harness.engine.run(
+      requestWith([
+        { type: "media", media: Buffer.from(png).toString("base64"), mediaType: "image/png" },
+      ]),
+      controls,
+    )
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toEqual([
+      { type: "image", mimeType: "image/png", data: Buffer.from(png).toString("base64") },
+    ])
+
+    const spawnedBefore = harness.spawnedConfigs.length
+    const nineImages = Array.from({ length: 9 }, () => ({
+      type: "media" as const,
+      media: png,
+      mediaType: "image/png",
+    }))
+    const rejectedInputs: Array<Parameters<typeof Message.user>[0]> = [
+      nineImages,
+      [{ type: "media", media: png, mediaType: "image/jpeg" }],
+      [{ type: "media", media: new Uint8Array([1, 2, 3, 4]), mediaType: "image/png" }],
+      [{ type: "media", media: png, mediaType: "application/pdf" }],
+      [{ type: "media", media: "not base64!!", mediaType: "image/png" }],
+    ]
+    for (const parts of rejectedInputs) {
+      await expect(harness.engine.run(requestWith(parts), controls)).rejects.toMatchObject({
+        category: "UNSUPPORTED_INPUT",
+      })
+    }
+    expect(harness.spawnedConfigs.length).toBe(spawnedBefore)
+  })
+
+  test("worker crash yields one error terminal and a later run starts fresh with no replay", async () => {
+    const mock = createMockBifrost()
+    let crashFirst = true
+    const harness = createHarness(mock, {
+      onPrompt: async (control) => {
+        if (crashFirst) {
+          crashFirst = false
+          throw new Error("worker crashed mid-turn")
+        }
+        control.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered" } })
+        control.replyPrompt({ stopReason: "end_turn" })
+      },
+    })
+    const { app, lifecycle } = createRunManager(harness.engine)
+    const runOnce = async (prompt: string) => {
+      const response = await app(new Request("http://127.0.0.1:12345/v1/agent/run", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ connectionId: "conn-fixture", model: PINNED_MODEL, prompt }),
+      }))
+      expect(response.status).toBe(200)
+      return {
+        runId: response.headers.get("x-openagent-run-id") as string,
+        events: parseSseText(await response.text()),
+      }
+    }
+
+    const first = await runOnce("Crash please")
+    expect(first.events.filter((event) => event.event === "run-finish")).toHaveLength(1)
+    expect(first.events.find((event) => event.event === "run-finish")?.data).toMatchObject({
+      runId: first.runId,
+      status: "error",
+    })
+    expect(lifecycle.run(first.runId)?.status).toBe("error")
+    expect(mock.requests).toHaveLength(0)
+
+    const second = await runOnce("Recovered turn")
+    expect(second.events.find((event) => event.event === "run-finish")?.data).toMatchObject({
+      runId: second.runId,
+      status: "completed",
+    })
+    expect(second.runId).not.toBe(first.runId)
+    expect(harness.workers).toHaveLength(2)
+    const firstGrant = harness.workers[0]?.startupRecord()?.workerGrant
+    const secondGrant = harness.workers[1]?.startupRecord()?.workerGrant
+    expect(typeof firstGrant).toBe("string")
+    expect(secondGrant).not.toBe(firstGrant)
+    expect(mock.requests).toHaveLength(0)
+    expect(second.events.filter((event) => event.event === "turn-start")).toHaveLength(1)
+  })
+
+  test("run timeout propagates cancellation to ACP and the bridge with one timeout terminal", async () => {
+    let releaseGate!: () => void
+    const gate = new Promise<void>((resolveGate) => {
+      releaseGate = resolveGate
+    })
+    const mock = createMockBifrost({
+      initialBehavior: {
+        kind: "gated-stream",
+        firstDelta: "Partial ",
+        gate,
+        remainingChunks: [
+          {
+            id: "timeout-turn",
+            choices: [{ index: 0, delta: { content: "never" }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          },
+        ],
+        includeDone: true,
+      },
+    })
+    const harness = createHarness(mock, { onPrompt: bridgePromptScript })
+    const { app, lifecycle } = createRunManager(harness.engine)
+    try {
+      const response = await app(new Request("http://127.0.0.1:12345/v1/agent/run", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          connectionId: "conn-fixture",
+          model: PINNED_MODEL,
+          prompt: "Run past the deadline",
+          maxDurationMs: 150,
+        }),
+      }))
+      expect(response.status).toBe(200)
+      const runId = response.headers.get("x-openagent-run-id") as string
+      const events = parseSseText(await response.text())
+      const finishes = events.filter((event) => event.event === "run-finish")
+      expect(finishes).toHaveLength(1)
+      expect(finishes[0]?.data).toMatchObject({ runId, status: "timeout" })
+      expect(lifecycle.run(runId)?.status).toBe("timeout")
+      await mock.waitForAbortCount(1, 2_000)
+      expect(harness.workers[0]?.receivedCancels).toContain("freehand-session-1")
+    } finally {
+      releaseGate()
+    }
   })
 })

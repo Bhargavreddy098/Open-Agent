@@ -54,6 +54,7 @@ function makeFixtureManifest(overrides?: Partial<InstallationManifestV1>): Insta
       "C:\\ProgramData\\OpenAgent\\freehand\\worker_lease.ps1": TEST_DIGEST_B,
       "/opt/openagent/freehand/worker.py": TEST_DIGEST_A,
       "/opt/openagent/freehand/context_bridge.py": TEST_DIGEST_C,
+      "/opt/openagent/freehand/session_extensions.py": TEST_DIGEST_C,
       "/opt/openagent/freehand/requirements.lock.txt": TEST_DIGEST_B,
     },
   }

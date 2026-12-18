@@ -1,7 +1,7 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { AI, type AIClient } from "@openagent/ai"
 import { handleAgentRoutes } from "./agent/routes.ts"
 import { AgentRunManager, type AgentRunSandbox } from "./agent/runtime.ts"
@@ -17,6 +17,14 @@ import { SqliteConnectionStore } from "./gateway/connections/store.ts"
 import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard.ts"
 import { sendError, sendJson, type SidecarErrorResponse } from "./http/respond.ts"
 import { handleLifecycleRoutes } from "./sessions/routes.ts"
+import { createWorkspaceSnapshotStore, type WorkspaceSnapshotStore } from "./sessions/workspace-snapshots.ts"
+import { handleSkillRoutes } from "./skills/routes.ts"
+import { createSkillCatalog, type SkillCatalog } from "./skills/index.ts"
+import { handleWorkspaceRoutes } from "./workspace/routes.ts"
+import { createWorkspaceFiles, type WorkspaceFiles } from "./workspace/files.ts"
+import { createWorkspaceGit, type WorkspaceGit } from "./workspace/git.ts"
+import { createWorkspaceChanges, type WorkspaceChanges } from "./workspace/changes.ts"
+import { handleReportsRoutes } from "./workspace/reports-routes.ts"
 import { createApprovalGate, type PermissionEngine } from "./permissions/index.ts"
 import { createDockerSandboxManager, type DockerSandboxManagerOptions } from "./sandbox/manager.ts"
 import { LifecycleStore } from "./sessions/store.ts"
@@ -67,6 +75,12 @@ export interface SidecarAppOptions {
   readonly agentToolRegistry?: AgentToolRegistry
   readonly agentRunManager?: AgentRunManager
   readonly sandbox?: AgentRunSandbox
+  readonly workspaceSnapshots?: WorkspaceSnapshotStore
+  readonly skills?: SkillCatalog
+  readonly workspaceFiles?: WorkspaceFiles
+  readonly workspaceGit?: WorkspaceGit
+  readonly workspaceChanges?: WorkspaceChanges
+  readonly authorizeGit?: (request: { readonly operation: string; readonly detail: string }) => Promise<boolean> | boolean
   readonly webCapabilities?: WebCapabilityStatus
   readonly webAdmin?: WebAdminDependencies
 }
@@ -184,6 +198,10 @@ export const createSidecarApp = (
     (options.lifecycle !== undefined && options.approvalFingerprintKey !== undefined
       ? createApprovalGate({ store: options.lifecycle, fingerprintKey: options.approvalFingerprintKey })
       : undefined)
+  const rewindDeps =
+    options.workspaceSnapshots !== undefined && options.sandbox !== undefined
+      ? { snapshots: options.workspaceSnapshots, workspacePath: options.sandbox.workspacePath }
+      : undefined
 
   const agentRunManager =
     options.agentRunManager ??
@@ -193,7 +211,34 @@ export const createSidecarApp = (
       ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
       ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
+      ...(options.workspaceSnapshots !== undefined
+        ? { workspaceSnapshots: options.workspaceSnapshots }
+        : {}),
     })
+
+  const workspaceRootPath = options.sandbox?.workspacePath
+  const workspaceFiles = options.workspaceFiles ??
+    (workspaceRootPath !== undefined && existsSync(workspaceRootPath)
+      ? createWorkspaceFiles({ root: workspaceRootPath })
+      : undefined)
+  const workspaceGit = options.workspaceGit ??
+    (workspaceRootPath !== undefined && existsSync(join(workspaceRootPath, ".git"))
+      ? createWorkspaceGit({ repoPath: workspaceRootPath })
+      : undefined)
+
+  const workspaceChanges = options.workspaceChanges ??
+    (workspaceGit !== undefined && workspaceRootPath !== undefined
+      ? createWorkspaceChanges({ git: workspaceGit, repoPath: workspaceRootPath })
+      : undefined)
+
+  const skillCatalog = options.skills ??
+    (options.lifecycle !== undefined && options.dataDir !== undefined
+      ? createSkillCatalog({
+          store: options.lifecycle,
+          userRoot: join(options.dataDir, "skills"),
+          ...(options.sandbox !== undefined ? { projectRoot: options.sandbox.workspacePath } : {}),
+        })
+      : undefined)
 
   const connections = options.connections
   const resolverOptions: ModelResolverOptions = {
@@ -256,6 +301,36 @@ export const createSidecarApp = (
       }
     }
 
+    if (options.lifecycle !== undefined) {
+      const reportsResponse = handleReportsRoutes(request, url, corsHeaders, {
+        lifecycle: options.lifecycle,
+        startedAt,
+        ...(options.getPort !== undefined ? { getPort: options.getPort } : {}),
+      })
+      if (reportsResponse !== null) {
+        return reportsResponse
+      }
+    }
+
+    if (workspaceFiles !== undefined || workspaceGit !== undefined || workspaceChanges !== undefined) {
+      const workspaceResponse = await handleWorkspaceRoutes(request, url, corsHeaders, {
+        ...(workspaceFiles !== undefined ? { files: workspaceFiles } : {}),
+        ...(workspaceGit !== undefined ? { git: workspaceGit } : {}),
+        ...(workspaceChanges !== undefined ? { changes: workspaceChanges } : {}),
+        ...(options.authorizeGit !== undefined ? { authorizeGit: options.authorizeGit } : {}),
+      })
+      if (workspaceResponse !== null) {
+        return workspaceResponse
+      }
+    }
+
+    if (skillCatalog !== undefined) {
+      const skillResponse = await handleSkillRoutes(request, url, corsHeaders, { catalog: skillCatalog })
+      if (skillResponse !== null) {
+        return skillResponse
+      }
+    }
+
     if (options.lifecycle && options.approvalFingerprintKey) {
       try {
         const lifecycleResponse = await handleLifecycleRoutes(
@@ -265,6 +340,7 @@ export const createSidecarApp = (
           options.lifecycle,
           agentRunManager,
           options.approvalFingerprintKey,
+          rewindDeps,
         )
         if (lifecycleResponse) return lifecycleResponse
       } catch (err) {
@@ -429,6 +505,13 @@ export const startSidecarServer = async (
     sandbox = { manager: sandboxManager, workspacePath: sandboxOptions.workspaceRoot }
   }
 
+  const workspaceSnapshots =
+    sandbox !== undefined
+      ? createWorkspaceSnapshotStore({
+          store: lifecycle,
+          rootDir: join(dirname(databasePath), "workspace-snapshots"),
+        })
+      : undefined
   const permissions = createApprovalGate({ store: lifecycle, fingerprintKey: approvalFingerprintKey })
   const agentRunManager = new AgentRunManager({
     lifecycle,
@@ -437,6 +520,7 @@ export const startSidecarServer = async (
     toolRegistry: agentToolRegistry,
     ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
+    ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
   })
 
   let store: SqliteConnectionStore | undefined
@@ -556,6 +640,8 @@ export const startSidecarServer = async (
     webCapabilities,
     ...(webAdmin !== undefined ? { webAdmin } : {}),
     ...(options.resolverOptions !== undefined ? { resolverOptions: options.resolverOptions } : {}),
+    ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
+    ...(sandbox !== undefined ? { sandbox } : {}),
     getPort: () => boundPort,
   })
 

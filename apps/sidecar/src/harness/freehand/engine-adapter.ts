@@ -93,8 +93,62 @@ export interface FreehandExecutionEngineOptions {
 
 const FIXED_TURN = 1
 
-const buildTextOnlyPrompt = (request: AgentExecutionRequest): ReadonlyArray<AcpPromptBlock> => {
+const MAX_PROMPT_IMAGES = 8
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_TOTAL_IMAGE_BYTES = 32 * 1024 * 1024
+const MAX_PROMPT_TEXT_CHARS = 200_000
+
+type PromptMediaAsset = {
+  readonly source:
+    | { readonly type: "bytes"; readonly bytes: Uint8Array; readonly mediaType: string }
+    | { readonly type: "base64"; readonly data: string; readonly mediaType: string }
+    | { readonly type: string }
+  readonly mediaType: string
+}
+
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
+
+const decodeInlineBase64 = (data: string): Uint8Array | undefined => {
+  if (data.length === 0 || data.length % 4 !== 0 || !BASE64_PATTERN.test(data)) {
+    return undefined
+  }
+  return new Uint8Array(Buffer.from(data, "base64"))
+}
+
+const inlineMediaBytes = (asset: PromptMediaAsset): Uint8Array | undefined => {
+  if (asset.source.type === "bytes") {
+    const bytes = (asset.source as { readonly bytes: Uint8Array }).bytes
+    return bytes instanceof Uint8Array ? bytes : undefined
+  }
+  if (asset.source.type === "base64") {
+    return decodeInlineBase64((asset.source as { readonly data: string }).data)
+  }
+  return undefined
+}
+
+const sniffImageMime = (bytes: Uint8Array): string | undefined => {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return "image/png"
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg"
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+    return "image/gif"
+  }
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return "image/webp"
+  }
+  return undefined
+}
+
+const buildPrompt = (request: AgentExecutionRequest): ReadonlyArray<AcpPromptBlock> => {
   const blocks: Array<AcpPromptBlock> = []
+  let imageCount = 0
+  let totalImageBytes = 0
   if (request.system !== undefined && request.system.trim().length > 0) {
     blocks.push({ type: "text", text: request.system })
   }
@@ -102,22 +156,76 @@ const buildTextOnlyPrompt = (request: AgentExecutionRequest): ReadonlyArray<AcpP
     if (message.role === "tool") {
       throw new FreehandEngineError(
         "UNSUPPORTED_INPUT",
-        "The Freehand adapter accepts text-only prompts without tool messages",
+        "The Freehand adapter accepts user and assistant prompts without tool messages",
       )
     }
     let text = ""
     for (const part of message.content) {
-      if (part.type !== "text") {
+      if (part.type === "text") {
+        text += part.text
+        continue
+      }
+      if (part.type !== "media" || message.role !== "user") {
         throw new FreehandEngineError(
           "UNSUPPORTED_INPUT",
-          `The Freehand adapter accepts text-only content (received ${part.type})`,
+          `The Freehand adapter does not accept ${part.type} content in ${message.role} messages`,
         )
       }
-      text += part.text
+      const asset = part.media as unknown as PromptMediaAsset
+      const declared = part.mediaType ?? asset.mediaType
+      if (declared !== "application/octet-stream" && !declared.startsWith("image/")) {
+        throw new FreehandEngineError(
+          "UNSUPPORTED_INPUT",
+          `The Freehand adapter accepts only image media (received ${declared})`,
+        )
+      }
+      const bytes = inlineMediaBytes(asset)
+      if (bytes === undefined) {
+        throw new FreehandEngineError(
+          "UNSUPPORTED_INPUT",
+          "The Freehand adapter accepts only inline image bytes or base64 media",
+        )
+      }
+      const sniffed = sniffImageMime(bytes)
+      if (sniffed === undefined) {
+        throw new FreehandEngineError(
+          "UNSUPPORTED_INPUT",
+          "The Freehand adapter rejected an image with unsupported or truncated magic bytes",
+        )
+      }
+      if (declared.startsWith("image/") && declared !== sniffed) {
+        throw new FreehandEngineError(
+          "UNSUPPORTED_INPUT",
+          `The Freehand adapter rejected an image whose declared type ${declared} does not match ${sniffed}`,
+        )
+      }
+      if (bytes.byteLength > MAX_IMAGE_BYTES) {
+        throw new FreehandEngineError("UNSUPPORTED_INPUT", "Image exceeds the 10 MiB Freehand attachment limit")
+      }
+      imageCount += 1
+      totalImageBytes += bytes.byteLength
+      if (imageCount > MAX_PROMPT_IMAGES) {
+        throw new FreehandEngineError("UNSUPPORTED_INPUT", "Freehand accepts at most 8 images per prompt")
+      }
+      if (totalImageBytes > MAX_TOTAL_IMAGE_BYTES) {
+        throw new FreehandEngineError("UNSUPPORTED_INPUT", "Prompt images exceed the 32 MiB Freehand limit")
+      }
+      blocks.push({
+        type: "image",
+        mimeType: sniffed,
+        data: Buffer.from(bytes).toString("base64"),
+      })
     }
     if (text.trim().length > 0) {
       blocks.push({ type: "text", text })
     }
+  }
+  const textChars = blocks.reduce((total, block) => total + (block.type === "text" ? block.text.length : 0), 0)
+  if (textChars > MAX_PROMPT_TEXT_CHARS) {
+    throw new FreehandEngineError(
+      "UNSUPPORTED_INPUT",
+      `Freehand prompt text exceeds the ${MAX_PROMPT_TEXT_CHARS} character limit`,
+    )
   }
   if (blocks.length === 0) {
     throw new FreehandEngineError("UNSUPPORTED_INPUT", "Freehand prompt is empty")
@@ -413,7 +521,7 @@ export const createFreehandExecutionEngine = (
       request: AgentExecutionRequest,
       controls: AgentExecutionControls,
     ): Promise<AgentExecutionOutcome> => {
-      const prompt = buildTextOnlyPrompt(request)
+      const prompt = buildPrompt(request)
       const binding = validateBinding(options.resolveBinding(request))
       const workerConfig: WorkerConfigInput = {
         ...options.workerConfig,
@@ -489,6 +597,7 @@ export const createFreehandExecutionEngine = (
           )
           sessionId = session.sessionId
         }
+        controls.onExternalSessionId?.(sessionId)
 
         const translator = createUpdateTranslator(request.runId, controls)
         unsubscribe = worker.subscribeUpdates(sessionId, (update) => {

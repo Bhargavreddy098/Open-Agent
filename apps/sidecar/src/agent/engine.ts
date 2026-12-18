@@ -33,6 +33,8 @@ import type {
  */
 export interface AgentExecutionRequest {
   readonly runId: string
+  /** Host session row this run belongs to, when persisted. */
+  readonly sessionId?: string
   readonly model: ModelRecord<"language", Record<string, unknown>>
   readonly messages: ReadonlyArray<Message>
   readonly system?: string
@@ -63,6 +65,8 @@ export interface AgentExecutionControls {
   readonly recordAssistantMessage: (message: AssistantMessage) => void
   readonly saveCheckpoint: (checkpoint: AgentTurnCheckpoint) => void
   readonly recordToolResult: (result: ToolResultPart) => void
+  /** Reports an engine-owned external session id (for example Freehand session/load) once per run. */
+  readonly onExternalSessionId?: (externalSessionId: string) => void
 }
 
 export interface AgentExecutionOutcome {
