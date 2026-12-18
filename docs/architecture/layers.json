@@ -192,9 +192,9 @@
   "readiness": {
     "realToolsEnabled": false,
     "sandboxIntegrated": true,
-    "permissionEnginePresent": false,
+    "permissionEnginePresent": true,
     "fixtureToolsAllowed": true,
-    "requiredBeforeRealTools": ["permission-decision-seam", "workspace-runtime"],
+    "requiredBeforeRealTools": ["workspace-runtime"],
     "owner": "sandbox + sidecar maintainers",
     "reviewTrigger": "first command-execution or file-editing tool"
   },

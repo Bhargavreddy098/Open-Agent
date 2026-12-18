@@ -464,8 +464,88 @@ pub struct AgentRunCancelResult {
     pub already_terminal: bool,
 }
 
-/// Token usage from the sidecar finish events.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+// Approval contracts
+
+/// Risk label the sidecar attaches to a pending approval request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApprovalRisk {
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+}
+
+impl ApprovalRisk {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low risk",
+            Self::Medium => "Medium risk",
+            Self::High => "High risk",
+        }
+    }
+
+    /// Parses the sidecar label; unknown labels fail closed to high risk.
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            _ => Self::High,
+        }
+    }
+}
+
+/// One pending approval from the `approval-requested` run event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub approval_id: String,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub risk_level: ApprovalRisk,
+    pub expires_at: Option<u64>,
+    pub action_preview: String,
+}
+
+/// How the user answered an approval dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalChoice {
+    ApproveOnce,
+    ApproveScoped,
+    Deny,
+}
+
+impl ApprovalChoice {
+    pub fn decision(self) -> &'static str {
+        match self {
+            Self::ApproveOnce | Self::ApproveScoped => "approved",
+            Self::Deny => "denied",
+        }
+    }
+
+    pub fn scope(self) -> Option<&'static str> {
+        match self {
+            Self::ApproveScoped => Some("session"),
+            Self::ApproveOnce | Self::Deny => None,
+        }
+    }
+}
+
+/// Result of `POST /v1/approvals/{id}/decisions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRecord {
+    pub id: String,
+    pub status: String,
+    #[serde(default)]
+    pub tool_name: String,
+    #[serde(default)]
+    pub run_id: String,
+}
+
+/// Token usage from the sidecar finish events. Absent fields are unknown;
+/// a present zero is a measured zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -474,6 +554,17 @@ pub struct TokenUsage {
     pub output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// Reported cost in USD; `None` means unknown and is never shown as zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
 }
 
 impl TokenUsage {
@@ -504,6 +595,33 @@ impl TokenUsage {
                 Some(parts.join(" / "))
             }
         }
+    }
+
+    /// Whether any meter value (tokens or cost) was reported.
+    pub fn has_any(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.total_tokens.is_some()
+            || self.reasoning_tokens.is_some()
+            || self.cache_read_input_tokens.is_some()
+            || self.cache_write_input_tokens.is_some()
+            || self.context_tokens.is_some()
+            || self.cost_label().is_some()
+    }
+
+    /// Display cost; invalid or negative numbers are treated as unknown.
+    pub fn cost_label(&self) -> Option<String> {
+        let cost = self.cost?;
+        if !cost.is_finite() || cost < 0.0 {
+            return None;
+        }
+        if cost == 0.0 {
+            return Some("$0.00".to_owned());
+        }
+        if cost < 0.01 {
+            return Some(format!("${cost:.4}"));
+        }
+        Some(format!("${cost:.2}"))
     }
 }
 
@@ -764,7 +882,7 @@ pub struct AssistantMessageMetadata {
 }
 
 /// One message in the transcript.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,

@@ -13,6 +13,7 @@ import {
   validateAndExecuteToolCall,
   type AgentSdkToolDefinition,
   type AgentToolRegistry,
+  type ToolAuthorizationCheck,
 } from "./tools.ts"
 import type {
   AgentRunActiveStatus,
@@ -39,6 +40,8 @@ export interface AgentExecutionRequest {
   readonly toolDefinitions: ReadonlyArray<AgentSdkToolDefinition>
   readonly allowedToolNames: ReadonlySet<string>
   readonly signal: AbortSignal
+  /** Host permission seam; absent means the registry allowlist is the only gate. */
+  readonly authorizeToolCall?: ToolAuthorizationCheck
 }
 
 export interface AgentTurnCheckpoint {
@@ -101,6 +104,7 @@ export const mergeUsage = (acc: Usage | undefined, next: Usage | undefined): Usa
     next.cacheWriteInputTokens,
   )
   const contextTokens = next.contextTokens ?? acc.contextTokens
+  const cost = sumOptionalNumbers(acc.cost, next.cost)
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
@@ -109,6 +113,7 @@ export const mergeUsage = (acc: Usage | undefined, next: Usage | undefined): Usa
     ...(cacheReadInputTokens !== undefined ? { cacheReadInputTokens } : {}),
     ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(cost !== undefined ? { cost } : {}),
   }
 }
 
@@ -332,6 +337,7 @@ export const createSdkExecutionEngine = (
             request.allowedToolNames,
             request.signal,
             executedToolCallIds,
+            request.authorizeToolCall,
           )
           controls.recordToolResult(result)
           if (request.signal.aborted) {

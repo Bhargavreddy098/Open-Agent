@@ -549,5 +549,3 @@ export const Media = {
     return Media.base64(input, mediaType)
   },
 } as const
-
-export type MediaAssetType = MediaAsset

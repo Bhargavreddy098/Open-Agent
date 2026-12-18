@@ -121,6 +121,7 @@ fn enforces_send_guards_multi_turn_history_and_finish_only_usage() {
                 input_tokens: Some(10),
                 output_tokens: Some(5),
                 total_tokens: Some(15),
+                ..openagent_native::contracts::TokenUsage::default()
             }),
         },
     );
@@ -300,6 +301,7 @@ fn separates_turns_without_splitting_same_turn_deltas_and_disambiguates_tools() 
                 input_tokens: Some(30),
                 output_tokens: Some(12),
                 total_tokens: Some(42),
+                ..openagent_native::contracts::TokenUsage::default()
             }),
             error: None,
         },

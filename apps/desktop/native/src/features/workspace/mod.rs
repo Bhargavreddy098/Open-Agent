@@ -10,9 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Theme, ThemeMode, WindowExt as _, h_flex,
+    ActiveTheme as _, IndexPath, Sizable as _, Theme, ThemeMode, WindowExt as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    description_list::{DescriptionItem, DescriptionList},
+    h_flex,
     searchable_list::SearchableVec,
     select::{SelectEvent, SelectState},
+    v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -20,7 +25,10 @@ use gpui_kit::{
     TestSupportExt as _, Window, actions, div,
 };
 
-use crate::contracts::{HostStatus, SidecarLifecycleState, WebCapabilityStatus, sanitize_detail};
+use crate::contracts::{
+    ApprovalChoice, ApprovalRequest, HostStatus, SidecarLifecycleState, WebCapabilityStatus,
+    sanitize_detail,
+};
 use crate::features::{chat, providers};
 use crate::platform::host::HostRuntime;
 use crate::platform::preferences::{
@@ -101,6 +109,7 @@ pub struct WorkspaceView {
     preferences_warning: Option<String>,
     web_capabilities: WebCapabilitiesLoad,
     web_capabilities_revision: u64,
+    approval_dialog_open: bool,
     text_scale_select: Entity<SelectState<SearchableVec<String>>>,
     focus_handle: FocusHandle,
     settings_nav_focus: FocusHandle,
@@ -198,6 +207,24 @@ impl WorkspaceView {
             window,
             |this, _, _: &chat::OpenProviders, window, cx| {
                 this.open_settings(SettingsPage::Providers, window, cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, _: &chat::ApprovalPrompt, window, cx| {
+                this.open_approval_dialog(window, cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, _: &chat::ApprovalResolved, window, cx| {
+                if this.approval_dialog_open {
+                    window.close_dialog(cx);
+                    this.approval_dialog_open = false;
+                    cx.notify();
+                }
             },
         ));
         if let Some(panel) = &providers {
@@ -360,6 +387,7 @@ impl WorkspaceView {
             preferences_warning: None,
             web_capabilities: WebCapabilitiesLoad::Idle,
             web_capabilities_revision: 0,
+            approval_dialog_open: false,
             text_scale_select,
             focus_handle,
             settings_nav_focus: cx.focus_handle().tab_stop(true),
@@ -698,6 +726,99 @@ impl WorkspaceView {
                     " · Native desktop for Windows"
                 )))
         });
+    }
+
+    /// Opens the approval dialog for the run's pending tool approval.
+    fn open_approval_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.chat.read(cx).pending_approval() else {
+            return;
+        };
+        let owner = cx.entity();
+        self.approval_dialog_open = true;
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let body = owner.update(cx, |view, cx| {
+                view.render_approval(&request, cx).into_any_element()
+            });
+            dialog.title("Approve tool action").centered().child(body)
+        });
+    }
+
+    fn render_approval(
+        &mut self,
+        request: &ApprovalRequest,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let deny = Button::new("approval-deny")
+            .outline()
+            .label("Deny")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.finish_approval(ApprovalChoice::Deny, window, cx);
+            }));
+        let approve_session = Button::new("approval-approve-session")
+            .outline()
+            .label("Approve for session")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.finish_approval(ApprovalChoice::ApproveScoped, window, cx);
+            }));
+        let approve_once = Button::new("approval-approve-once")
+            .primary()
+            .label("Approve once")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.finish_approval(ApprovalChoice::ApproveOnce, window, cx);
+            }));
+
+        let mut items = vec![
+            DescriptionItem::new("Tool").value(request.tool_name.clone()),
+            DescriptionItem::new("Risk").value(request.risk_level.label()),
+            DescriptionItem::new("Action").value(request.action_preview.clone()),
+        ];
+        if let Some(expires_at) = request.expires_at {
+            items.push(DescriptionItem::new("Expires").value(format!("at {expires_at}")));
+        }
+
+        v_flex()
+            .id("approval-request")
+            .test_support()
+            .gap_3()
+            .w_full()
+            .child(
+                Alert::warning(
+                    "approval-risk-alert",
+                    SharedString::from(format!(
+                        "{} needs your approval before it can run.",
+                        request.tool_name
+                    )),
+                )
+                .small(),
+            )
+            .child(
+                DescriptionList::horizontal()
+                    .columns(1)
+                    .xsmall()
+                    .label_width(gpui_kit::rems(8.))
+                    .children(items),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(deny)
+                    .child(approve_session)
+                    .child(approve_once),
+            )
+    }
+
+    fn finish_approval(
+        &mut self,
+        choice: ApprovalChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        self.approval_dialog_open = false;
+        self.chat
+            .update(cx, |chat, cx| chat.decide_approval(choice, cx));
+        cx.notify();
     }
 
     /// Stops any active chat stream, resets cached models, and asks the host to

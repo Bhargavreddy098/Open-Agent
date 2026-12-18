@@ -35,8 +35,8 @@ use gpui_kit::{
 };
 
 use crate::contracts::{
-    ChatHistoryMessage, ChatMessage, ChatRole, ChatStreamRequest, ExtractedDocument, ModelOption,
-    SidecarSseError,
+    ApprovalChoice, ApprovalRequest, ChatHistoryMessage, ChatMessage, ChatRole, ChatStreamRequest,
+    ExtractedDocument, ModelOption, SidecarSseError,
 };
 use crate::features::chat::actions::{ChatActions, StreamItem};
 use crate::features::chat::activity::{ActivityAction, ActivityEvent};
@@ -51,6 +51,15 @@ use crate::transport::TransportError;
 
 pub struct OpenProviders;
 impl gpui_kit::EventEmitter<OpenProviders> for ChatView {}
+
+/// Emitted when the run stream asks the host to confirm a tool action.
+pub struct ApprovalPrompt;
+impl gpui_kit::EventEmitter<ApprovalPrompt> for ChatView {}
+
+/// Emitted when a pending approval disappears without a user decision (the run
+/// finished, failed or was cancelled).
+pub struct ApprovalResolved;
+impl gpui_kit::EventEmitter<ApprovalResolved> for ChatView {}
 
 /// Provider/model the composer targets. Set from the model picker or Settings;
 /// a send with no target is refused rather than sent blind.
@@ -679,10 +688,50 @@ impl ChatView {
         if !self.session.is_active_request(request_id) {
             return;
         }
+        let approval_requested = matches!(event, SessionEvent::ApprovalRequested(_));
+        let had_approval = self.session.pending_approval().is_some();
         if self.session.apply(request_id, event) == SessionEffect::StreamEnded {
             self.cancel = None;
         }
+        if approval_requested {
+            cx.emit(ApprovalPrompt);
+        } else if had_approval && self.session.pending_approval().is_none() {
+            cx.emit(ApprovalResolved);
+        }
         self.sync_last_row(cx);
+    }
+
+    /// The pending host approval, if the run is waiting for a decision.
+    pub fn pending_approval(&self) -> Option<ApprovalRequest> {
+        self.session.pending_approval().cloned()
+    }
+
+    /// Sends the user's answer for the pending approval and clears the prompt.
+    pub fn decide_approval(&mut self, choice: ApprovalChoice, cx: &mut Context<Self>) {
+        let Some(request) = self.session.take_pending_approval() else {
+            return;
+        };
+        let Some(actions) = self.actions.clone() else {
+            self.transport_error = Some("Approval decisions are unavailable here.".to_owned());
+            cx.notify();
+            return;
+        };
+        let receiver = actions.decide_approval(request.approval_id, choice);
+        cx.spawn(async move |this, cx| {
+            let message = match receiver.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(describe_transport_error(&error)),
+                Err(_) => Some("The approval request was cancelled before it finished.".to_owned()),
+            };
+            if let Some(message) = message {
+                let _ = this.update(cx, |this, cx| {
+                    this.transport_error = Some(message);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn fail_stream(&mut self, request_id: &str, error: &TransportError, cx: &mut Context<Self>) {

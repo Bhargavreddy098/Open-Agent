@@ -1,5 +1,11 @@
 import {
   FreehandAcpError,
+  type AcpCompactionFinishUpdate,
+  type AcpCompactionReason,
+  type AcpCompactionStartUpdate,
+  type AcpCompactionStatus,
+  type AcpContextEditedUpdate,
+  type AcpContextEditPhase,
   type AcpInitializeResult,
   type AcpPromptResult,
   type AcpSessionNewResult,
@@ -7,6 +13,7 @@ import {
   type AcpStopReason,
   type AcpToolStatus,
   type AcpUpdateContent,
+  type AcpUsageUpdate,
 } from "./acp-contracts.ts"
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
@@ -134,6 +141,190 @@ export function parseSessionPromptResult(raw: unknown): AcpPromptResult {
   return { stopReason: raw.stopReason as AcpStopReason }
 }
 
+const MAX_CONTEXT_LABEL_CHARS = 120
+const MAX_CONTEXT_ERROR_CHARS = 240
+const MAX_COST_USD = 1_000_000
+const CONTEXT_EDIT_PHASES = new Set<AcpContextEditPhase>(["accepted", "reverted"])
+const COMPACTION_REASONS = new Set<AcpCompactionReason>(["threshold", "overflow", "fallback"])
+const COMPACTION_STATUSES = new Set<AcpCompactionStatus>(["completed", "failed"])
+
+class InvalidOpenAgentUpdate extends Error {}
+
+function presentValue(obj: Record<string, unknown>, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined
+  const value = obj[key]
+  return value === null ? undefined : value
+}
+
+function optionalCount(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = presentValue(obj, key)
+  if (value === undefined) return undefined
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new InvalidOpenAgentUpdate(`${key} must be a non-negative safe integer`)
+  }
+  return value
+}
+
+function optionalPositiveCount(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = optionalCount(obj, key)
+  if (value !== undefined && value < 1) {
+    throw new InvalidOpenAgentUpdate(`${key} must be a positive safe integer`)
+  }
+  return value
+}
+
+function requiredCount(obj: Record<string, unknown>, key: string): number {
+  const value = optionalCount(obj, key)
+  if (value === undefined) throw new InvalidOpenAgentUpdate(`${key} is required`)
+  return value
+}
+
+function optionalCost(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = presentValue(obj, key)
+  if (value === undefined) return undefined
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_COST_USD) {
+    throw new InvalidOpenAgentUpdate(`${key} must be a finite non-negative cost`)
+  }
+  return value
+}
+
+function optionalLabel(
+  obj: Record<string, unknown>,
+  key: string,
+  maxChars: number,
+): string | undefined {
+  const value = presentValue(obj, key)
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || value.length > maxChars) {
+    throw new InvalidOpenAgentUpdate(`${key} must be a bounded string`)
+  }
+  return value
+}
+
+function requiredLabel(obj: Record<string, unknown>, key: string, maxChars: number): string {
+  const value = optionalLabel(obj, key, maxChars)
+  if (value === undefined) throw new InvalidOpenAgentUpdate(`${key} is required`)
+  return value
+}
+
+function requiredEnum<T extends string>(
+  obj: Record<string, unknown>,
+  key: string,
+  allowed: ReadonlySet<string>,
+): T {
+  const value = presentValue(obj, key)
+  if (typeof value !== "string" || !allowed.has(value)) {
+    throw new InvalidOpenAgentUpdate(`${key} is not a recognized value`)
+  }
+  return value as T
+}
+
+function parseContextEditedUpdate(u: Record<string, unknown>): AcpContextEditedUpdate {
+  const phase = requiredEnum<AcpContextEditPhase>(u, "phase", CONTEXT_EDIT_PHASES)
+  const when = requiredLabel(u, "when", MAX_CONTEXT_LABEL_CHARS)
+  const itemsBefore = optionalCount(u, "itemsBefore")
+  const itemsAfter = optionalCount(u, "itemsAfter")
+  const tailItems = optionalCount(u, "tailItems")
+  const bytesBefore = optionalCount(u, "bytesBefore")
+  const bytesAfter = optionalCount(u, "bytesAfter")
+  const tokensBefore = optionalCount(u, "tokensBefore")
+  const tokensAfterEstimate = optionalCount(u, "tokensAfterEstimate")
+  const imagesBefore = optionalCount(u, "imagesBefore")
+  const imagesAfter = optionalCount(u, "imagesAfter")
+  const viewedImages = optionalCount(u, "viewedImages")
+  const errorSummary = optionalLabel(u, "errorSummary", MAX_CONTEXT_ERROR_CHARS)
+  return {
+    sessionUpdate: "openagent_context_edited",
+    phase,
+    when,
+    ...(itemsBefore !== undefined ? { itemsBefore } : {}),
+    ...(itemsAfter !== undefined ? { itemsAfter } : {}),
+    ...(tailItems !== undefined ? { tailItems } : {}),
+    ...(bytesBefore !== undefined ? { bytesBefore } : {}),
+    ...(bytesAfter !== undefined ? { bytesAfter } : {}),
+    ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+    ...(tokensAfterEstimate !== undefined ? { tokensAfterEstimate } : {}),
+    ...(imagesBefore !== undefined ? { imagesBefore } : {}),
+    ...(imagesAfter !== undefined ? { imagesAfter } : {}),
+    ...(viewedImages !== undefined ? { viewedImages } : {}),
+    ...(errorSummary !== undefined ? { errorSummary } : {}),
+  }
+}
+
+function parseCompactionStartUpdate(u: Record<string, unknown>): AcpCompactionStartUpdate {
+  return {
+    sessionUpdate: "openagent_compaction_start",
+    tokensBefore: requiredCount(u, "tokensBefore"),
+    reason: requiredEnum<AcpCompactionReason>(u, "reason", COMPACTION_REASONS),
+  }
+}
+
+function parseCompactionFinishUpdate(u: Record<string, unknown>): AcpCompactionFinishUpdate {
+  const status = requiredEnum<AcpCompactionStatus>(u, "status", COMPACTION_STATUSES)
+  const tokensBefore = requiredCount(u, "tokensBefore")
+  const reason = requiredEnum<AcpCompactionReason>(u, "reason", COMPACTION_REASONS)
+  const tokensAfterEstimate = optionalCount(u, "tokensAfterEstimate")
+  const oldItems = optionalCount(u, "oldItems")
+  const newItems = optionalCount(u, "newItems")
+  const errorSummary = optionalLabel(u, "errorSummary", MAX_CONTEXT_ERROR_CHARS)
+  return {
+    sessionUpdate: "openagent_compaction_finish",
+    status,
+    tokensBefore,
+    reason,
+    ...(tokensAfterEstimate !== undefined ? { tokensAfterEstimate } : {}),
+    ...(oldItems !== undefined ? { oldItems } : {}),
+    ...(newItems !== undefined ? { newItems } : {}),
+    ...(errorSummary !== undefined ? { errorSummary } : {}),
+  }
+}
+
+function parseUsageUpdate(u: Record<string, unknown>): AcpUsageUpdate {
+  const costKnown = presentValue(u, "costKnown")
+  if (typeof costKnown !== "boolean") {
+    throw new InvalidOpenAgentUpdate("costKnown must be a boolean")
+  }
+  const inputTokens = optionalCount(u, "inputTokens")
+  const cachedTokens = optionalCount(u, "cachedTokens")
+  const cacheWriteTokens = optionalCount(u, "cacheWriteTokens")
+  const outputTokens = optionalCount(u, "outputTokens")
+  const reasoningTokens = optionalCount(u, "reasoningTokens")
+  const contextTokens = optionalCount(u, "contextTokens")
+  const contextWindow = optionalPositiveCount(u, "contextWindow")
+  const costUsd = optionalCost(u, "costUsd")
+  const modelCalls = optionalCount(u, "modelCalls")
+  const modelLatencyMs = optionalCount(u, "modelLatencyMs")
+  const contextEdits = optionalCount(u, "contextEdits")
+  return {
+    sessionUpdate: "openagent_usage",
+    costKnown,
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(modelCalls !== undefined ? { modelCalls } : {}),
+    ...(modelLatencyMs !== undefined ? { modelLatencyMs } : {}),
+    ...(contextEdits !== undefined ? { contextEdits } : {}),
+  }
+}
+
+function parseOpenAgentUpdate(u: Record<string, unknown>, kind: unknown): AcpSessionUpdatePayload | null {
+  try {
+    if (kind === "openagent_context_edited") return parseContextEditedUpdate(u)
+    if (kind === "openagent_compaction_start") return parseCompactionStartUpdate(u)
+    if (kind === "openagent_compaction_finish") return parseCompactionFinishUpdate(u)
+    if (kind === "openagent_usage") return parseUsageUpdate(u)
+    return null
+  } catch (error: unknown) {
+    if (error instanceof InvalidOpenAgentUpdate) return null
+    throw error
+  }
+}
+
 function parseUpdateContent(raw: unknown, allowImage: boolean): AcpUpdateContent {
   if (!isRecord(raw) || typeof raw.type !== "string") {
     throw new FreehandAcpError("PROTOCOL_MISMATCH", "session/update content must have a type")
@@ -214,6 +405,10 @@ export function parseSessionUpdateNotification(
           content: items,
         },
       }
+    }
+    if (typeof kind === "string" && kind.startsWith("openagent_")) {
+      const openAgentUpdate = parseOpenAgentUpdate(u, kind)
+      return openAgentUpdate === null ? null : { sessionId: params.sessionId, update: openAgentUpdate }
     }
   } catch {
     return null

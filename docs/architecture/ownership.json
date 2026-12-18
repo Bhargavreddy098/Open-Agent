@@ -70,29 +70,29 @@
       "ownerSymbol": "validateAndExecuteToolCall",
       "ownerLayer": "sidecar",
       "persistence": "memory",
-      "consumerContract": "Tool-call -> parseInput -> execute -> tool-result SSE path",
+      "consumerContract": "Tool-call -> parseInput -> execute -> tool-result SSE path; the 016B host tool bridge reuses this same boundary for Hound web tools and routes Bash only through SandboxManager.executeInRun behind a default-deny approval seam",
       "status": "partial",
       "evidence": [
         "apps/sidecar/src/agent/tools.ts",
-        "apps/sidecar/test/agent/agent.test.ts"
+        "apps/sidecar/test/agent/agent.test.ts",
+        "apps/sidecar/src/harness/freehand/tool-bridge.ts",
+        "apps/sidecar/test/harness/freehand-tool-bridge.test.ts"
       ]
     },
     {
       "id": "permission-decisions",
       "displayName": "Permission and approval decisions (allow/deny policy seam)",
-      "ownerModule": "declared:apps/sidecar/src/tool-policy.ts",
-      "ownerSymbol": "authorizeToolCall",
+      "ownerModule": "apps/sidecar/src/permissions/index.ts",
+      "ownerSymbol": "createApprovalGate",
       "ownerLayer": "sidecar",
-      "persistence": "future:permission-engine",
-      "consumerContract": "Decision returned to tool dispatch before any execution",
-      "status": "deferred",
-      "evidence": [],
-      "deferred": {
-        "reason": "No permission/approval engine; only allowlist denial inside dispatch today.",
-        "accountableOwner": "Sidecar maintainers + security reviewer",
-        "reviewTrigger": "First tool with external effect",
-        "targetFoundation": "Permission foundation"
-      }
+      "persistence": "sidecar-sqlite:lifecycle.sqlite",
+      "consumerContract": "Every sandbox-capability tool call consults the LifecycleStore-bound approval gate before execution; the gate allows only a one-shot consumed HMAC approval or an unexpired exact-action scoped rule, cancels pending approvals on abort, and never lets the model decide.",
+      "status": "implemented",
+      "evidence": [
+        "apps/sidecar/src/permissions/index.ts",
+        "apps/sidecar/test/permissions/approval-gate.test.ts",
+        "apps/desktop/native/tests/approvals_ui.rs"
+      ]
     },
     {
       "id": "sandbox-execution",
@@ -449,11 +449,14 @@
       "ownerSymbol": "createFreehandExecutionEngine",
       "ownerLayer": "sidecar",
       "persistence": "none",
-      "consumerContract": "Implements AgentExecutionEngine with the 014 Freehand harness: text-only prompts, desktop SSE translation, bridge-pinned connection/model, cancellation to ACP and bridge. Tests only; not imported by production composition and still covered by ARCH-HARNESS-PRODUCTION-ISOLATION on production entry files.",
+      "consumerContract": "Implements AgentExecutionEngine with the 014 Freehand harness: text-only prompts, desktop SSE translation (including context-edited, compaction-start/finish and meter events), bridge-pinned connection/model, cancellation to ACP and bridge. Tests only; not imported by production composition and still covered by ARCH-HARNESS-PRODUCTION-ISOLATION on production entry files.",
       "status": "implemented",
       "evidence": [
         "apps/sidecar/src/harness/freehand/engine-adapter.ts",
         "apps/sidecar/test/harness/freehand-engine-adapter.test.ts",
+        "apps/sidecar/src/harness/freehand/context-sync.ts",
+        "apps/sidecar/test/harness/freehand-context-sync.test.ts",
+        "integrations/freehand/context_bridge.py",
         "apps/sidecar/src/harness/freehand/index.ts"
       ]
     }

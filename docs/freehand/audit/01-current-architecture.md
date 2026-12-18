@@ -6,6 +6,8 @@ Reference record of the working tree inspected for the Freehand integration audi
 >
 > **Post-015C correction (2026-12-17).** `POST /v1/chat/stream`, `handleChatStreamRoute`, `createSseResponseStream`, `parseChatStreamPayload` and the stale `ChatStreamPayload` naming are removed; tests now run against `/v1/agent/run` and an authenticated request to the removed route returns 404. `formatSseFrame` and `normalizeSseError` remain for the agent runtime. Contracts list no Chat route and no legacy unused error codes.
 >
+> **Post-016C correction (2026-12-17).** `apps/sidecar/src/permissions/index.ts` (`createApprovalGate`, `permissionPolicy`) is wired into run composition (`AgentRunManager`/`server.ts`) and consulted by `validateAndExecuteToolCall` for sandbox-capability tools before execution. `LifecycleStore` is at `user_version = 2` with `approvals.version`, one-shot `consumeApproval` and exact-action `approval_rules` (session/workspace scope with expiry). Approved requests are bound to run, tool, canonical arguments and tool version; pending approvals cancel on abort. `/v1/agent/run` emits `approval-requested`; the native desktop shows an official GPUI Kit `Dialog` with Approve once / Approve for session / Deny. `layers.json` sets `permissionEnginePresent: true` and `requiredBeforeRealTools: ["workspace-runtime"]`; `realToolsEnabled` stays false.
+>
 > **Post-016A correction (2026-12-17).** `SandboxManager` is wired into run composition through `server.ts` and `AgentRunManager`; configured runs provision a host-owned writable working copy over a verified baseline snapshot with diff inspection and approved-digest apply. `PINNED_TOOLCHAIN_IMAGE` pins the Debian toolchain image from `sandbox/toolchain.Dockerfile`. `layers.json` sets `sandboxIntegrated: true`; `realToolsEnabled` and `permissionEnginePresent` stay false until 016C. There is still no Bash tool.
 
 ## 1. Checkout state
@@ -61,7 +63,7 @@ Contracts: `docs/architecture/contracts.json` lists the mounted routes including
 3. Per turn it streams model events, emits them as SSE with `runId` and `turn`, records a checkpoint, then executes tool calls through `validateAndExecuteToolCall` and emits `tool-result`. SSE event types: `run-start`, `turn-start`, model events, `turn-finish`, `tool-result`, `run-finish`. Terminal statuses: `completed`, `max_turns`, `timeout`, `cancelled`, `error`.
 4. Cancellation: `POST /v1/agent/runs/:id/cancel`, client disconnect, or duration timeout abort the `AbortController`; a single `run-finish` is emitted.
 
-Registered tools (non-test): only `web_search`, `web_fetch`, `web_crawl` when Hound is provisioned. `fixture_echo` is test-only behind `enableFixtureTools`. There is no Bash tool, no file tool, no Git tool. `layers.json` now declares `readiness.realToolsEnabled: false`, `sandboxIntegrated: true`, `permissionEnginePresent: false`; `requiredBeforeRealTools` lists `permission-decision-seam` and `workspace-runtime`. Configured runs provision a run sandbox through `AgentRunManager`; without sandbox configuration a run has no sandbox.
+Registered tools (non-test): only `web_search`, `web_fetch`, `web_crawl` when Hound is provisioned. `fixture_echo` is test-only behind `enableFixtureTools`. There is no Bash tool, no file tool, no Git tool. `layers.json` now declares `readiness.realToolsEnabled: false`, `sandboxIntegrated: true`, `permissionEnginePresent: true`; `requiredBeforeRealTools` lists `workspace-runtime`. `validateAndExecuteToolCall` consults the run-composition permission gate before executing any sandbox-capability tool; an approved request is consumed once and pending approvals cancel on abort. Configured runs provision a run sandbox through `AgentRunManager`; without sandbox configuration a run has no sandbox.
 
 Obsolete Chat pipeline state after 015C:
 
@@ -86,21 +88,25 @@ Unwired subsystems:
 
 ## 5. Freehand harness code present
 
-`apps/sidecar/src/harness/freehand/` (4,700 lines) is self-contained and tested offline through `index.ts`:
+`apps/sidecar/src/harness/freehand/` (~5,000 lines) is self-contained and tested offline through `index.ts`:
 
 | Module | Responsibility | Test file | Count |
 | --- | --- | --- | --- |
 | `process.ts`, `process-contracts.ts` | Trusted executable pins, WSL2 launch of `integrations/freehand/worker.py`, lease and single-owner lock, filtered environment, redacted stderr ring, handshake, teardown, state machine | `test/harness/freehand-process.test.ts` | 7 |
 | `acp-client.ts`, `acp-contracts.ts`, `acp-schemas.ts` | Newline-delimited JSON-RPC 2.0, 16 MiB frame cap, request correlation, `initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`, `session/update` variants, bounded notification queue | `test/harness/freehand-acp.test.ts` | 5 |
-| `inference-bridge.ts` | Loopback inference server with per-worker grant bearer and host session binding, `timingSafeEqual`, body validation, model pinning, `x-bf-vk` injection from `resolveCredential`, SSE passthrough, run ledger, pricing snapshot, retries and watchdog, WSL relay adapter | `test/harness/freehand-inference-bridge.test.ts` | 6 |
+| `inference-bridge.ts` | Loopback inference server with per-worker grant bearer and host session binding, `timingSafeEqual`, body validation, model pinning, `x-bf-vk` injection from `resolveCredential`, SSE passthrough, run ledger, pricing snapshot, retries and watchdog, WSL relay adapter routing `/chat/completions` and `/openagent/tool/*` | `test/harness/freehand-inference-bridge.test.ts` | 6 |
+| `tool-bridge.ts` | Per-run loopback host tool bridge (016B): bearer plus session auth, fail-closed Bash through the default-deny approval seam and `SandboxManager.executeInRun`, timeout clamp, middle-truncated output with bounded artifacts, Hound web tools through `validateAndExecuteToolCall` | `test/harness/freehand-tool-bridge.test.ts` | 16 |
+| `context-sync.ts` | 017 host policy and translation: validated compaction settings (off by default) and startup record override, cumulative meter snapshot merge with unknown fields absent, `Usage` mapping including cost/native metadata | `test/harness/freehand-context-sync.test.ts` | 8 |
 
 Python side:
 
-- `integrations/freehand/worker.py` (321 lines): reads a 4-byte length-prefixed startup record, sanitizes environment (strips provider keys, `BIFROST_*`, `DOCKER_*`, proxies), replaces `Agent.tool_bash` with a fail-closed raise (`TOOL_DISABLED`), pins `Chat.send` to `openai-chat` + exact relay origin + pinned model + grant env var, denies `Responses.send` and `Anthropic.send`, rejects `mcpServers` in `session/open`, runs a self-check, then calls `freehand.acp.run(overrides=...)`.
+- `integrations/freehand/worker.py`: reads a 4-byte length-prefixed startup record, sanitizes environment (strips provider keys, `BIFROST_*`, `DOCKER_*`, proxies), replaces `Agent.tool_bash` with a guard that forwards only to the configured loopback `tool_bridge.py` and otherwise raises `TOOL_DISABLED`, pins `Chat.send` to `openai-chat` + exact relay origin + pinned model + grant env var, denies `Responses.send` and `Anthropic.send`, rejects `mcpServers` in `session/open`, runs a self-check, then calls `freehand.acp.run(overrides=...)`.
+- `integrations/freehand/tool_bridge.py`: stdlib-only fail-closed loopback HTTP client for the host tool bridge; validates arguments and the trusted endpoint/token, formats bounded bash results, and never imports `subprocess` or executes locally.
+- `integrations/freehand/context_bridge.py`: stdlib-only 017 bridge that validates and applies the host compaction override, hooks `Agent.observe`/`Agent.journal` and `Conversation.__init__`, and forwards bounded `openagent_context_edited`, `openagent_compaction_start`, `openagent_compaction_finish` and `openagent_usage` updates over the active ACP conversation (no archive or host paths, updates dropped while no conversation is active).
 - `integrations/freehand/loopback_relay.py` (418 lines): stdio-piped local relay for WSL2 NAT mode so the worker reaches Windows `127.0.0.1` bridge ports without binding `0.0.0.0`.
 - `integrations/freehand/test_loopback_relay.py` (3 tests, WSL2 only).
 
-The harness therefore delivers worker supervision, ACP transport and a private inference bridge. It does not deliver an agent engine adapter, prompt injection, Bash tool bridge, transcript synchronization, usage events, session mapping or UI.
+The harness therefore delivers worker supervision, ACP transport, a private inference bridge, the offline 015B engine adapter and the 016B host tool bridge with its worker client. It does not deliver prompt injection, transcript synchronization, usage events, session mapping, the 016C approval engine/desktop dialog or production wiring.
 
 ## 6. Desktop native architecture
 
@@ -161,7 +167,7 @@ No user-selectable harness, mode selector or Freehand activation flag exists. Th
 ## 9. Drift and hygiene findings
 
 1. `docs/freehand/feature-parity.md`, `docs/freehand/implementation-roadmap.md`, `docs/freehand/baseline-5.0.md` and `specs/014-*` describe the tree before the domain-folder refactor, before Hound web tools, documents, the unified conversation lifecycle, and the GPUI desktop redesign. Path names in those documents are stale (`agent-runtime.ts`, `connection-routes.ts`, `model-resolver.ts`, `apps/desktop/src`).
-2. `docs/architecture/ownership.json` marks `freehand-*` entries `implemented`, but the harness is disconnected from the run path. `permission-decisions` and `workspace-runtime` remain `deferred`; `sandbox-execution` is `implemented` and wired after 016A.
+2. `docs/architecture/ownership.json` marks `freehand-*` entries `implemented`, but the harness is disconnected from the run path. `permission-decisions` is `implemented` after 016C; `workspace-runtime` remains `deferred`; `sandbox-execution` is `implemented` and wired after 016A.
 3. Corrected in 015A: `ARCH-READINESS-REAL-TOOL` resolves declared tool capability metadata structurally and no longer exempts an argument named `tool`.
 4. Corrected in 016A: `apps/sidecar/src/sandbox/docker.ts` is imported by `sandbox/manager.ts`, and `SandboxManager` is wired into run composition through `server.ts` and `AgentRunManager`.
 5. `packages/ai/test` is not green on this machine while the root `.env` points live tests at the running Bifrost and the model is missing there.

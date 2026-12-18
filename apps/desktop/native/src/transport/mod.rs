@@ -19,10 +19,10 @@ use tokio::net::TcpStream;
 
 pub use crate::contracts::ConnectionProvider;
 use crate::contracts::{
-    AgentRunCancelResult, ConnectionInput, DiscoveredModelCatalog, ExtractedDocument,
-    ProviderCatalogEntry, ProviderCatalogResponse, ProviderConnection, ProviderConnectionsResponse,
-    RotateKeyInput, SidecarConnection, SidecarErrorResponse, TypedError, TypedErrorCode,
-    WebCapabilityStatus, sanitize_detail,
+    AgentRunCancelResult, ApprovalChoice, ApprovalRecord, ConnectionInput, DiscoveredModelCatalog,
+    ExtractedDocument, ProviderCatalogEntry, ProviderCatalogResponse, ProviderConnection,
+    ProviderConnectionsResponse, RotateKeyInput, SidecarConnection, SidecarErrorResponse,
+    TypedError, TypedErrorCode, WebCapabilityStatus, sanitize_detail,
 };
 
 /// Ceiling for one read request/response round trip.
@@ -577,4 +577,28 @@ pub async fn cancel_agent_run(
 ) -> Result<AgentRunCancelResult, TransportError> {
     let path = format!("/v1/agent/runs/{run_id}/cancel");
     send_write(provider, "POST", &path, Some("{}")).await
+}
+
+/// Sends one approval decision to `POST /v1/approvals/{id}/decisions`.
+pub async fn decide_approval(
+    provider: &dyn ConnectionProvider,
+    approval_id: &str,
+    choice: ApprovalChoice,
+) -> Result<ApprovalRecord, TransportError> {
+    if approval_id.is_empty()
+        || !approval_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        return Err(TransportError::new(
+            TransportErrorCode::InvalidPayload,
+            "The approval id is not valid",
+        ));
+    }
+    let path = format!("/v1/approvals/{approval_id}/decisions");
+    let mut body = serde_json::json!({ "decision": choice.decision() });
+    if let Some(scope) = choice.scope() {
+        body["scope"] = serde_json::Value::String(scope.to_owned());
+    }
+    send_write(provider, "POST", &path, Some(&body.to_string())).await
 }

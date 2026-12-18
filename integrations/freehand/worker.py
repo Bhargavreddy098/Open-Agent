@@ -129,6 +129,46 @@ def _ensure_process_group() -> None:
         pass
 
 
+_TOOL_BRIDGE_MODULE: Any = None
+_CONTEXT_BRIDGE_MODULE: Any = None
+
+
+def _load_context_bridge() -> Any:
+    global _CONTEXT_BRIDGE_MODULE
+    if _CONTEXT_BRIDGE_MODULE is not None:
+        return _CONTEXT_BRIDGE_MODULE
+    import importlib.util
+
+    path = Path(__file__).with_name("context_bridge.py")
+    if not path.is_file():
+        raise RuntimeError("context_bridge.py is missing next to worker.py")
+    spec = importlib.util.spec_from_file_location("openagent_context_bridge", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load context_bridge.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _CONTEXT_BRIDGE_MODULE = module
+    return module
+
+
+def _load_tool_bridge() -> Any:
+    global _TOOL_BRIDGE_MODULE
+    if _TOOL_BRIDGE_MODULE is not None:
+        return _TOOL_BRIDGE_MODULE
+    import importlib.util
+
+    path = Path(__file__).with_name("tool_bridge.py")
+    if not path.is_file():
+        raise RuntimeError("tool_bridge.py is missing next to worker.py")
+    spec = importlib.util.spec_from_file_location("openagent_tool_bridge", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Unable to load tool_bridge.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _TOOL_BRIDGE_MODULE = module
+    return module
+
+
 def _is_exact_origin(candidate: Any, expected_origin: str) -> bool:
     if not isinstance(candidate, str) or not candidate:
         return False
@@ -160,8 +200,20 @@ def install_guards(record: dict[str, Any]) -> dict[str, Any]:
     if not hasattr(fh_agent.Agent, "tool_bash"):
         raise RuntimeError("Pinned Agent.tool_bash hook is missing")
 
-    def guarded_tool_bash(self: Any, args: dict[str, Any], k: int) -> str:  # noqa: ARG001
-        raise fh_acp.RpcError(-32000, "TOOL_DISABLED: Bash execution is disabled in OpenAgent bridge mode")
+    tool_bridge = _load_tool_bridge()
+    if mode == "bridge":
+        tool_bridge.configure_from_record(record)
+    else:
+        tool_bridge.clear_bridge_config()
+
+    context_bridge = _load_context_bridge()
+    context_bridge.configure_from_record(record)
+    context_bridge.install_hooks(fh_agent, fh_acp)
+
+    def guarded_tool_bash(self: Any, args: dict[str, Any], k: int) -> str:
+        if not tool_bridge.bridge_configured():
+            raise fh_acp.RpcError(-32000, "TOOL_DISABLED: Bash execution is disabled in OpenAgent bridge mode")
+        return tool_bridge.run_bash(args, k)
 
     fh_agent.Agent.tool_bash = guarded_tool_bash  # type: ignore[method-assign]
 
@@ -225,7 +277,13 @@ def install_guards(record: dict[str, Any]) -> dict[str, Any]:
     fh_acp.Server.open = guarded_open  # type: ignore[method-assign]
 
     if mode == "handshakeOnly":
-        return {"provider": fh_providers.CHAT, "api_base": "http://127.0.0.1:0", "api_key_env": GRANT_ENV_VAR, "auth": "none"}
+        return {
+            "provider": fh_providers.CHAT,
+            "api_base": "http://127.0.0.1:0",
+            "api_key_env": GRANT_ENV_VAR,
+            "auth": "none",
+            "compaction": context_bridge.compaction_override(),
+        }
 
     return {
         "provider": fh_providers.CHAT,
@@ -237,12 +295,18 @@ def install_guards(record: dict[str, Any]) -> dict[str, Any]:
         "request_extra": None,
         "stream": True,
         "session_titles": "off",
+        "compaction": context_bridge.compaction_override(),
     }
 
 
 def run_guard_self_check(record: dict[str, Any]) -> dict[str, Any]:
     from freehand.runtime import agent as fh_agent
     from freehand.runtime import providers as fh_providers
+
+    tool_bridge = _load_tool_bridge()
+    bridge_configured = tool_bridge.bridge_configured()
+    saved_url = os.environ.pop(tool_bridge.TOOL_BRIDGE_URL_ENV, None)
+    saved_token = os.environ.pop(tool_bridge.TOOL_BRIDGE_TOKEN_ENV, None)
 
     popen_calls = 0
     orig_popen = subprocess.Popen
@@ -276,6 +340,10 @@ def run_guard_self_check(record: dict[str, Any]) -> dict[str, Any]:
             canary_error = str(exc)
     finally:
         subprocess.Popen = orig_popen  # type: ignore[misc]
+        if saved_url is not None:
+            os.environ[tool_bridge.TOOL_BRIDGE_URL_ENV] = saved_url
+        if saved_token is not None:
+            os.environ[tool_bridge.TOOL_BRIDGE_TOKEN_ENV] = saved_token
 
     if "TOOL_DISABLED" not in bash_error:
         raise RuntimeError(f"Self-check failed: Bash guard did not trigger ({bash_error})")
@@ -283,7 +351,13 @@ def run_guard_self_check(record: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(f"Self-check failed: subprocess.Popen called {popen_calls} times")
     if "ROUTE_PIN_VIOLATION" not in canary_error and "MODE_VIOLATION" not in canary_error:
         raise RuntimeError(f"Self-check failed: alternate api_base was not rejected ({canary_error})")
-    return {"ok": True, "popenCalls": popen_calls, "bashDenied": True, "canaryDenied": True}
+    return {
+        "ok": True,
+        "popenCalls": popen_calls,
+        "bashDenied": True,
+        "canaryDenied": True,
+        "toolBridgeConfigured": bridge_configured,
+    }
 
 
 def main() -> int:

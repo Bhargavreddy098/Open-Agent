@@ -24,6 +24,7 @@ import {
   type WorkerDependencies,
   type WorkerLeaseStore,
 } from "../../src/harness/freehand/index.ts"
+import { createToolchainSecurityPolicy } from "../../src/sandbox/backend.ts"
 import { createSidecarApp } from "../../src/server.ts"
 import { LifecycleStore } from "../../src/sessions/store.ts"
 import { createEngineFakeWorker, type EngineFakeWorker, type EngineFakeWorkerControl } from "../fixtures/freehand-engine-worker.ts"
@@ -59,6 +60,8 @@ const manifest: InstallationManifestV1 = {
   files: {
     "C:\\ProgramData\\OpenAgent\\freehand\\worker_lease.ps1": "b".repeat(64),
     "/opt/openagent/freehand/worker.py": "a".repeat(64),
+    "/opt/openagent/freehand/tool_bridge.py": "c".repeat(64),
+    "/opt/openagent/freehand/context_bridge.py": "d".repeat(64),
     "/opt/openagent/freehand/requirements.lock.txt": "b".repeat(64),
   },
 }
@@ -181,7 +184,7 @@ const createHarness = (
       workers.push(worker)
       return worker.process
     },
-    setupBridge: async (config, generation): Promise<BridgeStartupRuntime> => {
+    setupBridge: async (config, generation, toolBridge): Promise<BridgeStartupRuntime> => {
       const bridge = createInferenceBridge({
         hostSessionSecret: SYNTHETIC_HOST_SESSION_SECRET,
         trustedBifrostBaseUrl: mock.baseUrl,
@@ -209,6 +212,9 @@ const createHarness = (
         relayOrigin: bridge.url,
         workerGrant: bridge.grant.bearerToken,
         bridge,
+        ...(toolBridge !== undefined
+          ? { toolBridgeUrl: `${toolBridge.url}/openagent/tool` }
+          : {}),
         onWorkerReady: () => bridge.activateRun(bridgeRunId),
         onOutOfBandAbort: () => bridge.abortActiveTurn("GRANT_REVOKED"),
         revokeAndClose: async () => {
@@ -628,6 +634,111 @@ describe("015B Freehand execution engine adapter", () => {
     expect(frames.find((frame) => frame.method === "session/load")).toMatchObject({
       params: { sessionId: "freehand-existing-session" },
     })
+  })
+
+  test("composes a per-run tool bridge, forwards its endpoint in the startup record and closes it after the run", async () => {
+    const mock = createMockBifrost()
+    const executedCommands: Array<string> = []
+    const harness = createHarness(mock, {
+      onPrompt: async (control) => {
+        const startup = control.startupRecord
+        expect(typeof startup.toolBridgeUrl).toBe("string")
+        const response = await fetch(`${String(startup.toolBridgeUrl)}/bash`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${String(startup.toolBridgeToken)}`,
+            "X-OpenAgent-Session": SYNTHETIC_HOST_SESSION_SECRET,
+          },
+          body: JSON.stringify({ command: "echo hi", description: "Print greeting", timeout_s: 5 }),
+        })
+        expect(response.status).toBe(200)
+        const body = (await response.json()) as { output: string; timeoutMs: number }
+        expect(body.output).toBe("hello from sandbox")
+        expect(body.timeoutMs).toBe(5000)
+        control.sendUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "bash-1",
+          title: "Run bash",
+          kind: "bash",
+          status: "in_progress",
+          rawInput: { command: "echo hi" },
+        })
+        control.sendUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: body.output } }],
+        })
+        control.replyPrompt({ stopReason: "end_turn" })
+      },
+    })
+    const engine = createFreehandExecutionEngine({
+      ...harness.options,
+      toolBridge: {
+        hostSessionSecret: SYNTHETIC_HOST_SESSION_SECRET,
+        sandbox: {
+          executeInRun: async (_runId, command, _cwd, timeoutMs) => {
+            executedCommands.push(`${command.join(" ")}|${String(timeoutMs)}`)
+            return { exitCode: 0, stdout: "hello from sandbox", stderr: "", durationMs: 4, timedOut: false }
+          },
+          getDefaultPolicy: () => createToolchainSecurityPolicy(),
+        },
+        requestApproval: () => "approve",
+      },
+    })
+    const { app } = createRunManager(engine)
+
+    const response = await app(
+      new Request("http://127.0.0.1:12345/v1/agent/run", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          connectionId: "conn-fixture",
+          model: PINNED_MODEL,
+          prompt: "Run a shell command",
+        }),
+      }),
+    )
+    const events = parseSseText(await response.text())
+    expect(events.find((event) => event.event === "run-finish")?.data).toMatchObject({ status: "completed" })
+    expect(executedCommands).toEqual(["/bin/bash -lc echo hi|5000"])
+    const startup = harness.workers[0]?.startupRecord()
+    expect(String(startup?.toolBridgeUrl)).toMatch(/\/openagent\/tool$/)
+    expect(typeof startup?.toolBridgeToken).toBe("string")
+    const closedResponse = fetch(`${String(startup?.toolBridgeUrl)}/bash`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${String(startup?.toolBridgeToken)}`,
+        "X-OpenAgent-Session": SYNTHETIC_HOST_SESSION_SECRET,
+      },
+      body: JSON.stringify({ command: "echo late", description: "Late command" }),
+    })
+    await expect(closedResponse).rejects.toThrow()
+  })
+
+  test("omits tool bridge fields from the startup record when no tool bridge is composed", async () => {
+    const mock = createMockBifrost()
+    const harness = createHarness(mock, { onPrompt: bridgePromptScript })
+    const { app } = createRunManager(harness.engine)
+    const response = await app(
+      new Request("http://127.0.0.1:12345/v1/agent/run", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          connectionId: "conn-fixture",
+          model: PINNED_MODEL,
+          prompt: "No tools",
+        }),
+      }),
+    )
+    expect(parseSseText(await response.text()).find((event) => event.event === "run-finish")?.data).toMatchObject({
+      status: "completed",
+    })
+    const startup = harness.workers[0]?.startupRecord()
+    expect(startup?.toolBridgeUrl).toBeUndefined()
+    expect(startup?.toolBridgeToken).toBeUndefined()
   })
 
   test("worker wrapper still fails closed on bash and provider route overrides", () => {

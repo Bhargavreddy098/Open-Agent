@@ -15,5 +15,5 @@ pub mod sources;
 pub mod turn;
 
 pub use actions::ChatActions;
-pub use chat_view::{ChatTarget, ChatView, OpenProviders};
+pub use chat_view::{ApprovalPrompt, ApprovalResolved, ChatTarget, ChatView, OpenProviders};
 pub use session::StopReason;

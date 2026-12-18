@@ -3,6 +3,7 @@ import {
   type AssistantContentPart,
   type AssistantMessage,
   type Finish,
+  type Usage,
 } from "@openagent/ai"
 import type {
   AgentExecutionControls,
@@ -11,21 +12,38 @@ import type {
   AgentExecutionRequest,
 } from "../../agent/engine.ts"
 import type {
+  AgentCompactionFinishEvent,
+  AgentCompactionStartEvent,
+  AgentContextEditedEvent,
+  AgentMeterEvent,
   AgentToolResultEvent,
   AgentTurnFinishEvent,
   AgentTurnStartEvent,
+  AgentUsageSnapshot,
 } from "../../agent/types.ts"
+import {
+  EMPTY_USAGE_SNAPSHOT,
+  mergeUsageSnapshot,
+  usageFromSnapshot,
+} from "./context-sync.ts"
 import type {
   AcpPromptBlock,
   AcpStopReason,
   OrderedSessionUpdate,
 } from "./acp-contracts.ts"
+import type { AgentToolRegistry } from "../../agent/tools.ts"
 import {
   startWorker,
   type WorkerDependencies,
   type WorkerHandle,
 } from "./process.ts"
 import type { WorkerConfigInput } from "./process-contracts.ts"
+import {
+  createToolBridge,
+  type ToolBridgeApprovalFn,
+  type ToolBridgeHandle,
+  type ToolBridgeSandbox,
+} from "./tool-bridge.ts"
 
 export type FreehandEngineErrorCategory = "UNSUPPORTED_INPUT" | "INVALID_BINDING" | "CANCELLED"
 
@@ -44,6 +62,20 @@ export interface FreehandEngineBinding {
   readonly pinnedModel: string
 }
 
+export interface FreehandToolBridgeOptions {
+  /** Host session secret shared with the inference bridge relay hop. */
+  readonly hostSessionSecret: string
+  /** Sandbox authority for Bash; absent keeps every Bash request fail-closed. */
+  readonly sandbox?: ToolBridgeSandbox
+  /** Host tool registry that exposes the existing Hound web tools. */
+  readonly toolRegistry?: AgentToolRegistry
+  /** Host-owned directory for bounded oversized-output artifacts. */
+  readonly artifactDirectory?: string
+  /** Approval seam; absent denies every Bash request until 016C wires real decisions. */
+  readonly requestApproval?: ToolBridgeApprovalFn
+  readonly maxOutputChars?: number
+}
+
 export interface FreehandExecutionEngineOptions {
   /** Static worker installation/runtime config; connection, model pin and bridge mode are set per run. */
   readonly workerConfig: Omit<WorkerConfigInput, "connectionId" | "pinnedModel" | "handshakeOnly">
@@ -55,6 +87,8 @@ export interface FreehandExecutionEngineOptions {
   readonly startWorker?: typeof startWorker
   /** Worker dependencies, including bridge composition, supplied by the composition root. */
   readonly workerDependencies?: WorkerDependencies
+  /** Optional host-authorized tool bridge (016B); absent keeps Bash fail-closed. */
+  readonly toolBridge?: FreehandToolBridgeOptions
 }
 
 const FIXED_TURN = 1
@@ -120,6 +154,7 @@ interface TranslatedTurn {
   readonly assistantMessage: AssistantMessage
   readonly finish: Finish
   readonly terminalStatus: AgentExecutionOutcome["terminalStatus"]
+  readonly usage?: Usage
 }
 
 const toolNameFor = (kind: string, title: string): string => {
@@ -146,6 +181,9 @@ const createUpdateTranslator = (
   const textSegments: Array<{ id: string; text: string }> = []
   const reasoningSegments: Array<{ id: string; text: string }> = []
   const toolNames = new Map<string, string>()
+  let usageSnapshot: AgentUsageSnapshot = EMPTY_USAGE_SNAPSHOT
+  let contextEdits = 0
+  let compactionCount = 0
   let nextText = 0
   let nextReasoning = 0
   let openText: { id: string; text: string } | null = null
@@ -209,6 +247,72 @@ const createUpdateTranslator = (
 
   const handle = (update: OrderedSessionUpdate): void => {
     const payload = update.snapshot
+    if (payload.sessionUpdate === "openagent_context_edited") {
+      if (payload.phase === "accepted") contextEdits += 1
+      const event: AgentContextEditedEvent = {
+        type: "context-edited",
+        runId,
+        turn: FIXED_TURN,
+        phase: payload.phase,
+        when: payload.when,
+        ...(payload.itemsBefore !== undefined ? { itemsBefore: payload.itemsBefore } : {}),
+        ...(payload.itemsAfter !== undefined ? { itemsAfter: payload.itemsAfter } : {}),
+        ...(payload.tailItems !== undefined ? { tailItems: payload.tailItems } : {}),
+        ...(payload.bytesBefore !== undefined ? { bytesBefore: payload.bytesBefore } : {}),
+        ...(payload.bytesAfter !== undefined ? { bytesAfter: payload.bytesAfter } : {}),
+        ...(payload.tokensBefore !== undefined ? { tokensBefore: payload.tokensBefore } : {}),
+        ...(payload.tokensAfterEstimate !== undefined
+          ? { tokensAfterEstimate: payload.tokensAfterEstimate }
+          : {}),
+        ...(payload.imagesBefore !== undefined ? { imagesBefore: payload.imagesBefore } : {}),
+        ...(payload.imagesAfter !== undefined ? { imagesAfter: payload.imagesAfter } : {}),
+        ...(payload.viewedImages !== undefined ? { viewedImages: payload.viewedImages } : {}),
+        ...(payload.errorSummary !== undefined ? { errorSummary: payload.errorSummary } : {}),
+      }
+      controls.emit("context-edited", event)
+      return
+    }
+    if (payload.sessionUpdate === "openagent_compaction_start") {
+      const event: AgentCompactionStartEvent = {
+        type: "compaction-start",
+        runId,
+        turn: FIXED_TURN,
+        tokensBefore: payload.tokensBefore,
+        reason: payload.reason,
+      }
+      controls.emit("compaction-start", event)
+      return
+    }
+    if (payload.sessionUpdate === "openagent_compaction_finish") {
+      if (payload.status === "completed") compactionCount += 1
+      const event: AgentCompactionFinishEvent = {
+        type: "compaction-finish",
+        runId,
+        turn: FIXED_TURN,
+        status: payload.status,
+        tokensBefore: payload.tokensBefore,
+        reason: payload.reason,
+        ...(payload.tokensAfterEstimate !== undefined
+          ? { tokensAfterEstimate: payload.tokensAfterEstimate }
+          : {}),
+        ...(payload.oldItems !== undefined ? { oldItems: payload.oldItems } : {}),
+        ...(payload.newItems !== undefined ? { newItems: payload.newItems } : {}),
+        ...(payload.errorSummary !== undefined ? { errorSummary: payload.errorSummary } : {}),
+      }
+      controls.emit("compaction-finish", event)
+      return
+    }
+    if (payload.sessionUpdate === "openagent_usage") {
+      usageSnapshot = mergeUsageSnapshot(usageSnapshot, payload)
+      const event: AgentMeterEvent = {
+        type: "meter",
+        runId,
+        turn: FIXED_TURN,
+        snapshot: { ...usageSnapshot, contextEdits, compactionCount },
+      }
+      controls.emit("meter", event)
+      return
+    }
     if (payload.sessionUpdate === "agent_message_chunk") {
       if (payload.content.type === "text") {
         appendText(payload.content.text)
@@ -277,10 +381,13 @@ const createUpdateTranslator = (
       }
     }
     const finish = finishForStopReason(stopReason)
+    const snapshot: AgentUsageSnapshot = { ...usageSnapshot, contextEdits, compactionCount }
+    const usage = usageFromSnapshot(snapshot)
     return {
       assistantMessage: Message.assistant(content),
       finish,
       terminalStatus: stopReason === "max_turn_requests" ? "max_turns" : "completed",
+      ...(usage !== undefined ? { usage } : {}),
     }
   }
 
@@ -314,15 +421,53 @@ export const createFreehandExecutionEngine = (
         pinnedModel: binding.pinnedModel,
         handshakeOnly: false,
       }
+      const toolBridge: ToolBridgeHandle | undefined =
+        options.toolBridge === undefined
+          ? undefined
+          : createToolBridge({
+              hostSessionSecret: options.toolBridge.hostSessionSecret,
+              runId: request.runId,
+              ...(options.toolBridge.sandbox !== undefined
+                ? { sandbox: options.toolBridge.sandbox }
+                : {}),
+              ...(options.toolBridge.toolRegistry !== undefined
+                ? { toolRegistry: options.toolBridge.toolRegistry }
+                : {}),
+              ...(options.toolBridge.artifactDirectory !== undefined
+                ? { artifactDirectory: options.toolBridge.artifactDirectory }
+                : {}),
+              ...(options.toolBridge.requestApproval !== undefined
+                ? { requestApproval: options.toolBridge.requestApproval }
+                : {}),
+              ...(options.toolBridge.maxOutputChars !== undefined
+                ? { maxOutputChars: options.toolBridge.maxOutputChars }
+                : {}),
+            })
       const baseDeps = options.workerDependencies ?? {}
       const deps: WorkerDependencies = {
         ...baseDeps,
         ...(baseDeps.bridge !== undefined
           ? { bridge: { ...baseDeps.bridge, runId: request.runId } }
           : {}),
+        ...(toolBridge !== undefined
+          ? { toolBridge: { url: toolBridge.url, token: toolBridge.token } }
+          : {}),
       }
 
-      const worker: WorkerHandle = await starter(workerConfig, deps, request.signal)
+      let worker: WorkerHandle
+      try {
+        worker = await starter(workerConfig, deps, request.signal)
+      } catch (startError: unknown) {
+        if (toolBridge !== undefined) {
+          try {
+            await toolBridge.close()
+          } catch (closeError: unknown) {
+            const message = closeError instanceof Error ? closeError.message : "unknown error"
+            console.error(`Tool bridge close failed after worker startup failure: ${message}`)
+          }
+        }
+        throw startError
+      }
       let unsubscribe: () => void = () => undefined
       let outcome: AgentExecutionOutcome | undefined
       let failure: unknown
@@ -373,10 +518,12 @@ export const createFreehandExecutionEngine = (
           runId: request.runId,
           turn: FIXED_TURN,
           finish: translated.finish,
+          ...(translated.usage !== undefined ? { usage: translated.usage } : {}),
         }
         controls.onTurnResolved({
           finish: translated.finish,
           message: translated.assistantMessage,
+          ...(translated.usage !== undefined ? { usage: translated.usage } : {}),
         })
         controls.recordAssistantMessage(translated.assistantMessage)
         controls.saveCheckpoint({
@@ -401,6 +548,16 @@ export const createFreehandExecutionEngine = (
         if (!failed) {
           failed = true
           failure = stopError
+        }
+      }
+      if (toolBridge !== undefined) {
+        try {
+          await toolBridge.close()
+        } catch (closeError: unknown) {
+          if (!failed) {
+            failed = true
+            failure = closeError
+          }
         }
       }
       if (failed) {

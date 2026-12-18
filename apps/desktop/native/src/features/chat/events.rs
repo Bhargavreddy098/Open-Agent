@@ -7,7 +7,10 @@
 
 use serde_json::Value;
 
-use crate::contracts::{AgentRunTerminalStatus, FinishDetail, SidecarSseError, TokenUsage};
+use crate::contracts::{
+    AgentRunTerminalStatus, ApprovalRequest, ApprovalRisk, FinishDetail, SidecarSseError,
+    TokenUsage,
+};
 use crate::features::chat::session::SessionEvent;
 use crate::transport::sse::SseEvent;
 
@@ -86,6 +89,18 @@ pub fn parse_session_event(event: &SseEvent) -> Option<SessionEvent> {
             usage: token_usage(payload.get("usage")),
             error: payload.get("error").map(sse_error),
         }),
+        "approval-requested" => Some(SessionEvent::ApprovalRequested(ApprovalRequest {
+            approval_id: text_field(&payload, "approvalId")?,
+            tool_call_id: text_field(&payload, "toolCallId").unwrap_or_default(),
+            tool_name: text_field(&payload, "toolName").unwrap_or_else(|| "tool".to_owned()),
+            risk_level: ApprovalRisk::parse(
+                text_field(&payload, "riskLevel")
+                    .as_deref()
+                    .unwrap_or("high"),
+            ),
+            expires_at: number_field(&payload, "expiresAt"),
+            action_preview: text_field(&payload, "actionPreview").unwrap_or_default(),
+        })),
         _ => None,
     }
 }
@@ -101,13 +116,21 @@ fn number_field(payload: &Value, key: &str) -> Option<u64> {
 fn token_usage(raw: Option<&Value>) -> Option<TokenUsage> {
     let data = raw?.as_object()?;
     let read = |key: &str| data.get(key).and_then(Value::as_u64);
+    let cost = data
+        .get("cost")
+        .and_then(Value::as_f64)
+        .filter(|cost| cost.is_finite() && *cost >= 0.0);
     let usage = TokenUsage {
         input_tokens: read("inputTokens"),
         output_tokens: read("outputTokens"),
         total_tokens: read("totalTokens"),
+        reasoning_tokens: read("reasoningTokens"),
+        cache_read_input_tokens: read("cacheReadInputTokens"),
+        cache_write_input_tokens: read("cacheWriteInputTokens"),
+        context_tokens: read("contextTokens"),
+        cost,
     };
-    if usage.input_tokens.is_none() && usage.output_tokens.is_none() && usage.total_tokens.is_none()
-    {
+    if !usage.has_any() {
         return None;
     }
     Some(usage)
@@ -152,5 +175,46 @@ fn sse_error(payload: &Value) -> SidecarSseError {
             status: None,
             code: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod token_usage_tests {
+    use super::token_usage;
+
+    #[test]
+    fn token_usage_reads_meter_fields_and_keeps_unknown_cost_absent() {
+        let payload = serde_json::json!({
+            "inputTokens": 0,
+            "outputTokens": 7,
+            "reasoningTokens": 2,
+            "cacheReadInputTokens": 3,
+            "cacheWriteInputTokens": 4,
+            "contextTokens": 5,
+            "cost": 0.0,
+            "native": { "costSource": "reported" }
+        });
+        let usage = token_usage(Some(&payload)).expect("usage");
+        assert_eq!(usage.input_tokens, Some(0));
+        assert_eq!(usage.output_tokens, Some(7));
+        assert_eq!(usage.reasoning_tokens, Some(2));
+        assert_eq!(usage.cache_read_input_tokens, Some(3));
+        assert_eq!(usage.cache_write_input_tokens, Some(4));
+        assert_eq!(usage.context_tokens, Some(5));
+        assert_eq!(usage.cost, Some(0.0));
+        assert_eq!(usage.cost_label().as_deref(), Some("$0.00"));
+
+        let unknown_cost = serde_json::json!({
+            "inputTokens": 4,
+            "native": { "costSource": "unknown" }
+        });
+        let unknown = token_usage(Some(&unknown_cost)).expect("usage");
+        assert_eq!(unknown.cost, None);
+        assert_eq!(unknown.cost_label(), None);
+
+        assert!(token_usage(Some(&serde_json::json!({ "cost": -1.0 }))).is_none());
+        let priced = token_usage(Some(&serde_json::json!({ "cost": 0.0025 }))).expect("cost only");
+        assert_eq!(priced.cost_label().as_deref(), Some("$0.0025"));
+        assert_eq!(priced.label(), None);
     }
 }

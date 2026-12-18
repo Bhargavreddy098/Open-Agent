@@ -17,6 +17,7 @@ import { SqliteConnectionStore } from "./gateway/connections/store.ts"
 import { startEgressGuard, type EgressGuardHandle } from "./gateway/egress-guard.ts"
 import { sendError, sendJson, type SidecarErrorResponse } from "./http/respond.ts"
 import { handleLifecycleRoutes } from "./sessions/routes.ts"
+import { createApprovalGate, type PermissionEngine } from "./permissions/index.ts"
 import { createDockerSandboxManager, type DockerSandboxManagerOptions } from "./sandbox/manager.ts"
 import { LifecycleStore } from "./sessions/store.ts"
 import type { ModelResolverOptions } from "./agent/model.ts"
@@ -51,6 +52,7 @@ export interface SidecarAppOptions {
   readonly connections?: ProviderConnectionService
   readonly lifecycle?: LifecycleStore
   readonly approvalFingerprintKey?: Uint8Array
+  readonly permissions?: PermissionEngine
   readonly token: string
   readonly client?: AIClient
   readonly resolverOptions?: ModelResolverOptions
@@ -177,6 +179,12 @@ export const createSidecarApp = (
         : {}),
     })
 
+  const permissions =
+    options.permissions ??
+    (options.lifecycle !== undefined && options.approvalFingerprintKey !== undefined
+      ? createApprovalGate({ store: options.lifecycle, fingerprintKey: options.approvalFingerprintKey })
+      : undefined)
+
   const agentRunManager =
     options.agentRunManager ??
     new AgentRunManager({
@@ -184,6 +192,7 @@ export const createSidecarApp = (
       toolRegistry: agentToolRegistry,
       ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),
       ...(options.sandbox !== undefined ? { sandbox: options.sandbox } : {}),
+      ...(permissions !== undefined ? { permissions } : {}),
     })
 
   const connections = options.connections
@@ -420,8 +429,10 @@ export const startSidecarServer = async (
     sandbox = { manager: sandboxManager, workspacePath: sandboxOptions.workspaceRoot }
   }
 
+  const permissions = createApprovalGate({ store: lifecycle, fingerprintKey: approvalFingerprintKey })
   const agentRunManager = new AgentRunManager({
     lifecycle,
+    permissions,
     engine: createSdkExecutionEngine({ client, toolRegistry: agentToolRegistry }),
     toolRegistry: agentToolRegistry,
     ...(options.agentLimits !== undefined ? { limits: options.agentLimits } : {}),

@@ -24,6 +24,64 @@ const redactText = (text: string): string => text
   .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, "[redacted]")
 
 type SessionStatus = "starting" | "active" | "paused" | "interrupted" | "completed" | "cancelled" | "error"
+export type SessionStatusPublic = SessionStatus
+
+export interface SessionListOptions {
+  readonly query?: string
+  readonly includeArchived?: boolean
+  readonly trashed?: boolean
+}
+
+export interface SessionMetadataPatch {
+  readonly title?: string | null
+  readonly pinned?: boolean
+  readonly archived?: boolean
+}
+
+export interface SessionForkOptions {
+  readonly title?: string
+  readonly messageCount?: number
+}
+
+export interface WorkspaceSnapshotRecord {
+  readonly id: string
+  readonly sessionId: string
+  readonly runId: string
+  readonly phase: string
+  readonly digest: string
+  readonly files: ReadonlyArray<WorkspaceSnapshotFile>
+  readonly createdAt: number
+}
+
+export interface WorkspaceSnapshotFile {
+  readonly path: string
+  readonly sha256: string
+  readonly size: number
+}
+
+const SESSION_TITLE_MAX_CHARS = 120
+const AUTO_TITLE_MAX_CHARS = 80
+const FREEHAND_SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+const clipTitle = (value: string, limit: number): string =>
+  Array.from(value.replace(/\s+/g, " ").trim()).slice(0, limit).join("").trim()
+
+const deriveSessionTitle = (messages: readonly Message[]): string | null => {
+  const first = messages.find((message) => message.role === "user")
+  if (!first) return null
+  const title = clipTitle(redactText(first.content), AUTO_TITLE_MAX_CHARS)
+  return title.length > 0 ? title : null
+}
+
+const buildSearchQuery = (query: string): string | null => {
+  const terms = query
+    .split(/\s+/)
+    .map((term) => term.replace(/"/g, '""'))
+    .filter((term) => term.length > 0)
+    .slice(0, 10)
+  if (terms.length === 0) return null
+  return terms.map((term) => `"${term}"*`).join(" ")
+}
 const sessionTransitions: Record<SessionStatus, readonly SessionStatus[]> = {
   starting: ["active", "cancelled", "error"],
   active: ["paused", "interrupted", "completed", "cancelled", "error"],
@@ -98,16 +156,33 @@ export interface ApprovalBinding {
   readonly runId: string
   readonly toolCallId: string
   readonly toolName: string
+  readonly version?: number
 }
+
+export const DEFAULT_APPROVAL_VERSION = 1
+export const SCOPED_RULE_TTL_MS = 60 * 60_000
 
 type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled"
 type ApprovalRisk = "low" | "medium" | "high"
+export type ApprovalRuleScopeKind = "session" | "workspace"
+
+export interface ApprovalRuleScope {
+  readonly workspaceId: string
+  readonly sessionId: string
+  readonly toolName: string
+  readonly version: number
+  readonly arguments: unknown
+}
 
 interface ApprovalRow extends ApprovalBinding {
   readonly id: string
+  readonly version: number
   readonly status: ApprovalStatus
   readonly riskLevel: ApprovalRisk
   readonly inputHash: string
+  readonly sessionScopeHash: string
+  readonly workspaceScopeHash: string
+  readonly usedAt: number | null
   readonly sanitizedInput: string
   readonly requestedAt: number
   readonly expiresAt: number | null
@@ -131,9 +206,26 @@ function canonicalJson(value: unknown): string {
   throw new Error("Tool arguments must be JSON values")
 }
 
+function bindingVersion(binding: ApprovalBinding): number {
+  return binding.version ?? DEFAULT_APPROVAL_VERSION
+}
+
 function approvalFingerprint(binding: ApprovalBinding, args: unknown, key: Uint8Array): string {
   return createHmac("sha256", key).update(canonicalJson([
-    binding.workspaceId, binding.sessionId, binding.runId, binding.toolCallId, binding.toolName, args,
+    binding.workspaceId, binding.sessionId, binding.runId, binding.toolCallId, binding.toolName,
+    bindingVersion(binding), args,
+  ])).digest("hex")
+}
+
+function scopeFingerprint(scope: {
+  readonly workspaceId: string
+  readonly sessionId: string | null
+  readonly toolName: string
+  readonly version: number
+  readonly args: unknown
+}, key: Uint8Array): string {
+  return createHmac("sha256", key).update(canonicalJson([
+    scope.workspaceId, scope.sessionId, scope.toolName, scope.version, scope.args,
   ])).digest("hex")
 }
 
@@ -146,9 +238,11 @@ export class LifecycleStore {
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON")
       this.db.transaction(() => {
         const migration = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()
-        if (migration?.user_version === 1) return
-        if (migration?.user_version !== 0) throw new Error("Unsupported lifecycle database version")
-        this.db.exec(`
+        const version = migration?.user_version ?? 0
+        if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+          throw new Error("Unsupported lifecycle database version")
+        }
+        if (version === 0) this.db.exec(`
           CREATE TABLE sessions (
             id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'starting', draft TEXT NOT NULL DEFAULT '',
@@ -194,6 +288,41 @@ export class LifecycleStore {
           );
           CREATE INDEX events_session_position ON events(session_id, position);
           PRAGMA user_version = 1;
+        `)
+        if (version < 2) this.db.exec(`
+          ALTER TABLE approvals ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE approvals ADD COLUMN used_at INTEGER;
+          ALTER TABLE approvals ADD COLUMN session_scope_hash TEXT NOT NULL DEFAULT '';
+          ALTER TABLE approvals ADD COLUMN workspace_scope_hash TEXT NOT NULL DEFAULT '';
+          CREATE TABLE approval_rules (
+            id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, session_id TEXT,
+            tool_name TEXT NOT NULL, version INTEGER NOT NULL, rule_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL, decided_by TEXT NOT NULL, expires_at INTEGER NOT NULL
+          );
+          CREATE INDEX approval_rules_lookup ON approval_rules(workspace_id, tool_name, expires_at);
+          PRAGMA user_version = 2;
+        `)
+        if (version < 3) this.db.exec(`
+          ALTER TABLE sessions ADD COLUMN title TEXT;
+          ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE sessions ADD COLUMN archived_at INTEGER;
+          ALTER TABLE sessions ADD COLUMN trashed_at INTEGER;
+          ALTER TABLE sessions ADD COLUMN freehand_session_id TEXT;
+          CREATE UNIQUE INDEX sessions_freehand_id ON sessions(freehand_session_id)
+            WHERE freehand_session_id IS NOT NULL;
+          CREATE INDEX sessions_activity ON sessions(pinned, updated_at);
+          CREATE VIRTUAL TABLE session_search USING fts5(session_id UNINDEXED, title, body);
+          CREATE TABLE workspace_snapshots (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            files TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+          CREATE INDEX workspace_snapshots_session ON workspace_snapshots(session_id, created_at);
+          PRAGMA user_version = 3;
         `)
       }).immediate()
     } catch (error) {
@@ -424,7 +553,16 @@ export class LifecycleStore {
   }
 
   requestApproval(binding: ApprovalBinding, args: unknown, key: Uint8Array, riskLevel: ApprovalRisk, expiresAt?: number) {
-    const inputHash = approvalFingerprint(binding, args, key)
+    const version = bindingVersion(binding)
+    const inputHash = approvalFingerprint({ ...binding, version }, args, key)
+    const sessionScopeHash = scopeFingerprint({
+      workspaceId: binding.workspaceId, sessionId: binding.sessionId,
+      toolName: binding.toolName, version, args,
+    }, key)
+    const workspaceScopeHash = scopeFingerprint({
+      workspaceId: binding.workspaceId, sessionId: null,
+      toolName: binding.toolName, version, args,
+    }, key)
     return this.db.transaction(() => {
       const run = this.run(binding.runId)
       const session = this.session(binding.sessionId)
@@ -433,11 +571,14 @@ export class LifecycleStore {
       }
       const id = crypto.randomUUID()
       const requestedAt = Date.now()
-      const request = { ...binding, id, status: "pending" as const, riskLevel, expiresAt, requestedAt, sanitizedInput: {} }
+      const request = {
+        ...binding, version, id, status: "pending" as const, riskLevel, expiresAt, requestedAt, sanitizedInput: {},
+      }
       this.db.run(`INSERT INTO approvals(id,workspace_id,session_id,run_id,tool_call_id,tool_name,input_hash,
-        risk_level,status,requested_at,expires_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)`, [
+        version,session_scope_hash,workspace_scope_hash,risk_level,status,requested_at,expires_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`, [
         id, binding.workspaceId, binding.sessionId, binding.runId, binding.toolCallId, binding.toolName,
-        inputHash, riskLevel, requestedAt, expiresAt ?? null,
+        inputHash, version, sessionScopeHash, workspaceScopeHash, riskLevel, requestedAt, expiresAt ?? null,
       ])
       this.append(binding.sessionId, binding.runId, "approval-requested", { ...request, approvalId: id })
       return request
@@ -447,6 +588,7 @@ export class LifecycleStore {
   private approvalRow(id: string): ApprovalRow | null {
     return this.db.query<ApprovalRow, [string]>(`SELECT id,workspace_id AS workspaceId,session_id AS sessionId,
       run_id AS runId,tool_call_id AS toolCallId,tool_name AS toolName,input_hash AS inputHash,sanitized_input AS sanitizedInput,
+      version,session_scope_hash AS sessionScopeHash,workspace_scope_hash AS workspaceScopeHash,used_at AS usedAt,
       risk_level AS riskLevel,status,requested_at AS requestedAt,expires_at AS expiresAt,
       decided_at AS decidedAt,decided_by AS decidedBy FROM approvals WHERE id=?`).get(id)
   }
@@ -456,7 +598,10 @@ export class LifecycleStore {
       const row = this.approvalRow(id)
       if (!row) return null
       const status = this.expireApproval(row, now) ? "expired" : row.status
-      const { inputHash: _, sanitizedInput, ...record } = row
+      const {
+        inputHash: _, sessionScopeHash: _session, workspaceScopeHash: _workspace,
+        usedAt: _used, sanitizedInput, ...record
+      } = row
       return { ...record, status, sanitizedInput: JSON.parse(sanitizedInput) as unknown }
     }).immediate()
   }
@@ -497,8 +642,93 @@ export class LifecycleStore {
 
   validateApproval(id: string, binding: ApprovalBinding, args: unknown, key: Uint8Array, now = Date.now()): boolean {
     const row = this.approvalRow(id)
-    return row?.status === "approved" && (row.expiresAt === null || row.expiresAt > now) &&
-      timingSafeEqual(Buffer.from(row.inputHash, "hex"), Buffer.from(approvalFingerprint(binding, args, key), "hex"))
+    return row?.status === "approved" && row.usedAt === null && (row.expiresAt === null || row.expiresAt > now) &&
+      this.matchesBinding(row, binding, args, key)
+  }
+
+  private matchesBinding(row: ApprovalRow, binding: ApprovalBinding, args: unknown, key: Uint8Array): boolean {
+    const expected = Buffer.from(row.inputHash, "hex")
+    const actual = Buffer.from(approvalFingerprint(binding, args, key), "hex")
+    return expected.length === actual.length && timingSafeEqual(expected, actual)
+  }
+
+  /**
+   * One-shot consumption: an approved request authorizes exactly one tool call.
+   * A replayed or mismatched call returns false.
+   */
+  consumeApproval(id: string, binding: ApprovalBinding, args: unknown, key: Uint8Array, now = Date.now()): boolean {
+    return this.db.transaction(() => {
+      const row = this.approvalRow(id)
+      if (!row) return false
+      if (this.expireApproval(row, now)) return false
+      if (row.status !== "approved" || row.usedAt !== null) return false
+      if (row.expiresAt !== null && row.expiresAt <= now) return false
+      if (!this.matchesBinding(row, binding, args, key)) return false
+      const changed = this.db.run(
+        "UPDATE approvals SET used_at=? WHERE id=? AND status='approved' AND used_at IS NULL",
+        [now, id],
+      ).changes
+      if (changed !== 1) return false
+      this.append(row.sessionId, row.runId, "approval-consumed", { approvalId: id, consumedAt: now })
+      return true
+    }).immediate()
+  }
+
+  /**
+   * Approves a pending request and records a scoped rule bound to the exact
+   * canonical arguments, tool, version and expiry of the approved action.
+   */
+  approveScoped(
+    id: string,
+    scope: ApprovalRuleScopeKind,
+    actor: string,
+    ttlMs = SCOPED_RULE_TTL_MS,
+    now = Date.now(),
+  ) {
+    const changed = this.db.transaction(() => {
+      const row = this.approvalRow(id)
+      if (!row || this.expireApproval(row, now)) return false
+      if (row.status === "approved" && row.decidedBy === actor) return true
+      if (row.status !== "pending") return false
+      this.db.run("UPDATE approvals SET status='approved',decided_at=?,decided_by=? WHERE id=?", [now, actor, id])
+      this.db.run(`INSERT INTO approval_rules(id,workspace_id,session_id,tool_name,version,rule_hash,
+        created_at,decided_by,expires_at) VALUES (?,?,?,?,?,?,?,?,?)`, [
+        crypto.randomUUID(), row.workspaceId, scope === "session" ? row.sessionId : null,
+        row.toolName, row.version, scope === "session" ? row.sessionScopeHash : row.workspaceScopeHash,
+        now, actor, now + Math.max(1, ttlMs),
+      ])
+      this.append(row.sessionId, row.runId, "approval-granted", {
+        approvalId: id, decidedBy: actor, decidedAt: now, scope,
+      })
+      return true
+    }).immediate()
+    if (!changed) throw new Error("Approval decision conflicts with stored state")
+    return this.approval(id, now)
+  }
+
+  /**
+   * True when an unexpired scoped rule matches the exact tool, version and
+   * canonical arguments for this workspace/session.
+   */
+  findApprovalRule(scope: ApprovalRuleScope, key: Uint8Array, now = Date.now()): boolean {
+    const rows = this.db.query<{ sessionId: string | null; ruleHash: string }, [string, string, number, number]>(
+      `SELECT session_id AS sessionId, rule_hash AS ruleHash FROM approval_rules
+       WHERE workspace_id=? AND tool_name=? AND version=? AND expires_at>?`,
+    ).all(scope.workspaceId, scope.toolName, scope.version, now)
+    if (rows.length === 0) return false
+    const sessionExpected = Buffer.from(scopeFingerprint({
+      workspaceId: scope.workspaceId, sessionId: scope.sessionId,
+      toolName: scope.toolName, version: scope.version, args: scope.arguments,
+    }, key), "hex")
+    const workspaceExpected = Buffer.from(scopeFingerprint({
+      workspaceId: scope.workspaceId, sessionId: null,
+      toolName: scope.toolName, version: scope.version, args: scope.arguments,
+    }, key), "hex")
+    return rows.some(({ sessionId, ruleHash }) => {
+      const expected = sessionId === null ? workspaceExpected : sessionExpected
+      const actual = Buffer.from(ruleHash, "hex")
+      return actual.length === expected.length && timingSafeEqual(actual, expected)
+    })
   }
 
   sessions() {

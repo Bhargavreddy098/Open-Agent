@@ -428,6 +428,85 @@ describe('scripts/architecture/check.ts (013 T013)', () => {
     expect(report.exitCode).toBe(0)
   })
 
+  test('proves real tools require sandbox execution and a wired permission engine', () => {
+    const enableRealTools = (root: string): void => {
+      const layers = JSON.parse(readFileSync(join(root, 'docs/architecture/layers.json'), 'utf8')) as Record<string, unknown>
+      layers.readiness = {
+        realToolsEnabled: true,
+        sandboxIntegrated: true,
+        permissionEnginePresent: true,
+        fixtureToolsAllowed: true,
+        requiredBeforeRealTools: [],
+        owner: 'maintainers',
+        reviewTrigger: 'first real tool',
+      }
+      writeFile(root, 'docs/architecture/layers.json', JSON.stringify(layers, null, 2))
+    }
+    const writePermissions = (root: string): void => {
+      writeFile(root, 'apps/sidecar/src/permissions/index.ts', 'export const createApprovalGate = () => ({ authorize: async () => "deny" })\n')
+    }
+    const readyRoot = createCleanFixture()
+    enableRealTools(readyRoot)
+    writePermissions(readyRoot)
+    writeFile(
+      readyRoot,
+      'apps/sidecar/src/server.ts',
+      [
+        'import { SandboxManager } from "./sandbox/manager.ts"',
+        'import { createApprovalGate } from "./permissions/index.ts"',
+        'const registry = { register: (_t: unknown) => {} }',
+        'const probeTool = { name: "sandbox_probe", capability: { kind: "sandbox" } }',
+        'registry.register(probeTool)',
+        'export const boot = () => ({ manager: SandboxManager, gate: createApprovalGate() })',
+        '',
+      ].join('\n'),
+    )
+    const readyReport = checkArchitecture(readyRoot, false)
+    expect(
+      readyReport.violations.filter(
+        (v) => v.ruleId.startsWith('ARCH-READINESS') || v.ruleId === 'ARCH-REAL-TOOL-SANDBOX-ONLY',
+      ),
+    ).toEqual([])
+    expect(readyReport.exitCode).toBe(0)
+
+    const unwiredRoot = createCleanFixture()
+    enableRealTools(unwiredRoot)
+    writeFile(
+      unwiredRoot,
+      'apps/sidecar/src/server.ts',
+      [
+        'import { SandboxManager } from "./sandbox/manager.ts"',
+        'const registry = { register: (_t: unknown) => {} }',
+        'const probeTool = { name: "sandbox_probe", capability: { kind: "sandbox" } }',
+        'registry.register(probeTool)',
+        'export const boot = () => SandboxManager',
+        '',
+      ].join('\n'),
+    )
+    const unwiredReport = checkArchitecture(unwiredRoot, false)
+    expect(unwiredReport.violations.some((v) => v.ruleId === 'ARCH-READINESS-PERMISSION-UNWIRED')).toBe(true)
+
+    const hostExecRoot = createCleanFixture()
+    enableRealTools(hostExecRoot)
+    writePermissions(hostExecRoot)
+    writeFile(
+      hostExecRoot,
+      'apps/sidecar/src/server.ts',
+      [
+        'import { spawnSync } from "node:child_process"',
+        'import { SandboxManager } from "./sandbox/manager.ts"',
+        'import { createApprovalGate } from "./permissions/index.ts"',
+        'const registry = { register: (_t: unknown) => {} }',
+        'const probeTool = { name: "sandbox_probe", capability: { kind: "sandbox" } }',
+        'registry.register(probeTool)',
+        'export const boot = () => ({ manager: SandboxManager, gate: createApprovalGate(), spawnSync })',
+        '',
+      ].join('\n'),
+    )
+    const hostExecReport = checkArchitecture(hostExecRoot, false)
+    expect(hostExecReport.violations.some((v) => v.ruleId === 'ARCH-REAL-TOOL-SANDBOX-ONLY')).toBe(true)
+  })
+
   test('allows Freehand harness index entry, rejects deep imports, production wiring, and cross-layer cycles', () => {
     const allowedRoot = createCleanFixture()
     writeFile(allowedRoot, 'apps/sidecar/src/harness/freehand/process.ts', 'export const internalStart = () => "ok"\n')

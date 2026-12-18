@@ -5,7 +5,6 @@ import {
   type WebCrawlPage,
   type WebCrawlRequest,
   type WebCrawlResponse,
-  type WebExtractionFormat,
   type WebFetchContentFormat,
   type WebFetchDocumentMetadata,
   type WebFetchLink,
@@ -639,10 +638,3 @@ export const normalizeHoundCrawlResponse = (
     },
   }
 }
-
-export const HOUND_EXTRACTION_FORMATS: ReadonlyArray<WebExtractionFormat> = [
-  "markdown",
-  "text",
-  "article",
-  "structured",
-]

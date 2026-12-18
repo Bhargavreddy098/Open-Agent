@@ -14,6 +14,7 @@ import {
   type RelayProcessHandle,
   type RunLedger,
 } from "./inference-bridge.ts"
+import { TOOL_BRIDGE_ROUTE_PREFIX } from "./tool-bridge.ts"
 import {
   FreehandAcpError,
   type AcpInitializeResult,
@@ -44,6 +45,7 @@ import {
   type WorkerOutcome,
   type WorkerState,
 } from "./process-contracts.ts"
+import { encodeCompactionOverride } from "./context-sync.ts"
 
 export type { HarnessClock } from "./process-contracts.ts"
 
@@ -91,6 +93,8 @@ export interface BridgeStartupRuntime {
   readonly workerGrant: string
   readonly relayChild?: LeaseChild
   readonly bridge?: InferenceBridgeHandle
+  /** Worker-visible tool bridge base URL; defaults to relay origin plus the tool route prefix. */
+  readonly toolBridgeUrl?: string
   readonly onWorkerReady?: () => void
   readonly onOutOfBandAbort?: (sessionId: string) => void
   readonly onSavedRouteVerify?: (sessionId: string, cwd: string) => Promise<void> | void
@@ -144,8 +148,14 @@ export interface WorkerDependencies {
     readonly env: Readonly<Record<string, string | undefined>>
     readonly config: WorkerConfig
   }) => SpawnedWorkerProcess
-  readonly setupBridge?: (config: WorkerConfig, generation: string) => Promise<BridgeStartupRuntime>
+  readonly setupBridge?: (
+    config: WorkerConfig,
+    generation: string,
+    toolBridge?: { readonly url: string; readonly token: string },
+  ) => Promise<BridgeStartupRuntime>
   readonly bridge?: BridgeCompositionOptions
+  /** Host tool bridge endpoint and per-run bearer token (016B); absent disables bash fail-closed. */
+  readonly toolBridge?: { readonly url: string; readonly token: string }
 }
 
 export interface WorkerHandle {
@@ -925,7 +935,7 @@ export async function startWorker(
   try {
     if (!config.handshakeOnly) {
       if (deps.setupBridge) {
-        bridgeRuntime = await deps.setupBridge(config, generation)
+        bridgeRuntime = await deps.setupBridge(config, generation, deps.toolBridge)
       } else if (deps.bridge) {
         const bridgeOpts = deps.bridge
         const relayScriptPath = Object.keys(manifest.files).find((p) => p.endsWith("loopback_relay.py"))
@@ -969,6 +979,7 @@ export async function startWorker(
             bridge: bridgeHandle,
             hostSessionSecret: bridgeOpts.hostSessionSecret,
             relayProcess,
+            ...(deps.toolBridge !== undefined ? { toolBridgeUrl: deps.toolBridge.url } : {}),
             clock,
             onRelayFault: () => {
               if (state === "ready") {
@@ -1019,6 +1030,24 @@ export async function startWorker(
         generation,
         elapsedMs: elapsed(),
       })
+    }
+    const contextBridgePath = Object.keys(manifest.files).find((p) => p.endsWith("context_bridge.py"))
+    if (!contextBridgePath || dirname(contextBridgePath) !== dirname(workerPyPath)) {
+      throw new FreehandLifecycleError(
+        "UNSAFE_INSTALLATION",
+        "Manifest missing context_bridge.py alongside worker.py",
+        { generation, elapsedMs: elapsed() },
+      )
+    }
+    if (deps.toolBridge !== undefined) {
+      const toolBridgePath = Object.keys(manifest.files).find((p) => p.endsWith("tool_bridge.py"))
+      if (!toolBridgePath || dirname(toolBridgePath) !== dirname(workerPyPath)) {
+        throw new FreehandLifecycleError(
+          "UNSAFE_INSTALLATION",
+          "Manifest missing tool_bridge.py alongside worker.py",
+          { generation, elapsedMs: elapsed() },
+        )
+      }
     }
     const wslWorkerScript = workerPyPath.startsWith("/") ? workerPyPath : toWslMountPath(workerPyPath)
     const argv = [
@@ -1090,11 +1119,20 @@ export async function startWorker(
       freehandHome: linuxHome,
       approvedPathDirs: [dirname(manifest.executables.linuxInterpreter.path)],
       cwd: config.cwd,
+      compaction: encodeCompactionOverride(config.compaction),
       ...(bridgeRuntime !== null && config.pinnedModel !== null
         ? {
             relayOrigin: bridgeRuntime.relayOrigin,
             pinnedModel: config.pinnedModel,
             workerGrant: bridgeRuntime.workerGrant,
+          }
+        : {}),
+      ...(bridgeRuntime !== null && deps.toolBridge !== undefined
+        ? {
+            toolBridgeUrl:
+              bridgeRuntime.toolBridgeUrl ??
+              `${bridgeRuntime.relayOrigin}${TOOL_BRIDGE_ROUTE_PREFIX}`,
+            toolBridgeToken: deps.toolBridge.token,
           }
         : {}),
     })

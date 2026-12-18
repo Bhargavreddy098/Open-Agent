@@ -8,8 +8,8 @@
 
 use crate::contracts::{
     AgentReasoningEntry, AgentRunMetadata, AgentRunStatus, AgentRunTerminalStatus,
-    AgentToolCallEntry, ChatMessage, ChatRole, ExtractedDocument, FinishDetail, SidecarSseError,
-    TokenUsage, ToolCallStatus,
+    AgentToolCallEntry, ApprovalRequest, ChatMessage, ChatRole, ExtractedDocument, FinishDetail,
+    SidecarSseError, TokenUsage, ToolCallStatus,
 };
 
 /// Whether a request is currently streaming.
@@ -106,6 +106,8 @@ pub enum SessionEvent {
         usage: Option<TokenUsage>,
         error: Option<SidecarSseError>,
     },
+    /// The host is waiting for the user to approve one tool action.
+    ApprovalRequested(ApprovalRequest),
 }
 
 /// What the view must do after applying an event.
@@ -138,6 +140,8 @@ pub struct ChatSession {
     has_any_text: bool,
     /// Usage from the latest finished request.
     usage: Option<TokenUsage>,
+    /// Pending host approval the user must answer, if any.
+    pending_approval: Option<ApprovalRequest>,
     /// Model-facing document text keyed by the user message that attached it,
     /// so follow-up turns keep the document in history without re-showing it.
     document_bodies: Vec<(String, String)>,
@@ -164,6 +168,7 @@ impl ChatSession {
             turn_text_started: false,
             has_any_text: false,
             usage: None,
+            pending_approval: None,
             document_bodies: Vec::new(),
             next_id: 0,
             revision: 0,
@@ -191,6 +196,16 @@ impl ChatSession {
         self.active_run_id.as_deref()
     }
 
+    /// The pending host approval, if the run is waiting for a decision.
+    pub fn pending_approval(&self) -> Option<&ApprovalRequest> {
+        self.pending_approval.as_ref()
+    }
+
+    /// Removes and returns the pending approval once the user has answered.
+    pub fn take_pending_approval(&mut self) -> Option<ApprovalRequest> {
+        self.pending_approval.take()
+    }
+
     /// True when `request_id` is still the in-flight request.
     pub fn is_active_request(&self, request_id: &str) -> bool {
         self.active_request.as_deref() == Some(request_id)
@@ -207,6 +222,7 @@ impl ChatSession {
         self.status = SessionStatus::Idle;
         self.active_request = None;
         self.active_run_id = None;
+        self.pending_approval = None;
         self.usage = None;
         self.revision += 1;
     }
@@ -270,6 +286,7 @@ impl ChatSession {
         self.status = SessionStatus::Streaming;
         self.active_request = Some(request_id.clone());
         self.active_run_id = None;
+        self.pending_approval = None;
         self.turn_text_started = false;
         self.has_any_text = false;
         self.usage = None;
@@ -375,6 +392,10 @@ impl ChatSession {
                 is_error,
             } => self.apply_tool_result(index, id, name, turn, output, is_error),
             SessionEvent::TurnFinish { turn, usage } => self.apply_turn_finish(index, turn, usage),
+            SessionEvent::ApprovalRequested(request) => {
+                self.pending_approval = Some(request);
+                SessionEffect::None
+            }
             SessionEvent::RunFinish {
                 run_id,
                 status,
@@ -819,6 +840,7 @@ impl ChatSession {
         self.status = SessionStatus::Idle;
         self.active_request = None;
         self.active_run_id = None;
+        self.pending_approval = None;
         self.turn_text_started = false;
         self.has_any_text = false;
     }

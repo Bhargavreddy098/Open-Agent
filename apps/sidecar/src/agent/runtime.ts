@@ -2,7 +2,9 @@ import { Message, type AssistantMessage, type ModelRecord, type Usage } from "@o
 import {
   AgentToolRegistry,
   createAbortError,
+  type ToolAuthorizationCheck,
 } from "./tools.ts"
+import { TOOL_PERMISSION_VERSION, type PermissionEngine } from "../permissions/index.ts"
 import {
   mergeUsage,
   type AgentExecutionEngine,
@@ -44,6 +46,7 @@ export interface AgentRunManagerOptions {
   readonly limits?: Partial<AgentRuntimeLimits>
   readonly lifecycle?: LifecycleStore
   readonly sandbox?: AgentRunSandbox
+  readonly permissions?: PermissionEngine
 }
 
 export interface StartAgentRunOptions {
@@ -71,6 +74,7 @@ export class AgentRunManager {
 
   private readonly lifecycle: LifecycleStore | undefined
   private readonly sandbox: AgentRunSandbox | undefined
+  private readonly permissions: PermissionEngine | undefined
 
   constructor(options: AgentRunManagerOptions) {
     this.lifecycle = options.lifecycle
@@ -78,6 +82,7 @@ export class AgentRunManager {
     this.toolRegistry = options.toolRegistry
     this.limits = resolveAgentRuntimeLimits(options.limits)
     this.sandbox = options.sandbox
+    this.permissions = options.permissions
   }
 
   get activeRunCount(): number {
@@ -163,6 +168,7 @@ export class AgentRunManager {
     }
 
     const lifecycle = this.lifecycle
+    let runScope: { readonly sessionId: string; readonly workspaceId: string } | undefined
     if (lifecycle) {
       const sessionId = options.sessionId ?? lifecycle.createSession("local").id
       const session = lifecycle.session(sessionId)
@@ -170,6 +176,7 @@ export class AgentRunManager {
       if (session.state !== "active" && session.state !== "starting") {
         throw new SidecarRequestError(409, "SESSION_INACTIVE", "Session is not active")
       }
+      runScope = { sessionId, workspaceId: session.workspaceId }
       if (session.state === "starting") lifecycle.transitionSession(sessionId, "active")
       const parameters = {
         model: options.model.id, provider: options.model.provider,
@@ -251,6 +258,31 @@ export class AgentRunManager {
             throw createAbortError(requestSignalReason(abortController.signal))
           }
 
+          const permissions = this.permissions
+          const scope = runScope
+          const authorizeToolCall: ToolAuthorizationCheck | undefined =
+            permissions !== undefined && scope !== undefined
+              ? async (call, tool, parsedInput, signal) => {
+                  const decision = await permissions.authorize({
+                    workspaceId: scope.workspaceId,
+                    sessionId: scope.sessionId,
+                    runId,
+                    toolCallId: call.id,
+                    toolName: tool.name,
+                    version: TOOL_PERMISSION_VERSION,
+                    capabilityKind: tool.capability.kind,
+                    arguments: parsedInput,
+                  }, signal, {
+                    onApprovalRequested: (approval) => {
+                      safeEnqueue("approval-requested", { type: "approval-requested", ...approval })
+                    },
+                  })
+                  return decision === "allow"
+                    ? { allow: true }
+                    : { allow: false, reason: `Tool "${tool.name}" was not approved` }
+                }
+              : undefined
+
           const outcome = await this.engine.run(
             {
               runId,
@@ -261,6 +293,7 @@ export class AgentRunManager {
               toolDefinitions,
               allowedToolNames,
               signal: abortController.signal,
+              ...(authorizeToolCall !== undefined ? { authorizeToolCall } : {}),
             },
             {
               emit: (eventName, data) => {

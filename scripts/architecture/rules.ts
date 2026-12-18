@@ -163,21 +163,6 @@ function walkRustFiles(root: string, dirRel: string): string[] {
   return out.sort()
 }
 
-function readPackageDeps(root: string, memberDir: string): string[] {
-  const pkgPath = join(root, memberDir, 'package.json')
-  if (!existsSync(pkgPath)) return []
-  const pkg = readJson(pkgPath) as {
-    dependencies?: Record<string, string>
-    devDependencies?: Record<string, string>
-    peerDependencies?: Record<string, string>
-  }
-  return [
-    ...Object.keys(pkg.dependencies ?? {}),
-    ...Object.keys(pkg.devDependencies ?? {}),
-    ...Object.keys(pkg.peerDependencies ?? {}),
-  ].sort()
-}
-
 function readRuntimeDeps(root: string, memberDir: string): Record<string, string> {
   const pkgPath = join(root, memberDir, 'package.json')
   if (!existsSync(pkgPath)) return {}
@@ -962,6 +947,7 @@ function evaluateAuthorityAndReadiness(
 
   let hasRealToolRegistration = false
   let hasSandboxInRun = false
+  const sandboxToolFiles = new Set<string>()
 
   const analysis: ToolCapabilityAnalysis = {
     constToolKinds: new Map(),
@@ -975,6 +961,7 @@ function evaluateAuthorityAndReadiness(
 
   const reportSandboxToolViolation = (file: string, line: number, label: string): void => {
     hasRealToolRegistration = true
+    sandboxToolFiles.add(file)
     if (!sandboxReady) {
       violations.push(
         makeViolation({
@@ -1226,6 +1213,43 @@ function evaluateAuthorityAndReadiness(
         line: 1,
         message: 'Real tool readiness/registration declared without SandboxManager wired into the run composition',
         remediation: 'Wire SandboxManager into the agent run composition before enabling non-fixture tools.',
+      }),
+    )
+  }
+  const wiredPermissions = edges.some(
+    (edge) =>
+      (edge.fromFile === 'apps/sidecar/src/server.ts' ||
+        edge.fromFile === 'apps/sidecar/src/agent/runtime.ts') &&
+      edge.toTarget.variant === 'layer' &&
+      edge.toTarget.file === 'apps/sidecar/src/permissions/index.ts',
+  )
+  if (r.realToolsEnabled && !wiredPermissions) {
+    violations.push(
+      makeViolation({
+        ruleId: 'ARCH-READINESS-PERMISSION-UNWIRED',
+        file: 'docs/architecture/layers.json',
+        line: 1,
+        message: 'readiness.realToolsEnabled requires the permission engine wired into run composition',
+        remediation:
+          'Import apps/sidecar/src/permissions/index.ts from server.ts or agent/runtime.ts before enabling real tools.',
+      }),
+    )
+  }
+  for (const file of sandboxToolFiles) {
+    const sf = fileSources.get(file)
+    if (sf === undefined) continue
+    const hostExecution = /from\s+["'](?:node:)?child_process["']|Bun\.spawn(?:Sync)?\s*\(/.exec(
+      sf.getFullText(),
+    )
+    if (hostExecution === null) continue
+    violations.push(
+      makeViolation({
+        ruleId: 'ARCH-REAL-TOOL-SANDBOX-ONLY',
+        file,
+        line: sf.getLineAndCharacterOfPosition(hostExecution.index).line + 1,
+        message: 'Sandbox-capability tools must execute through SandboxManager, never a host process',
+        remediation:
+          'Remove host process execution from the file declaring a sandbox tool; run commands through SandboxManager.',
       }),
     )
   }

@@ -80,16 +80,6 @@ export interface AgentTurnFinishEvent {
   readonly usage?: Usage
 }
 
-export interface AgentToolCallEvent {
-  readonly type: "tool-call"
-  readonly runId: string
-  readonly turn: number
-  readonly id: string
-  readonly name: string
-  readonly input: unknown
-  readonly providerExecuted?: boolean
-}
-
 export interface AgentToolResultEvent {
   readonly type: "tool-result"
   readonly runId: string
@@ -112,18 +102,79 @@ export interface AgentRunFinishEvent {
   readonly error?: SidecarSseError
 }
 
-export type AgentAugmentedModelEvent = Exclude<StreamEvent, { readonly type: "finish" }> & {
-  readonly runId: string
-  readonly turn: number
+export type AgentCostSource = "reported" | "unknown"
+
+/**
+ * Usage and cost meter snapshot. Every measured field is optional: an absent
+ * field means unknown, while a present `0` is a measured zero.
+ */
+export interface AgentUsageSnapshot {
+  readonly inputTokens?: number
+  readonly cachedTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly outputTokens?: number
+  readonly reasoningTokens?: number
+  readonly contextTokens?: number
+  readonly contextWindow?: number
+  readonly costUsd?: number
+  readonly costSource: AgentCostSource
+  readonly modelCalls?: number
+  readonly modelLatencyMs?: number
+  readonly contextEdits?: number
+  readonly compactionCount?: number
 }
 
-export type AgentSseEvent =
-  | AgentRunStartEvent
-  | AgentTurnStartEvent
-  | AgentTurnFinishEvent
-  | AgentToolResultEvent
-  | AgentRunFinishEvent
-  | AgentAugmentedModelEvent
+export type AgentContextEditPhase = "accepted" | "reverted"
+
+export interface AgentContextEditedEvent {
+  readonly type: "context-edited"
+  readonly runId: string
+  readonly turn: number
+  readonly phase: AgentContextEditPhase
+  readonly when: string
+  readonly itemsBefore?: number
+  readonly itemsAfter?: number
+  readonly tailItems?: number
+  readonly bytesBefore?: number
+  readonly bytesAfter?: number
+  readonly tokensBefore?: number
+  readonly tokensAfterEstimate?: number
+  readonly imagesBefore?: number
+  readonly imagesAfter?: number
+  readonly viewedImages?: number
+  readonly errorSummary?: string
+}
+
+export type AgentCompactionReason = "threshold" | "overflow" | "fallback"
+export type AgentCompactionStatus = "completed" | "failed"
+
+export interface AgentCompactionStartEvent {
+  readonly type: "compaction-start"
+  readonly runId: string
+  readonly turn: number
+  readonly tokensBefore: number
+  readonly reason: AgentCompactionReason
+}
+
+export interface AgentCompactionFinishEvent {
+  readonly type: "compaction-finish"
+  readonly runId: string
+  readonly turn: number
+  readonly status: AgentCompactionStatus
+  readonly tokensBefore: number
+  readonly reason: AgentCompactionReason
+  readonly tokensAfterEstimate?: number
+  readonly oldItems?: number
+  readonly newItems?: number
+  readonly errorSummary?: string
+}
+
+export interface AgentMeterEvent {
+  readonly type: "meter"
+  readonly runId: string
+  readonly turn: number
+  readonly snapshot: AgentUsageSnapshot
+}
 
 export type AgentRunCancelResponse =
   | {

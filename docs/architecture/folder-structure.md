@@ -35,7 +35,7 @@ Open-Agent-main/
 ├── packages/
 │   └── ai/                   @openagent/ai SDK (src/, test/, dist/)
 ├── integrations/
-│   ├── freehand/             Opt-in Freehand worker and loopback relay
+│   ├── freehand/             Opt-in Freehand worker, fail-closed tool bridge client and loopback relay
 │   └── hound/                Pinned Hound web-intelligence runtime manifest
 ├── scripts/
 │   ├── architecture/         Layer, ownership, and contract gate
@@ -69,6 +69,8 @@ apps/sidecar/src/
 │   ├── types.ts              Run events, terminal statuses, runtime limits
 │   ├── request.ts            Request payload schemas and parsers
 │   └── model.ts              Resolves a request into an SDK model; trusted URL validation
+├── permissions/              Host permission policy and LifecycleStore-bound approval gate
+│   └── index.ts              PermissionPolicy, createApprovalGate, TOOL_PERMISSION_VERSION
 ├── sessions/                 Durable sessions, runs, checkpoints, approvals
 │   ├── routes.ts             /v1/sessions, /v1/runs, /v1/checkpoints, /v1/approvals, SSE replay
 │   └── store.ts              SQLite store (LifecycleStore)
@@ -101,7 +103,7 @@ apps/sidecar/src/
 ├── documents/                Local document extraction
 │   ├── routes.ts             POST /v1/documents/extract
 │   └── extract.ts            Path validation and Hound-venv extraction
-└── harness/freehand/         Freehand worker, ACP client and inference bridge; wired only through the agent engine seam after rollout gates
+└── harness/freehand/         Freehand worker, ACP client, inference bridge, host tool bridge and context/compaction/meter sync; wired only through the agent engine seam after rollout gates
 ```
 
 Dependency direction inside the backend: `main.ts → server.ts → domain routes → domain logic → {http/, storage/}`. A domain never imports `server.ts` or another domain's route handler, and `harness/freehand` is reachable only through its `index.ts` entry.
@@ -114,7 +116,7 @@ apps/sidecar/test/
 ├── gateway/                  Bifrost suite, egress guard, SSRF runtime, provider route contracts, fixtures
 ├── sandbox/                  Sandbox behavior, hardening, remediation, working copy, live Kiri, adversarial harness
 ├── web/                      Web tools, admin, contracts, live Hound
-├── harness/                  Freehand ACP, process supervision, inference bridge
+├── harness/                  Freehand ACP, process supervision, inference bridge, host tool bridge
 ├── documents/                Document extraction
 ├── fixtures/                 Shared Freehand fakes and golden data
 └── support/                  Shared test doubles

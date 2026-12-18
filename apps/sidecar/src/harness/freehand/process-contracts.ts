@@ -1,4 +1,5 @@
 import { posix as posixPath, win32 as win32Path } from "node:path"
+import { parseCompactionConfig, type FreehandCompactionConfig } from "./context-sync.ts"
 
 export interface HarnessClock {
   now(): number
@@ -92,6 +93,7 @@ export interface WorkerConfigInput {
   readonly connectionId?: string | null
   readonly pinnedModel?: string | null
   readonly timeouts?: Partial<WorkerTimeouts>
+  readonly compaction?: FreehandCompactionConfig
   readonly handshakeOnly: boolean
 }
 
@@ -107,6 +109,7 @@ export interface WorkerConfig {
   readonly connectionId: string | null
   readonly pinnedModel: string | null
   readonly timeouts: WorkerTimeouts
+  readonly compaction: FreehandCompactionConfig
   readonly handshakeOnly: boolean
 }
 
@@ -388,6 +391,8 @@ export function parseWorkerConfig(raw: WorkerConfigInput): WorkerConfig {
     stallMs: assertPositiveBoundedInt(rawTimeouts.stallMs ?? DEFAULT_WORKER_TIMEOUTS.stallMs, 30_000, "WorkerConfig.timeouts.stallMs"),
   }
 
+  const compaction = parseCompactionConfig(raw.compaction)
+
   return {
     manifest,
     manifestPath,
@@ -400,6 +405,7 @@ export function parseWorkerConfig(raw: WorkerConfigInput): WorkerConfig {
     connectionId,
     pinnedModel,
     timeouts,
+    compaction,
     handshakeOnly: raw.handshakeOnly,
   }
 }

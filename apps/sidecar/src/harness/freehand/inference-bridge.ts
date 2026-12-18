@@ -500,16 +500,6 @@ export function verifyCanonicalGrantBearer(
   return timingSafeEqual(providedBytes, expectedBytes)
 }
 
-export interface ChatCompletionValidatedBody {
-  readonly messages: ReadonlyArray<unknown>
-  readonly tools?: ReadonlyArray<unknown>
-  readonly tool_choice?: unknown
-  readonly parallel_tool_calls?: boolean
-  readonly maxOutputLimitKey?: "max_tokens" | "max_completion_tokens"
-  readonly maxOutputLimitValue?: number
-  readonly reasoning_effort?: string
-}
-
 const FORBIDDEN_BODY_KEYS = new Set([
   "provider",
   "endpoint",
@@ -1266,10 +1256,22 @@ export function encodeRelayRecord(record: Record<string, unknown>): Buffer {
  * strips worker-supplied session headers, injects X-OpenAgent-Session only on
  * the fixed host-to-bridge hop, and aborts active exchanges out-of-band.
  */
+const TOOL_BRIDGE_PROXY_PREFIX = "/openagent/tool"
+
+const isChatRelayTarget = (target: string): boolean => target === "/chat/completions"
+
+const isSafeRelayTarget = (target: string): boolean =>
+  target.startsWith("/") &&
+  !target.startsWith("//") &&
+  !target.includes("..") &&
+  !target.includes("\\") &&
+  !target.includes("://")
+
 export async function startHostRelayAdapter(options: {
   readonly bridge: InferenceBridgeHandle
   readonly hostSessionSecret: string
   readonly relayProcess: RelayProcessHandle
+  readonly toolBridgeUrl?: string
   readonly fetchImpl?: typeof globalThis.fetch
   readonly startupTimeoutMs?: number
   readonly clock?: HarnessClock
@@ -1278,6 +1280,18 @@ export async function startHostRelayAdapter(options: {
   const clock = options.clock ?? defaultClock
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const { stdin, stdout } = options.relayProcess
+
+  const resolveUpstreamUrl = (target: string): string | undefined => {
+    if (!isSafeRelayTarget(target)) return undefined
+    if (isChatRelayTarget(target)) return `${options.bridge.url}${target}`
+    if (
+      target.startsWith(`${TOOL_BRIDGE_PROXY_PREFIX}/`) &&
+      options.toolBridgeUrl !== undefined
+    ) {
+      return `${options.toolBridgeUrl}${target}`
+    }
+    return undefined
+  }
   let closed = false
   let readyResolved = false
   let buffer = Buffer.alloc(0)
@@ -1311,6 +1325,18 @@ export async function startHostRelayAdapter(options: {
   }, options.startupTimeoutMs ?? 10_000)
 
   const dispatchExchange = async (ex: NonNullable<typeof currentExchange>): Promise<void> => {
+    const upstreamUrl = resolveUpstreamUrl(ex.target)
+    if (upstreamUrl === undefined) {
+      writeRelay({
+        version: RELAY_PROTOCOL_VERSION,
+        kind: "error",
+        requestId: ex.requestId,
+        status: 403,
+        code: "ROUTE_FORBIDDEN",
+      })
+      currentExchange = null
+      return
+    }
     const cleanHeaders = new Headers()
     for (const [hk, hv] of Object.entries(ex.headers)) {
       const low = hk.toLowerCase()
@@ -1321,12 +1347,14 @@ export async function startHostRelayAdapter(options: {
     }
     cleanHeaders.set("X-OpenAgent-Session", options.hostSessionSecret)
 
-    const unbindAbort = options.bridge.bindActiveAttemptAbort(() => {
-      ex.abortController.abort("TURN_ABORTED")
-    })
+    const unbindAbort = isChatRelayTarget(ex.target)
+      ? options.bridge.bindActiveAttemptAbort(() => {
+          ex.abortController.abort("TURN_ABORTED")
+        })
+      : (): void => undefined
 
     try {
-      const resp = await fetchImpl(`${options.bridge.url}${ex.target}`, {
+      const resp = await fetchImpl(upstreamUrl, {
         method: ex.method,
         headers: cleanHeaders,
         body: Buffer.concat(ex.bodyChunks),
@@ -1467,7 +1495,9 @@ export async function startHostRelayAdapter(options: {
     } else if (kind === "cancel") {
       if (currentExchange !== null && currentExchange.requestId === requestId) {
         currentExchange.abortController.abort("RELAY_CANCEL")
-        options.bridge.abortActiveTurn("GRANT_REVOKED")
+        if (isChatRelayTarget(currentExchange.target)) {
+          options.bridge.abortActiveTurn("GRANT_REVOKED")
+        }
       }
     } else {
       throw new FreehandBridgeError(502, "RELAY_ERROR", `Unknown relay record kind: ${String(kind)}`)

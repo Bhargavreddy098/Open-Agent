@@ -45,11 +45,6 @@ export interface EffectTool<
   ) => Effect.Effect<Output, unknown, never>
 }
 
-export type AnyToolLike =
-  | ToolDefinition
-  | PromiseTool<string, never, unknown>
-  | EffectTool<string, never, unknown>
-
 export type ToolsInput =
   | ReadonlyArray<ToolDefinition>
   | Readonly<Record<string, ToolDefinition>>

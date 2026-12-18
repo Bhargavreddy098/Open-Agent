@@ -46,6 +46,22 @@ export interface HostAgentTool {
   readonly execute: (input: unknown, context: HostAgentToolContext) => Promise<unknown>
 }
 
+export interface ToolAuthorizationDecision {
+  readonly allow: boolean
+  readonly reason?: string
+}
+
+/**
+ * Host authorization seam consulted after argument validation and before
+ * execution. It is supplied by the run composition, never by the model.
+ */
+export type ToolAuthorizationCheck = (
+  call: ToolCallPart,
+  tool: HostAgentTool,
+  parsedInput: unknown,
+  signal: AbortSignal,
+) => Promise<ToolAuthorizationDecision> | ToolAuthorizationDecision
+
 const isKnownCapabilityKind = (value: unknown): value is AgentToolCapabilityKind =>
   typeof value === "string" && (AGENT_TOOL_CAPABILITY_KINDS as ReadonlyArray<string>).includes(value)
 
@@ -280,6 +296,7 @@ export const validateAndExecuteToolCall = async (
   allowedToolNames: ReadonlySet<string> | ReadonlyArray<string> | undefined,
   signal: AbortSignal,
   executedToolCallIds?: Set<string>,
+  authorizeToolCall?: ToolAuthorizationCheck,
 ): Promise<ToolResultPart> => {
   if (signal.aborted) {
     throw createAbortError(signal.reason)
@@ -304,6 +321,22 @@ export const validateAndExecuteToolCall = async (
   const parsed = tool.parseInput(call.input)
   if (!parsed.ok) {
     return makeToolErrorResult(call, `Invalid arguments for "${call.name}": ${parsed.error}`)
+  }
+
+  if (authorizeToolCall !== undefined) {
+    let decision: ToolAuthorizationDecision
+    try {
+      decision = await authorizeToolCall(call, tool, parsed.value, signal)
+    } catch (error: unknown) {
+      if (signal.aborted) {
+        throw createAbortError(signal.reason)
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      return makeToolErrorResult(call, `Tool authorization failed: ${message}`)
+    }
+    if (!decision.allow) {
+      return makeToolErrorResult(call, decision.reason ?? `Tool "${call.name}" was not approved`)
+    }
   }
 
   try {

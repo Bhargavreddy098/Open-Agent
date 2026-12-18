@@ -33,7 +33,7 @@
     { "method": "GET", "pathTemplate": "/v1/web/version", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "CAPABILITY_UNAVAILABLE", "METHOD_NOT_ALLOWED"] },
     { "method": "POST", "pathTemplate": "/v1/web/screenshot", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "INVALID_REQUEST", "CAPABILITY_UNAVAILABLE", "METHOD_NOT_ALLOWED"] },
     { "method": "POST", "pathTemplate": "/v1/web/cache/clear", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "INVALID_REQUEST", "CAPABILITY_UNAVAILABLE", "METHOD_NOT_ALLOWED"] },
-    { "method": "POST", "pathTemplate": "/v1/agent/run", "auth": "bearer", "responseKind": "sse", "sseEvents": ["run-start", "turn-start", "text-start", "text-delta", "text-end", "reasoning-start", "reasoning-delta", "reasoning-end", "tool-call", "tool-result", "turn-finish", "run-finish"], "errorCodes": ["INVALID_REQUEST", "INVALID_JSON", "UNAUTHORIZED", "MODEL_NOT_CONFIGURED", "MODEL_NOT_ALLOWED", "PROVIDER_NOT_CONNECTED", "PROVIDER_NOT_FOUND", "INTERNAL_ERROR"] },
+    { "method": "POST", "pathTemplate": "/v1/agent/run", "auth": "bearer", "responseKind": "sse", "sseEvents": ["run-start", "turn-start", "text-start", "text-delta", "text-end", "reasoning-start", "reasoning-delta", "reasoning-end", "tool-call", "tool-result", "approval-requested", "context-edited", "compaction-start", "compaction-finish", "meter", "turn-finish", "run-finish"], "errorCodes": ["INVALID_REQUEST", "INVALID_JSON", "UNAUTHORIZED", "MODEL_NOT_CONFIGURED", "MODEL_NOT_ALLOWED", "PROVIDER_NOT_CONNECTED", "PROVIDER_NOT_FOUND", "INTERNAL_ERROR"] },
     { "method": "POST", "pathTemplate": "/v1/agent/runs/:runId/cancel", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["INVALID_REQUEST", "UNAUTHORIZED", "RUN_NOT_FOUND"] },
     { "method": "GET", "pathTemplate": "/v1/providers/catalog", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE"] },
     { "method": "GET", "pathTemplate": "/v1/provider-connections", "auth": "bearer", "responseKind": "json", "sseEvents": [], "errorCodes": ["UNAUTHORIZED", "FORBIDDEN_ORIGIN", "GATEWAY_NOT_CONFIGURED", "GATEWAY_UNAVAILABLE"] },
@@ -74,7 +74,11 @@
     "approval-granted",
     "approval-denied",
     "approval-expired",
-    "approval-cancelled"
+    "approval-cancelled",
+    "context-edited",
+    "compaction-start",
+    "compaction-finish",
+    "meter"
   ],
   "terminalStatuses": ["completed", "max_turns", "timeout", "cancelled", "error"],
   "errorCodes": [

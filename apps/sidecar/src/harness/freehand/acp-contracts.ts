@@ -77,6 +77,62 @@ export type AcpUpdateContent =
 
 export type AcpToolStatus = "in_progress" | "completed" | "failed"
 
+export type AcpContextEditPhase = "accepted" | "reverted"
+export type AcpCompactionReason = "threshold" | "overflow" | "fallback"
+export type AcpCompactionStatus = "completed" | "failed"
+
+/** OpenAgent-namespaced ACP update: a model-managed transcript edit was accepted or reverted. */
+export interface AcpContextEditedUpdate {
+  readonly sessionUpdate: "openagent_context_edited"
+  readonly phase: AcpContextEditPhase
+  readonly when: string
+  readonly itemsBefore?: number
+  readonly itemsAfter?: number
+  readonly tailItems?: number
+  readonly bytesBefore?: number
+  readonly bytesAfter?: number
+  readonly tokensBefore?: number
+  readonly tokensAfterEstimate?: number
+  readonly imagesBefore?: number
+  readonly imagesAfter?: number
+  readonly viewedImages?: number
+  readonly errorSummary?: string
+}
+
+export interface AcpCompactionStartUpdate {
+  readonly sessionUpdate: "openagent_compaction_start"
+  readonly tokensBefore: number
+  readonly reason: AcpCompactionReason
+}
+
+export interface AcpCompactionFinishUpdate {
+  readonly sessionUpdate: "openagent_compaction_finish"
+  readonly status: AcpCompactionStatus
+  readonly tokensBefore: number
+  readonly reason: AcpCompactionReason
+  readonly tokensAfterEstimate?: number
+  readonly oldItems?: number
+  readonly newItems?: number
+  readonly errorSummary?: string
+}
+
+/** Cumulative session meter; absent fields are unknown and present zeroes are measured. */
+export interface AcpUsageUpdate {
+  readonly sessionUpdate: "openagent_usage"
+  readonly costKnown: boolean
+  readonly inputTokens?: number
+  readonly cachedTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly outputTokens?: number
+  readonly reasoningTokens?: number
+  readonly contextTokens?: number
+  readonly contextWindow?: number
+  readonly costUsd?: number
+  readonly modelCalls?: number
+  readonly modelLatencyMs?: number
+  readonly contextEdits?: number
+}
+
 export type AcpSessionUpdatePayload =
   | {
       readonly sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
@@ -99,6 +155,10 @@ export type AcpSessionUpdatePayload =
         readonly content: { readonly type: "text"; readonly text: string }
       }>
     }
+  | AcpContextEditedUpdate
+  | AcpCompactionStartUpdate
+  | AcpCompactionFinishUpdate
+  | AcpUsageUpdate
 
 export interface OrderedSessionUpdate {
   readonly sessionKey: string

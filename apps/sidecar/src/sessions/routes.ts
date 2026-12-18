@@ -283,7 +283,7 @@ const handleApprovalRoutes = async (
       return sendError(400, "INVALID_REQUEST", "Invalid approval request", headers)
     }
 
-    const { workspaceId, sessionId, runId, toolCallId, toolName, riskLevel, expiresAt } = payload
+    const { workspaceId, sessionId, runId, toolCallId, toolName, riskLevel, expiresAt, version } = payload
     const hasInvalidFields =
       typeof workspaceId !== "string" ||
       typeof sessionId !== "string" ||
@@ -295,6 +295,8 @@ const handleApprovalRoutes = async (
         (typeof expiresAt !== "number" ||
           !Number.isSafeInteger(expiresAt) ||
           expiresAt <= Date.now())) ||
+      (version !== undefined &&
+        (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)) ||
       "inputHash" in payload ||
       "sanitizedInput" in payload
 
@@ -315,7 +317,10 @@ const handleApprovalRoutes = async (
       return sendError(404, "RUN_NOT_FOUND", "Approval context not found", headers)
     }
 
-    const binding = { workspaceId, sessionId, runId, toolCallId, toolName }
+    const binding = {
+      workspaceId, sessionId, runId, toolCallId, toolName,
+      ...(version !== undefined ? { version } : {}),
+    }
     const created = store.requestApproval(
       binding,
       parsed.value,
@@ -336,8 +341,15 @@ const handleApprovalRoutes = async (
   if (id !== undefined && method === "POST" && action === "decisions") {
     const payload = await readJsonObject(request)
     const decision = payload?.decision
+    const scope = payload?.scope
     if (decision !== "approved" && decision !== "denied" && decision !== "cancelled") {
       return sendError(400, "INVALID_REQUEST", "Invalid approval decision", headers)
+    }
+    if (scope !== undefined && scope !== "session" && scope !== "workspace") {
+      return sendError(400, "INVALID_REQUEST", "Invalid approval scope", headers)
+    }
+    if (scope !== undefined && decision !== "approved") {
+      return sendError(400, "INVALID_REQUEST", "Only an approval can be scoped", headers)
     }
 
     if (!store.approval(id)) {
@@ -345,7 +357,10 @@ const handleApprovalRoutes = async (
     }
 
     try {
-      return sendJson(200, store.decideApproval(id, decision, "local"), headers)
+      const resolved = decision === "approved" && scope !== undefined
+        ? store.approveScoped(id, scope, "local")
+        : store.decideApproval(id, decision, "local")
+      return sendJson(200, resolved, headers)
     } catch (error) {
       if (
         error instanceof Error &&

@@ -51,6 +51,7 @@ structural composition and never to recreate an interactive control.
 | Tool inspection panel | `src/features/chat/activity.rs` | Hand-built label/value blocks | Official `GroupBox`, `DescriptionList`, `Alert`, `Button`, `Clipboard` | Adopted | Query, URL, focus, status, search results, crawl pages, generic input/output, partial/failure notices |
 | Sources section | `src/features/chat/sources.rs` | Hand-built bordered panel and rows | Official `GroupBox`, `HoverCard`, `Avatar`, `Button`, `Clipboard` | Adopted | Read vs found separation, honest attribution, open/copy, preview on hover |
 | Welcome / empty state | `src/features/chat/chat_view.rs` | Hand-built column | Official `Empty`, `EmptyHeader`, `EmptyMedia`, `EmptyTitle`, `EmptyDescription`, `EmptyContent`, `Button` | Adopted | Brand mark, copy, connect-provider action, model hint |
+| Host approval dialog | `src/features/workspace/mod.rs` (`render_approval`) | New surface (016C) | Official `Dialog`, `Alert::warning`, `DescriptionList`, `Button` | Adopted | Tool, risk, exact action preview and expiry; Approve once / Approve for session / Deny; Escape dismissal; dialog closes when the run resolves |
 
 ## Prompt composer
 
@@ -117,6 +118,11 @@ real), `List` delegates, `Pagination`, `Progress`, `Questionnaire`,
    confirmation panel (official `Alert::warning`, `Field`, `Button`) instead of
    `AlertDialog` so the existing blocking confirmation flow and its tests stay
    intact; nothing is destroyed without an explicit `Delete` activation.
-5. **Agent questionnaires and approvals.** `gpui_kit::component::questionnaire`
-   is available and initialized, but the sidecar exposes no agent questionnaire
-   or approval contract yet, so no controls are shown.
+5. **Agent approvals use `Dialog`, questionnaires stay unused.** The host
+   approval dialog (`apps/desktop/native/src/features/workspace/mod.rs`
+   `render_approval`) composes the official `Dialog`, `Alert::warning`,
+   `DescriptionList` and `Button` components for the tool, risk, exact action
+   preview and expiry, with Approve once / Approve for session / Deny actions
+   and stable ids (`approval-approve-once`, `approval-approve-session`,
+   `approval-deny`). `gpui_kit::component::questionnaire` remains available but
+   unused because the sidecar exposes no agent questionnaire contract.

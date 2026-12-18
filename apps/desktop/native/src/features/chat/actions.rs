@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
-use crate::contracts::{AgentRunCancelResult, ChatStreamRequest, ExtractedDocument};
+use crate::contracts::{
+    AgentRunCancelResult, ApprovalChoice, ApprovalRecord, ChatStreamRequest, ExtractedDocument,
+};
 use crate::platform::host::HostRuntime;
 use crate::transport::{self, TransportError, TransportErrorCode};
 
@@ -37,6 +39,22 @@ pub trait ChatActions: Send + Sync {
         &self,
         run_id: String,
     ) -> tokio::sync::oneshot::Receiver<Result<AgentRunCancelResult, TransportError>>;
+
+    /// Answers a pending tool approval. The default reports the seam as
+    /// unavailable so scripted doubles only implement what they exercise.
+    fn decide_approval(
+        &self,
+        _approval_id: String,
+        _choice: ApprovalChoice,
+    ) -> tokio::sync::oneshot::Receiver<Result<ApprovalRecord, TransportError>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let _ = sender.send(Err(TransportError {
+            code: TransportErrorCode::NotRunning,
+            status: None,
+            message: "Approval decisions are unavailable here.".to_owned(),
+        }));
+        receiver
+    }
 
     /// Extracts one user-picked local document. The default reports the seam as
     /// unavailable so scripted doubles only implement what they exercise.
@@ -91,6 +109,20 @@ impl ChatActions for Arc<HostRuntime> {
     ) -> tokio::sync::oneshot::Receiver<Result<AgentRunCancelResult, TransportError>> {
         let host = self.clone();
         self.spawn_task(async move { transport::cancel_agent_run(host.as_ref(), &run_id).await })
+    }
+
+    fn decide_approval(
+        &self,
+        approval_id: String,
+        choice: ApprovalChoice,
+    ) -> tokio::sync::oneshot::Receiver<Result<ApprovalRecord, TransportError>> {
+        let host = self.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.spawn_task(async move {
+            let result = transport::decide_approval(host.as_ref(), &approval_id, choice).await;
+            let _ = sender.send(result);
+        });
+        receiver
     }
 
     fn extract_document(

@@ -236,6 +236,37 @@ impl ResponseDetails {
                     group_digits(total),
                 ));
             }
+            if let Some(reasoning) = usage.reasoning_tokens {
+                rows.push(DetailRow::new(
+                    "reasoning-tokens",
+                    "Reasoning tokens",
+                    group_digits(reasoning),
+                ));
+            }
+            if let Some(cached) = usage.cache_read_input_tokens {
+                rows.push(DetailRow::new(
+                    "cached-input-tokens",
+                    "Cached input tokens",
+                    group_digits(cached),
+                ));
+            }
+            if let Some(written) = usage.cache_write_input_tokens {
+                rows.push(DetailRow::new(
+                    "cache-write-tokens",
+                    "Cache write tokens",
+                    group_digits(written),
+                ));
+            }
+            if let Some(context) = usage.context_tokens {
+                rows.push(DetailRow::new(
+                    "context-tokens",
+                    "Context tokens",
+                    group_digits(context),
+                ));
+            }
+            if let Some(cost) = usage.cost_label() {
+                rows.push(DetailRow::new("cost", "Cost", cost));
+            }
         }
         if let Some(duration_ms) = self.duration_ms {
             rows.push(DetailRow::new(
@@ -1532,6 +1563,7 @@ mod tests {
             input_tokens: Some(1_200),
             output_tokens: Some(345),
             total_tokens: None,
+            ..TokenUsage::default()
         });
         message.agent_run = Some(crate::contracts::AgentRunMetadata {
             duration_ms: Some(1_250),
@@ -1557,6 +1589,52 @@ mod tests {
                 ("Tool calls", "1".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn details_show_meter_fields_and_treat_unknown_cost_as_absent() {
+        let mut with_meter = message("hi", Vec::new());
+        with_meter.usage = Some(TokenUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(20),
+            reasoning_tokens: Some(0),
+            cache_read_input_tokens: Some(40),
+            cache_write_input_tokens: Some(5),
+            context_tokens: Some(100),
+            cost: Some(0.0025),
+            ..TokenUsage::default()
+        });
+        let rows: Vec<(String, String)> = response_details(&with_meter)
+            .rows()
+            .into_iter()
+            .map(|row| (row.id.to_owned(), row.value))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("input-tokens".to_owned(), "100".to_owned()),
+                ("output-tokens".to_owned(), "20".to_owned()),
+                ("total-tokens".to_owned(), "120".to_owned()),
+                ("reasoning-tokens".to_owned(), "0".to_owned()),
+                ("cached-input-tokens".to_owned(), "40".to_owned()),
+                ("cache-write-tokens".to_owned(), "5".to_owned()),
+                ("context-tokens".to_owned(), "100".to_owned()),
+                ("cost".to_owned(), "$0.0025".to_owned()),
+            ]
+        );
+
+        let mut unknown_cost = message("hi", Vec::new());
+        unknown_cost.usage = Some(TokenUsage {
+            input_tokens: Some(10),
+            cost: None,
+            ..TokenUsage::default()
+        });
+        let ids: Vec<String> = response_details(&unknown_cost)
+            .rows()
+            .into_iter()
+            .map(|row| row.id.to_owned())
+            .collect();
+        assert_eq!(ids, vec!["input-tokens"]);
     }
 
     #[test]
