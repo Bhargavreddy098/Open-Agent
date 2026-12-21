@@ -1,0 +1,14 @@
+[package]
+name = "openagent-theme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "OpenAI monochromatic editorial design tokens for openagent GPUI Kit views."
+
+[dependencies]
+gpui-kit.workspace = true
+openagent-protocol.workspace = true
+
+[lints]
+workspace = true

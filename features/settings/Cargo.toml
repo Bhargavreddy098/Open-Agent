@@ -1,0 +1,15 @@
+[package]
+name = "openagent-feature-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Settings view covering all 11 openagent configuration sections."
+
+[dependencies]
+gpui-kit.workspace = true
+openagent-protocol.workspace = true
+openagent-theme.workspace = true
+
+[lints]
+workspace = true

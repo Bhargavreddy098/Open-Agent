@@ -1,0 +1,14 @@
+[package]
+name = "openagent-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wire contracts, domain newtypes, and state enums shared between the openagent backend and GPUI desktop client."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

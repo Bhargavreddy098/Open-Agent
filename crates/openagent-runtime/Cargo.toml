@@ -1,0 +1,16 @@
+[package]
+name = "openagent-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Self-contained local persistence, DPAPI secret store, agentic tools, permissions, and OpenRouter/OpenAI-compatible SSE streaming runtime for openagent."
+
+[dependencies]
+openagent-protocol.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

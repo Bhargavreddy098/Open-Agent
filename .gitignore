@@ -1,0 +1,8 @@
+/target/
+.env
+.env.local
+*.log
+.agents/
+.audit-shots/
+.audit-tools/
+.test-shots/

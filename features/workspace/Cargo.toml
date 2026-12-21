@@ -1,0 +1,15 @@
+[package]
+name = "openagent-feature-workspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Title bar, sidebar, and command palette views for openagent GPUI desktop."
+
+[dependencies]
+gpui-kit.workspace = true
+openagent-protocol.workspace = true
+openagent-theme.workspace = true
+
+[lints]
+workspace = true

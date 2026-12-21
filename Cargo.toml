@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    # Tier 3: Foundational libraries & headless runtime
+    "crates/openagent-protocol",
+    "crates/openagent-theme",
+    "crates/openagent-runtime",
+    # Tier 2: Decoupled feature crates (zero cross-feature dependencies)
+    "features/workspace",
+    "features/chat",
+    "features/inspector",
+    "features/settings",
+    # Tier 4: Host application shell
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+# Single UI dependency per gpui-kit skill non-negotiables
+gpui-kit = "1.0.0"
+
+# Serialization, errors, async & HTTP
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+
+# Internal workspace crates (strict DAG: crates/* -> features/* -> apps/*)
+openagent-protocol = { path = "crates/openagent-protocol" }
+openagent-theme = { path = "crates/openagent-theme" }
+openagent-runtime = { path = "crates/openagent-runtime" }
+openagent-feature-workspace = { path = "features/workspace" }
+openagent-feature-chat = { path = "features/chat" }
+openagent-feature-inspector = { path = "features/inspector" }
+openagent-feature-settings = { path = "features/settings" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"

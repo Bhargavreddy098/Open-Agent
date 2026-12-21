@@ -1,0 +1,29 @@
+[package]
+name = "openagent-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GPUI Kit desktop application shell for openagent."
+
+[lib]
+name = "openagent_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openagent"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+openagent-feature-chat.workspace = true
+openagent-feature-inspector.workspace = true
+openagent-protocol.workspace = true
+openagent-runtime.workspace = true
+openagent-feature-settings.workspace = true
+openagent-theme.workspace = true
+openagent-feature-workspace.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
