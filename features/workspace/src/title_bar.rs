@@ -45,7 +45,10 @@ pub struct TitleBarProps {
 
 impl TitleBarProps {
     /// Creates default props for an unconfigured workspace.
-    pub fn new(workspace_name: impl Into<SharedString>, command_label: impl Into<SharedString>) -> Self {
+    pub fn new(
+        workspace_name: impl Into<SharedString>,
+        command_label: impl Into<SharedString>,
+    ) -> Self {
         Self {
             workspace_name: workspace_name.into(),
             branch_name: None,
@@ -166,7 +169,10 @@ impl TitleBar {
     }
 
     /// Registers the right inspector toggle handler.
-    pub fn on_toggle_inspector(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub fn on_toggle_inspector(
+        mut self,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_toggle_inspector = Some(Rc::new(handler));
         self
     }
@@ -397,7 +403,11 @@ impl RenderOnce for TitleBar {
                     .text_size(px(10.5))
                     .text_color(muted_fg)
                     .flex_shrink_0()
-                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl+K"
+                    }),
             )
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -415,7 +425,11 @@ impl RenderOnce for TitleBar {
             .items_center()
             .flex_shrink_0()
             .when(self.props.agent_state.is_active(), |row| {
-                row.child(agent_state_pill("title-agent-state", self.props.agent_state, cx))
+                row.child(agent_state_pill(
+                    "title-agent-state",
+                    self.props.agent_state,
+                    cx,
+                ))
             })
             .child(ghost_icon_btn(
                 "title-toggle-theme",

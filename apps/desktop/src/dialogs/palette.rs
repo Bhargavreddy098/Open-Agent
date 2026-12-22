@@ -38,10 +38,18 @@ pub enum PaletteCommand {
     ToggleTheme,
     /// Open Settings → Providers & Models.
     OpenProviders,
-    /// Open Settings → MCP Runtime.
+    /// Open Settings → Plugins & MCP.
     OpenMcp,
-    /// Open Settings → Skills & Plugins.
+    /// Open Settings → `OpenAI` Plugins.
+    OpenOpenAiPlugins,
+    /// Open Settings → Skills.
     OpenSkills,
+    /// Open Settings → Skills & Plugins (Catalog tab).
+    OpenPluginCatalog,
+    /// Rescan local and plugin skills immediately.
+    RescanSkills,
+    /// Re-probe all enabled MCP servers.
+    ReconnectMcp,
     /// Open Settings → Hooks.
     OpenHooks,
     /// Open Settings → Memory (AGENTS.md).
@@ -82,23 +90,25 @@ impl CommandPaletteView {
     /// Creates a new command palette bound to the given window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Type a command, view, or session...")
+            InputState::new(window, cx).placeholder("Type a command, view, or session...")
         });
-        let sub = cx.subscribe_in(&search_input, window, |this, state, event, window, cx| {
-            match event {
-                InputEvent::Change => {
-                    this.query = state.read(cx).value().to_string();
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
-                    if let Some(first) = this.filtered_items().first().cloned() {
-                        this.trigger(first.command, window, cx);
+        let sub =
+            cx.subscribe_in(
+                &search_input,
+                window,
+                |this, state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.query = state.read(cx).value().to_string();
+                        cx.notify();
                     }
-                }
-                InputEvent::Focus | InputEvent::Blur => {}
-            }
-        });
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(first) = this.filtered_items().first().cloned() {
+                            this.trigger(first.command, window, cx);
+                        }
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
         Self {
             search_input,
             query: String::new(),
@@ -126,7 +136,10 @@ impl CommandPaletteView {
     }
 
     /// Registers callback fired when an item is selected.
-    pub fn set_on_select(&mut self, handler: impl Fn(PaletteCommand, &mut Window, &mut App) + 'static) {
+    pub fn set_on_select(
+        &mut self,
+        handler: impl Fn(PaletteCommand, &mut Window, &mut App) + 'static,
+    ) {
         self.on_select = Some(Rc::new(handler));
     }
 
@@ -208,7 +221,11 @@ impl Render for CommandPaletteView {
                             .items_center()
                             .border_b_1()
                             .border_color(border)
-                            .child(Icon::new(IconName::Search).size(px(15.)).text_color(muted_fg))
+                            .child(
+                                Icon::new(IconName::Search)
+                                    .size(px(15.))
+                                    .text_color(muted_fg),
+                            )
                             .child(
                                 div()
                                     .flex_1()

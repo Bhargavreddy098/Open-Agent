@@ -1,19 +1,19 @@
 # Guardrails, configuration, and testing
 
-Reference for workspace lint configuration, automated structural checks under `scripts/guardrails/`, and all 37 unit and integration tests.
+Reference for workspace lint configuration, automated structural checks under `scripts/guardrails/`, and workspace unit and integration tests.
 
 ## Running verification
 
 Run these commands from `d:\craft\claude-code-desktop`:
 
 ```powershell
-cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo test -j 1 --workspace
+cargo clippy -j 1 --workspace --all-targets
 powershell -ExecutionPolicy Bypass -File scripts/guardrails.ps1
-cargo build --release -p openagent-desktop
+cargo build -j 1 --release -p openagent-desktop
 ```
 
-On POSIX shells, run `sh scripts/guardrails.sh`. Both wrappers prefer `bun` and fall back to `node` (Node.js 18+).
+Use `-j 1` (or `-j 2`) on Windows machines with limited paging file space; linking all 8 test binaries in parallel can fail with `os error 1455`. On POSIX shells, run `sh scripts/guardrails.sh`. Both guardrail wrappers prefer `bun` and fall back to `node` (Node.js 18+).
 
 ## Workspace toolchain and lint configuration
 
@@ -30,30 +30,44 @@ On POSIX shells, run `sh scripts/guardrails.sh`. Both wrappers prefer `bun` and 
 
 ## Automated guardrails (`scripts/guardrails/`)
 
-`run.mjs` (40 lines) runs three scripts in order and exits non-zero if any script fails:
+`run.mjs` runs three scripts in order and exits non-zero if any script fails:
 
-1. **`arch-check.mjs` (111 lines).** Verifies `unsafe_code = "forbid"` in root `Cargo.toml`, queries `cargo metadata --no-deps`, enforces the four-tier downward DAG (`openagent-protocol` leaf, `openagent-feature-*` naming, zero cross-feature deps, zero feature-to-runtime deps, zero upward deps), blocks `Command::new("git")` in `features/`, caps `apps/desktop/src/` at 10 root `.rs` files, and forbids `use crate::*;` in `apps/desktop/src/`.
-   - Gap: only scans `Command::new("git")` in `features/`, so direct `powershell.exe` / `sh` spawns in `features/inspector/src/inspector_view.rs` pass unflagged.
-2. **`file-size.mjs` (34 lines).** Monitor-only script warning on `.rs` files over **800 lines** (never fails the run). It counts lines with `split(/\r?\n/).length`, which prints 1 more than newline-terminated editor line counts.
-   - Currently warns on 8 files: `inspector_view.rs`, `app.rs`, `settings_view.rs`, `freehand.rs`, `agent.rs`, `chat_view.rs`, `models.rs`, and `tools.rs`.
-3. **`folder-shape.mjs` (49 lines).** Warns when a folder exceeds 40 `.rs` files (errors above 60) and errors when sibling `prefix_*.rs` files should move into a `prefix/` directory (2+ with an owner file/dir, or 3+ siblings).
+1. **`arch-check.mjs`.** Verifies `unsafe_code = "forbid"` in root `Cargo.toml`, queries `cargo metadata --no-deps`, enforces the four-tier downward DAG (`openagent-protocol` leaf, `openagent-feature-*` naming, zero cross-feature deps, zero feature-to-runtime deps, zero upward deps), blocks `Command::new("git")` in `features/`, caps `apps/desktop/src/` at 10 root `.rs` files (currently 5: `app.rs`, `exports.rs`, `extensions.rs`, `lib.rs`, `main.rs`), and forbids `use crate::*;` in `apps/desktop/src/`.
+	- Gap: only scans `Command::new("git")` in `features/`, so direct `powershell.exe` / `sh` spawns in `features/inspector/src/inspector_view.rs` pass unflagged.
+2. **`file-size.mjs`.** Monitor-only script warning on `.rs` files over **800 lines** (never fails the run). Run `scripts/guardrails.ps1` to see the current list of files over the monitor threshold.
+3. **`folder-shape.mjs`.** Warns when a folder exceeds 40 `.rs` files (errors above 60) and errors when sibling `prefix_*.rs` files should move into a `prefix/` directory.
 
-## Test inventory (37 `#[test]` functions)
+## Test inventory (run `cargo test -j 1 --workspace` for live counts)
 
-| File | Count | Tests |
+| File | Count | Coverage |
 | --- | ---: | --- |
-| `crates/openagent-protocol/src/stream.rs` | 2 | `parses_sse_token_event`, `ignores_sse_comments_and_blank_lines` |
-| `crates/openagent-runtime/src/lib.rs` | 8 | `masks_and_redacts_api_keys`, `normalizes_openrouter_and_openai_urls`, `parses_openai_sse_chunks_and_done`, `blocks_path_traversal_outside_workspace`, `enforces_permission_modes`, `builtin_tools_matches_advertised_definitions`, `classifies_tool_categories_and_verification_commands`, `parses_skill_frontmatter` |
-| `crates/openagent-runtime/src/agent.rs` | 10 | `aborts_on_repeated_identical_tool_call`, `aborts_on_consecutive_tool_failures`, `aborts_when_cumulative_token_ceiling_is_reached`, `aborts_when_turn_timeout_is_exceeded`, `inline_subagent_runs_bounded_multi_step_tool_loop`, `inline_subagent_respects_stall_guard`, `inline_subagent_respects_max_turns`, `inline_subagent_cannot_recursively_spawn`, `inline_subagent_respects_token_ceiling`, `session_start_hooks_run_enabled_and_skip_disabled` |
-| `crates/openagent-runtime/src/freehand.rs` | 13 | `system_prompt_and_only_bash_tool_schema`, `bash_timeout_defaults_and_clamps`, `bash_receives_default_and_clamped_timeouts`, `cancel_flag_aborts_bash_promptly`, `editable_transcript_edit_is_used_by_next_request`, `malformed_transcript_edit_reverts_and_reports_feedback`, `http_400_transcript_rejection_reverts_and_redacts_error`, `vision_base64_block_passes_through_unchanged`, `status_footer_matches_exact_format_and_cost`, `repeated_identical_bash_calls_are_not_stall_aborted`, `host_token_and_cost_budgets_stop_the_loop`, `assistant_reply_without_tool_call_ends_cleanly`, `container_executor_builds_scoped_container_command` |
-| `crates/openagent-runtime/src/context.rs` | 1 | `compacts_older_messages_and_keeps_recent` |
-| `crates/openagent-runtime/src/mcp.rs` | 1 | `pool_reuses_session_and_recovers_after_child_exit` (requires `node` on `PATH`) |
-| `features/inspector/src/inspector_view.rs` | 2 | `detects_local_and_https_urls`, `splits_cwd_sentinel_from_stdout` |
+| `crates/openagent-protocol/src/models.rs` | 4 | Usage rollups, legacy JSON deserialization, run-ID ring caps |
+| `crates/openagent-protocol/src/stream.rs` | 2 | SSE token parsing and comment/blank ignoring |
+| `crates/openagent-runtime/src/agent.rs` | 7 | Overflow/stream-options errors, SSE parsing, cancel sleep, `OnSessionStart` hooks |
+| `crates/openagent-runtime/src/context.rs` | 6 | Compaction, tool-pair preservation, Freehand metrics, 11-section summary |
+| `crates/openagent-runtime/src/freehand.rs` | 38 | Core prompt and 3 tools, host shell, timeouts, transcript edits/reverts, budgets, subagents, `load_skill` + traversal, MCP permissions + hooks |
+| `crates/openagent-runtime/src/lib.rs` | 8 | Redaction, URL normalization, SSE, path traversal, permissions, tool parity, categories, skill frontmatter |
+| `crates/openagent-runtime/src/mcp.rs` | 5 | Session reuse/recovery, real timeout + secret injection, per-server concurrency, `Content-Length` framing, Streamable HTTP JSON/SSE/auth/`Mcp-Session-Id` |
+| `crates/openagent-runtime/src/openai_plugins.rs` | 1 | OpenAI `marketplace.json` + `.codex-plugin/plugin.json` overlay parsing |
+| `crates/openagent-runtime/src/plugin_catalog.rs` | 2 | 11-category catalog integrity, prerequisite binary/secret detection |
+| `crates/openagent-runtime/src/plugins.rs` | 3 | Plugin ID validation, local install/toggle/update/remove round-trip, Claude `.mcp.json` manifest |
+| `crates/openagent-runtime/src/secrets.rs` | 5 | Redacted `Debug`, short-prefix non-early-break, multi-vendor/Bearer redaction, 64 KiB exact-value perf, scoped DPAPI atomic round-trip |
+| `crates/openagent-runtime/src/skills.rs` | 4 | CRLF + full Agent Skills fields, resource read/traversal block, bounded progressive catalog, 6 bundled gap-fill skills |
+| `crates/openagent-runtime/src/store.rs` | 7 | Session ID validation, atomic writes, corrupt store backup, deletion traversal guard, startup reconciliation, legacy extension compatibility |
+| `crates/openagent-runtime/src/tools.rs` | 3 | Tool definition sync, read-only bash guard allow/block lists |
+| `features/inspector/src/inspector_view.rs` | 2 | URL detection and terminal CWD sentinel splitting |
 
-Crates and modules with zero inline tests: `openagent-theme`, `openagent-feature-workspace`, `openagent-feature-chat`, `openagent-feature-settings`, `openagent-desktop`, plus `store.rs`, `secrets.rs`, `git.rs`, `skills.rs`, `tools.rs` (covered indirectly from `lib.rs`), `ids.rs`, `models.rs`, and `settings.rs`.
+Crates and modules with zero inline tests: `openagent-theme`, `openagent-feature-workspace`, `openagent-feature-chat`, `openagent-feature-settings`, `openagent-desktop`, `git.rs`, `ids.rs`, `extensions.rs`, and `settings.rs`.
 
 ## Reproducing file and test counts
 
 ```powershell
-node -e "const fs=require('fs'),p=require('path');let lines=0,tests=0;(function w(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){if(['target','node_modules','.git','.agents'].includes(e.name))continue;const f=p.join(d,e.name);if(e.isDirectory())w(f);else if(f.endsWith('.rs')){const t=fs.readFileSync(f,'utf8');lines+=t.replace(/\r?\n$/,'').split(/\r?\n/).length;tests+=(t.match(/#\[test\]/g)||[]).length;}}})('.');console.log({lines,tests});"
+$files = Get-ChildItem -Path apps,crates,features -Recurse -Filter "*.rs" -File | Sort-Object FullName
+$lines = 0; $tests = 0
+foreach ($f in $files) {
+	$content = Get-Content $f.FullName
+	$lines += $content.Count
+	$tests += ($content | Select-String -Pattern "#\[test\]").Count
+}
+Write-Output "files=$($files.Count) lines=$lines tests=$tests"
 ```

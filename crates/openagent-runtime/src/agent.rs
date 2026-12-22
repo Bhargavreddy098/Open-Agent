@@ -3,9 +3,8 @@
 
 use crate::secrets::redact_secrets;
 use openagent_protocol::{
-    AgentExecutionState, AuthHeaderMode, ChatMessage, HookConfig, HookExecutionRecord,
-    HookTrigger, MessageId, ModelConfig, PermissionRequest, PlanStep, RunUsage, SubagentRecord,
-    ToolCallRecord,
+    AgentExecutionState, AuthHeaderMode, ChatMessage, HookConfig, HookExecutionRecord, HookTrigger,
+    MessageId, ModelConfig, PermissionRequest, PlanStep, RunUsage, SubagentRecord, ToolCallRecord,
 };
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -16,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Normalizes OpenAI-compatible provider base URLs (handles OpenRouter, Bifrost, DeepSeek, OpenAI).
+/// Normalizes OpenAI-compatible provider base URLs (handles `OpenRouter`, Bifrost, `DeepSeek`, `OpenAI`).
 pub fn normalize_api_base(raw: &str) -> String {
     let clean = raw.trim().trim_end_matches('/');
     if clean.is_empty() {
@@ -106,7 +105,7 @@ pub(crate) fn apply_auth(
 }
 
 /// Fetches models from an OpenAI-compatible `/models` endpoint.
-/// Prioritizes DeepSeek models at the top for convenient selection on OpenRouter.
+/// Prioritizes `DeepSeek` models at the top for convenient selection on `OpenRouter`.
 pub fn fetch_provider_models(
     provider_name: &str,
     base_url: &str,
@@ -115,12 +114,15 @@ pub fn fetch_provider_models(
 ) -> Result<Vec<ModelConfig>, String> {
     let client = build_client(25)?;
     let url = format!("{}/models", normalize_api_base(base_url));
+    let span = tracing::info_span!("provider_request", provider = %provider_name, endpoint = %url);
+    let _span_guard = span.enter();
     let req = apply_auth(client.get(&url), api_key, auth_mode, base_url);
     let resp = req
         .send()
         .map_err(|e| redact_secrets(&format!("Failed to reach {url}: {e}")))?;
     let status = resp.status();
     if !status.is_success() {
+        tracing::warn!(status = status.as_u16(), provider = %provider_name, "provider models rejected");
         let body = resp.text().unwrap_or_default();
         return Err(redact_secrets(&format!(
             "HTTP {status}: {}",
@@ -156,6 +158,7 @@ pub fn fetch_provider_models(
         let b_ds = b.id.to_lowercase().contains("deepseek");
         b_ds.cmp(&a_ds).then_with(|| a.id.cmp(&b.id))
     });
+    tracing::debug!(models = models.len(), "provider models loaded");
     Ok(models)
 }
 
@@ -222,7 +225,7 @@ pub enum AgentEvent {
     },
 }
 
-/// Parses a single OpenAI SSE `data:` line and returns the decoded JSON payload.
+/// Parses a single `OpenAI` SSE `data:` line and returns the decoded JSON payload.
 pub fn parse_openai_sse_data(line: &str) -> Option<Value> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with(':') {
@@ -243,11 +246,13 @@ pub fn run_session_start_hooks(
     execute_hooks(hooks, HookTrigger::OnSessionStart, "", workspace_root)
 }
 
-fn execute_hooks(
+/// Executes enabled lifecycle hooks matching `trigger` and `tool_name` with a timeout.
+pub fn execute_hooks_with_timeout(
     hooks: &[HookConfig],
     trigger: HookTrigger,
     tool_name: &str,
     workspace_root: &Path,
+    timeout: Duration,
 ) -> Vec<HookExecutionRecord> {
     let mut records = Vec::new();
     for hook in hooks {
@@ -260,28 +265,61 @@ fn execute_hooks(
         }
         let start = Instant::now();
         #[cfg(target_os = "windows")]
-        let res = Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &hook.command])
-            .current_dir(workspace_root)
-            .output();
+        let mut cmd = {
+            use std::os::windows::process::CommandExt as _;
+            let mut c = Command::new("powershell.exe");
+            c.creation_flags(0x0800_0000);
+            c.args(["-NoProfile", "-Command", &hook.command]);
+            c
+        };
         #[cfg(not(target_os = "windows"))]
-        let res = Command::new("sh")
-            .args(["-c", &hook.command])
-            .current_dir(workspace_root)
-            .output();
-        let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (ok, output) = match res {
-            Ok(out) => {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                let e = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                let combined = if s.is_empty() { e } else { s };
-                (
-                    out.status.success(),
-                    combined.chars().take(400).collect::<String>(),
-                )
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", &hook.command]);
+            c
+        };
+        cmd.current_dir(workspace_root)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let (ok, output) = match cmd.spawn() {
+            Ok(mut child) => {
+                let deadline = Instant::now() + timeout;
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            let res = child.wait_with_output();
+                            break match res {
+                                Ok(out) => {
+                                    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                                    let e = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                                    let combined = if s.is_empty() { e } else { s };
+                                    (
+                                        out.status.success(),
+                                        combined.chars().take(400).collect::<String>(),
+                                    )
+                                }
+                                Err(err) => (false, format!("Hook failed: {err}")),
+                            };
+                        }
+                        Ok(None) => {
+                            if Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break (
+                                    false,
+                                    format!("Hook timed out after {} ms.", timeout.as_millis()),
+                                );
+                            }
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(err) => break (false, format!("Hook wait failed: {err}")),
+                    }
+                }
             }
             Err(err) => (false, format!("Hook failed: {err}")),
         };
+        let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         records.push(HookExecutionRecord {
             hook_id: hook.id.clone(),
             name: hook.name.clone(),
@@ -292,6 +330,21 @@ fn execute_hooks(
         });
     }
     records
+}
+
+fn execute_hooks(
+    hooks: &[HookConfig],
+    trigger: HookTrigger,
+    tool_name: &str,
+    workspace_root: &Path,
+) -> Vec<HookExecutionRecord> {
+    execute_hooks_with_timeout(
+        hooks,
+        trigger,
+        tool_name,
+        workspace_root,
+        Duration::from_secs(30),
+    )
 }
 
 #[cfg(test)]
@@ -330,6 +383,7 @@ mod tests {
                 matcher: String::new(),
                 command: write_cmd("ran.txt"),
                 enabled: true,
+                plugin_id: None,
             },
             HookConfig {
                 id: HookId::new("hook_off"),
@@ -338,6 +392,7 @@ mod tests {
                 matcher: String::new(),
                 command: write_cmd("skipped.txt"),
                 enabled: false,
+                plugin_id: None,
             },
         ];
         let records = run_session_start_hooks(&hooks, &root);
@@ -434,7 +489,8 @@ mod tests {
         assert!(parse_openai_sse_data("data:").is_none());
         assert!(parse_openai_sse_data("data: [DONE]").is_none());
         assert!(parse_openai_sse_data("data: {invalid").is_none());
-        let parsed = parse_openai_sse_data("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}");
+        let parsed =
+            parse_openai_sse_data("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}");
         assert_eq!(
             parsed
                 .as_ref()

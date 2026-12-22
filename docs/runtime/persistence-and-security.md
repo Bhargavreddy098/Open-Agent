@@ -1,97 +1,60 @@
 # Persistence, secrets, context, and git (`openagent-runtime`)
 
-Reference for the four supporting modules inside `crates/openagent-runtime/src/`: `store.rs` (205 lines), `secrets.rs` (254 lines), `context.rs` (143 lines), and `git.rs` (311 lines).
+Reference for four supporting modules inside `crates/openagent-runtime/src/`: `store.rs` (1,109 lines), `secrets.rs` (609 lines), `context.rs` (1,363 lines), and `git.rs` (311 lines).
 
 ## Local store (`store.rs`)
 
-`LocalStore` persists non-secret workspace state to a single JSON file (`store.json`).
-
-### Paths and IDs
-
-- `default_data_dir()` checks `APPDATA` on Windows (`%APPDATA%\openagent`), then `HOME` (`$HOME/.openagent`), then falls back to relative `.openagent`. It does not check `USERPROFILE`, unlike `skills.rs`.
-- `now_ms()` returns Unix epoch milliseconds from `SystemTime::now()` (returns `0` on clock error, `u64::MAX` on overflow).
-- `new_id(prefix)` formats `"{prefix}_{epoch_ms}_{seq}"` using a relaxed `AtomicU64` counter (`ID_COUNTER`).
+`LocalStore` persists non-secret workspace state to `<data_dir>/store.json` (`%APPDATA%\openagent` on Windows, `$HOME/.openagent` on POSIX, fallback `.openagent`).
 
 ### `PersistedData` schema (`camelCase` JSON)
 
-All fields use `#[serde(default)]`. Raw API keys are never stored here.
+All fields use `#[serde(default)]`. Raw API keys and plugin tokens are never stored here.
 
-`settings` (`AppSettings`), `workspaces`, `sessions`, `messages` (`BTreeMap<String, Vec<ChatMessage>>`), `providers` (`ProviderConnection` metadata only), `models`, `allowRules`, `usage` (`UsageSummary`), `mcpServers`, `disabledSkills`, `activeSkills`, `hooks`, `checkpoints`, `automations`.
+`settings`, `workspaces`, `sessions`, `messages`, `providers` (masked metadata only), `models`, `allowRules`, `usage`, `mcpServers`, `disabledSkills`, `activeSkills`, `hooks`, `installedPlugins`, `pluginPermissions`, `checkpoints`, and `automations`.
 
-### Write behavior and limits
+### Integrity and recovery
 
-- `LocalStore::open` creates the parent directory and reads `store.json`, silently falling back to `PersistedData::default()` if the file is missing, unreadable, or invalid JSON.
-- `save()` serializes pretty JSON to `store.json.tmp` and renames it over `store.json`. It does not call `fsync` or hold a lock file.
-- `set_messages`, `delete_session`, and `add_checkpoint` call `let _ = self.save()`, ignoring write errors.
-- `add_checkpoint` inserts at index `0` (newest first) and retains at most **25** checkpoints per session.
-- `LocalStore::delete_session` is implemented and removes the session, its messages, and its checkpoints, though it currently has no callers in `apps/` or `features/`.
+- `atomic_write_file(path, bytes)` writes to a unique PID/counter temp file, calls `sync_all()`, renames into place, and deletes temp files on error.
+- `LocalStore::open()` backs up unreadable or corrupt `store.json` files to `store.corrupt.<unix_ts>.json` and records warnings in `startup_warnings()`.
+- `validate_session_id()` rejects empty values, leading/trailing dots or whitespace, `..`, separators, `:`, and control characters.
+- `freehand_session_dir()` validates containment and rejects symlinks.
+- `delete_session()` / `delete_session_with_files()` deletes the session, messages, checkpoints, and contained `<data_dir>/freehand/<session_id>/` directory.
+- `add_checkpoint()` retains at most **25** checkpoints per session.
+- `reconcile_on_startup()` transitions active sessions to `Interrupted`, cancels active subagents, syncs legacy token/cost fields, and reports orphaned Freehand directories without deleting them.
 
 ## Secret storage and redaction (`secrets.rs`)
 
-`SecretStore` persists provider API keys in `provider-secrets.json` inside `data_dir` using envelope `{ "dpapi": true, "payload": "<base64>" }`.
+`SecretStore` persists encrypted secrets in `<data_dir>/provider-secrets.json` using envelope `{ "dpapi": true, "payload": "<base64>" }`.
 
-### Platform behavior
+- **Windows:** `powershell.exe -NoProfile -NonInteractive` with `CREATE_NO_WINDOW` invokes `System.Security.Cryptography.ProtectedData` (`CurrentUser`). Persists via `atomic_write_file()`.
+- **Non-Windows:** `dpapi_available = false`. Secrets stay in memory only and `persist()` returns an error explaining DPAPI is unavailable.
+- **`Debug` safety:** Custom `fmt::Debug` prints `path`, `key_count`, and `dpapi_available` only (never raw secret values).
 
-| Platform | Encryption backend | Persistence behavior |
-| --- | --- | --- |
-| Windows | `powershell.exe -NoProfile -NonInteractive` invoking `System.Security.Cryptography.ProtectedData` (`DataProtectionScope::CurrentUser`, no entropy) | Plaintext and ciphertext pass over stdin/stdout (zero `unsafe`). Writes `provider-secrets.tmp` then renames. No PowerShell timeout. |
-| Non-Windows | None (`dpapi_available = false`) | `set_key` and `remove_key` keep keys in memory only and return an error explaining DPAPI is unavailable. |
+### Scoped credentials
 
-`reload()` silently ignores non-DPAPI envelopes (`dpapi: false`) and I/O or JSON errors.
+- Provider keys use `set_key`, `get_key`, `remove_key`, `has_key`, and `masked_key` with host-based env var fallbacks (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `BIFROST_VIRTUAL_KEY`).
+- Plugin and MCP credentials use `scoped_secret_key(scope, owner_id, env_var)` (`plugin:<id>:<ENV>` or `mcp:<id>:<ENV>`) via `set_scoped_secret`, `get_scoped_secret`, `get_scoped_secret_or_env`, `remove_scoped_secret`, `remove_all_scoped_secrets`, `has_scoped_secret_or_env`, `masked_scoped_secret`, and `list_scoped_keys`.
+- `secret_snapshot()` returns a cloned map for immutable cross-thread resolution in MCP probes and Freehand turns.
 
-### Environment variable fallbacks
+### Redaction
 
-When `get_key(provider_id, base_url)` finds no non-empty stored key, `env_fallback_for_url` matches `base_url` (case-insensitive substring) and returns the first non-empty trimmed environment variable:
-
-| `base_url` contains | Env var lookup order |
-| --- | --- |
-| `openrouter.ai` | `OPENROUTER_API_KEY` |
-| `deepseek.com` | `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` |
-| `openai.com` | `OPENAI_API_KEY` |
-| Any other host | `BIFROST_VIRTUAL_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY` |
-
-### Masking, redaction, and caveats
-
-- `mask_secret(key)` returns `""` when empty after trim, `"••••••••"` (8 bullets) when length `<= 10`, or `<first 6>••••••<last 4>`.
-- `redact_secrets(text)` scans prefixes `["sk-or-v1-", "sk-or-", "sk-bf-", "sk-"]` followed by contiguous ASCII alphanumeric, `-`, or `_` characters and replaces matches of length `>= 8` with `"[REDACTED]"`.
-  - Edge case: if a prefix match is followed by fewer than 8 key characters (for example `"sk-test "`), the loop executes `break`, stopping further scans for that prefix in the same string.
-  - Non-`sk-` formats (such as Bearer JWTs) are not redacted.
-- `SecretStore` derives `#[derive(Debug)]`, so formatting a `SecretStore` value with `{:?}` prints raw `keys`.
+- `mask_secret()` returns `""` when blank, 8 bullets when length `<= 10`, or `<first 6>••••••<last 4>`.
+- `redact_secrets()` advances a cursor past short matches (fixing the earlier early-break bug) across prefixes `sk-or-v1-`, `sk-or-`, `sk-bf-`, `sk-ant-`, `sk-`, `github_pat_`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `glpat-`, `figd_`, `xoxb-`, `xoxp-`, `ntn_`, `lin_api_`, `tvly-`, and `AIza`, plus case-insensitive `Bearer ` tokens via byte-window scanning.
+- `redact_with_values()` and `SecretStore::redact_known_secrets()` also scrub exact vault values (`>= 6` chars, longest first).
 
 ## Context metrics and compaction (`context.rs`)
 
-- `estimate_tokens(text)` uses `(text.chars().count() as u64).div_ceil(4)` (roughly 4 chars per token).
-- `compute_context_metrics(system_prompt, memory_and_skills, messages, limit_tokens)` returns:
-  - `system_tokens`: `estimate_tokens(system_prompt) + 1_400` (fixed tool-schema estimate).
-  - `memory_tokens`: `estimate_tokens(memory_and_skills)`.
-  - `message_tokens`: sum of `content` and `reasoning` estimates across messages.
-  - `tool_tokens`: sum of `tc.result` and `tc.error` estimates (arguments are not counted).
-  - `limit_tokens`: `limit_tokens.max(8_192)`.
-- `compact_messages(session_id, messages, keep_recent)` is a no-op when `messages.len() <= keep_recent + 1`. Otherwise it summarizes older messages into one `MessageRole::System` message (`## Compacted Conversation Summary`) using each message's first line (truncated to 160 chars) plus compacted tool count, and keeps the last `keep_recent` messages verbatim. `OpenAgentShell::compact_active_context` passes `keep_recent = 4`.
+- `estimate_tokens(text)` approximates tokens as `(chars).div_ceil(4)`.
+- `compute_context_metrics()` and `compute_freehand_context_metrics()` compute system, memory/skills, message, and tool token counts (preferring provider-reported totals when available). `OpenAgentShell::active_context_metrics()` passes the serialized output of `build_extension_tool_definitions()` so dynamic MCP and `load_skill` schemas are included.
+- `compact_messages()` summarizes older chat messages while keeping recent messages verbatim. `compact_transcript()` produces an 11-section compacted Freehand transcript without splitting tool-call pairs.
 
 ## Git operations (`git.rs`)
 
-All 12 public functions shell out to `git` via `std::process::Command::new("git").current_dir(root)` with no timeouts and no diff size truncation.
+All 12 public functions shell out to `git` via `std::process::Command::new("git").current_dir(root)`: `read_git_status_full`, `read_git_inspector_snapshot`, `head_short_sha`, `read_git_diff`, `stage_file`, `stage_all`, `unstage_file`, `commit_changes`, `list_worktrees`, `add_worktree`, `remove_worktree`, and `recent_commits`.
 
-| Function | Git command / behavior |
-| --- | --- |
-| `read_git_status_full(root)` | Runs `git status --short --branch`, parses branch/ahead/behind and file codes (`line[..2]`, `line[3..]`), merges unstaged `git diff --numstat`, adds `head_short_sha`, `list_worktrees`, and `recent_commits(root, 15)`. |
-| `read_git_inspector_snapshot(root)` | Checks repo via `git status --short --branch`, then calls `read_git_status_full` (running `git status` twice), truncates commits to **12**, and populates `diff` with `read_git_diff(root, false)` (unstaged only). |
-| `head_short_sha(root)` | `git rev-parse --short HEAD`. |
-| `read_git_diff(root, staged)` | `git diff --cached --no-color` when `staged`, else `git diff --no-color`. |
-| `stage_file(root, rel_path)` | `git add -- <rel_path>`. |
-| `stage_all(root)` | `git add -A`. |
-| `unstage_file(root, rel_path)` | `git reset HEAD -- <rel_path>`. |
-| `commit_changes(root, message)` | Rejects blank messages; runs `git commit -m <trimmed>`. |
-| `list_worktrees(root)` | Parses `git worktree list --porcelain` (HEAD truncated to 8 chars, strips `refs/heads/`). Note: on Windows, `root.canonicalize()` produces a `\\?\` prefix that may not match Git's `C:/...` path when computing `is_current`. |
-| `add_worktree(root, branch, target)` | Rejects blank branch; runs `git worktree add -b <clean_branch> <path>`. |
-| `remove_worktree(root, target)` | `git worktree remove <target>`. |
-| `recent_commits(root, limit)` | `git log -n{limit} --pretty=format:%h\t%s\t%an\t%cr`. |
+## Automated tests
 
-Functions currently unused outside `git.rs` by `apps/` or `features/`: `remove_worktree`, `stage_file`, and `unstage_file`.
-
-## Unit tests
-
-- `crates/openagent-runtime/src/context.rs`: `compacts_older_messages_and_keeps_recent`.
-- `crates/openagent-runtime/src/lib.rs`: `masks_and_redacts_api_keys`.
-- `store.rs`, `secrets.rs`, and `git.rs` have no inline unit tests.
+- `store.rs`: 7 tests (including `legacy_store_without_extension_fields_deserializes_and_roundtrips`).
+- `secrets.rs`: 5 tests (redacted `Debug`, short-prefix scan, multi-vendor/Bearer patterns, 64 KiB exact-value perf, scoped DPAPI atomic round-trip).
+- `context.rs`: 6 tests.
+- `git.rs`: no inline unit tests.

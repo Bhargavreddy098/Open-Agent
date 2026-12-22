@@ -2,21 +2,26 @@
 //! and host-level token/cost budgets. Standard mode remains unchanged.
 
 use crate::agent::{
-    AgentEvent, apply_auth, build_client, is_context_overflow_error, is_stream_options_error,
-    normalize_api_base, parse_openai_sse_data, retry_delay, sleep_with_cancel,
+    AgentEvent, apply_auth, build_client, execute_hooks_with_timeout, is_context_overflow_error,
+    is_stream_options_error, normalize_api_base, parse_openai_sse_data, retry_delay,
+    sleep_with_cancel,
 };
 use crate::context::{compact_transcript, estimate_tokens};
 use crate::git::{add_worktree, read_git_status_full, remove_worktree};
-use crate::secrets::redact_secrets;
+use crate::mcp::McpConnectionPool;
+use crate::secrets::{redact_secrets, redact_with_values};
+use crate::skills::{MAX_LOADED_SKILL_CHARS, list_skill_resources, read_skill_resource};
 use crate::store::{atomic_write_file, default_data_dir, new_id, now_ms};
 use crate::tools::{
-    ToolPolicy, classify_tool_category, classify_tool_risk, evaluate_permission, execute_tool,
-    is_likely_mutating_bash_command, tool_definitions_json,
+    ResolvedMcpTool, ToolPolicy, build_extension_tool_definitions, classify_mcp_tool_risk,
+    classify_tool_category, classify_tool_risk, evaluate_mcp_permission, evaluate_permission,
+    execute_tool, is_likely_mutating_bash_command, tool_definitions_json,
 };
 use openagent_protocol::{
-    AgentExecutionState, AuthHeaderMode, ChatMessage, FreehandConfig, MessageId, MessageRole,
-    PermissionDecision, PermissionId, PermissionMode, PermissionRequest, RunUsage, SessionId,
-    SessionUsage, SubagentId, SubagentMode, SubagentRecord, SubagentStatus, ToolCallId,
+    AgentExecutionState, AuthHeaderMode, ChatMessage, FreehandConfig, HookConfig, HookTrigger,
+    McpServerConfig, McpServerStatus, MessageId, MessageRole, PermissionDecision, PermissionId,
+    PermissionMode, PermissionRequest, PluginPermissionPolicy, RunUsage, SessionId, SessionUsage,
+    SkillInfo, SkillMode, SubagentId, SubagentMode, SubagentRecord, SubagentStatus, ToolCallId,
     ToolCallRecord, ToolStatus,
 };
 use serde_json::{Value, json};
@@ -97,7 +102,7 @@ const SENSITIVE_PROVIDER_ENV_VARS: &[&str] = &[
 ];
 
 #[cfg(target_os = "windows")]
-const TERMINATE_WAIT_BOUND: Duration = Duration::from_millis(1_500);
+const TERMINATE_WAIT_BOUND: Duration = Duration::from_millis(4_000);
 
 /// Locates a native host `bash` executable without redirecting to WSL.
 pub fn resolve_host_bash() -> Result<PathBuf, String> {
@@ -130,8 +135,10 @@ pub fn resolve_host_bash() -> Result<PathBuf, String> {
                 return Ok(candidate);
             }
         }
-        Err("Host bash.exe not found. Install Git for Windows or add a native bash.exe to PATH."
-            .to_owned())
+        Err(
+            "Host bash.exe not found. Install Git for Windows or add a native bash.exe to PATH."
+                .to_owned(),
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -219,12 +226,9 @@ impl HostShellExecutor {
         for var in SENSITIVE_PROVIDER_ENV_VARS {
             cmd.env_remove(var);
         }
-        let mut child = cmd.spawn().map_err(|e| {
-            format!(
-                "Failed to launch host bash `{}`: {e}",
-                bash_path.display()
-            )
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch host bash `{}`: {e}", bash_path.display()))?;
         let Some(stdout) = child.stdout.take() else {
             terminate_process_tree(&mut child);
             return Err("Host shell stdout unavailable".to_owned());
@@ -310,7 +314,13 @@ impl BashExecutor for HostShellExecutor {
         timeout_s: u64,
         cancel: &AtomicBool,
     ) -> Result<BashExecResult, String> {
-        self.execute_with_dirs(command, timeout_s, cancel, &self.workspace_root, &self.session_dir)
+        self.execute_with_dirs(
+            command,
+            timeout_s,
+            cancel,
+            &self.workspace_root,
+            &self.session_dir,
+        )
     }
 
     fn execute_in_context(
@@ -418,7 +428,10 @@ pub fn repair_dangling_tool_calls(transcript: &mut Value) -> usize {
             && let Some(calls) = msg.get("tool_calls").and_then(Value::as_array)
         {
             for call in calls {
-                if let Some(id) = call.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+                if let Some(id) = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
                 {
                     pending_ids.push(id.to_owned());
                 }
@@ -446,7 +459,8 @@ fn atomic_write_json(path: &Path, value: &Value) -> Result<(), String> {
 }
 
 fn load_transcript(path: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("Failed to read transcript: {e}"))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("Failed to read transcript: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("Invalid transcript JSON: {e}"))
 }
 
@@ -461,8 +475,8 @@ fn revert_from_backup(
     backup_path: &Path,
     transcript: &mut Value,
 ) -> Result<(), String> {
-    let bytes = std::fs::read(backup_path)
-        .map_err(|e| format!("Failed to read transcript backup: {e}"))?;
+    let bytes =
+        std::fs::read(backup_path).map_err(|e| format!("Failed to read transcript backup: {e}"))?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Invalid transcript backup JSON: {e}"))?;
     atomic_write_bytes(transcript_path, &bytes)?;
@@ -470,7 +484,11 @@ fn revert_from_backup(
     Ok(())
 }
 
-fn validate_content(content: Option<&Value>, has_tool_calls: bool, idx: usize) -> Result<(), String> {
+fn validate_content(
+    content: Option<&Value>,
+    has_tool_calls: bool,
+    idx: usize,
+) -> Result<(), String> {
     match content {
         Some(Value::String(_)) => Ok(()),
         Some(Value::Null) if has_tool_calls => Ok(()),
@@ -508,7 +526,11 @@ fn validate_tool_call_item(item: &Value, msg_idx: usize) -> Result<String, Strin
             "transcript message {msg_idx}: tool_call must be an object"
         ));
     };
-    let Some(id) = obj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(id) = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return Err(format!(
             "transcript message {msg_idx}: tool_call missing id"
         ));
@@ -564,7 +586,9 @@ pub fn validate_transcript(
             return Err(format!("transcript message {idx} missing role"));
         };
         if !matches!(role, "system" | "user" | "assistant" | "tool") {
-            return Err(format!("transcript message {idx} has invalid role `{role}`"));
+            return Err(format!(
+                "transcript message {idx} has invalid role `{role}`"
+            ));
         }
         if role == "tool" {
             let Some(call_id) = obj.get("tool_call_id").and_then(Value::as_str) else {
@@ -734,8 +758,8 @@ pub fn resolve_bash_timeout(timeout_arg: Option<&Value>, default_timeout: u64) -
 }
 
 fn parse_bash_arguments(args_raw: &str, default_timeout: u64) -> Result<(String, u64), String> {
-    let value: Value = serde_json::from_str(args_raw)
-        .map_err(|e| format!("Invalid bash arguments JSON: {e}"))?;
+    let value: Value =
+        serde_json::from_str(args_raw).map_err(|e| format!("Invalid bash arguments JSON: {e}"))?;
     let Some(obj) = value.as_object() else {
         return Err("bash arguments must be a JSON object".to_owned());
     };
@@ -772,9 +796,7 @@ fn validate_update_plan_args(args_raw: &str) -> Result<BTreeMap<String, Value>, 
         let _ = content;
         if let Some(status_val) = step_obj.get("status") {
             let Some(status) = status_val.as_str() else {
-                return Err(format!(
-                    "update_plan step {idx} `status` must be a string"
-                ));
+                return Err(format!("update_plan step {idx} `status` must be a string"));
             };
             if !matches!(status, "pending" | "in_progress" | "completed" | "failed") {
                 return Err(format!(
@@ -796,9 +818,9 @@ fn parse_subagent_mode(args_map: &BTreeMap<String, Value>) -> Result<SubagentMod
                 "Invalid spawn_subagent mode `{other}`; expected `read_only` or `write`."
             )),
         },
-        Some(_) => Err(
-            "spawn_subagent `mode` must be a string (`read_only` or `write`).".to_owned(),
-        ),
+        Some(_) => {
+            Err("spawn_subagent `mode` must be a string (`read_only` or `write`).".to_owned())
+        }
     }
 }
 
@@ -845,6 +867,39 @@ pub struct FreehandTurnConfig {
     pub context_window_limit: u64,
     /// Optional root data directory used to place isolated subagent git worktrees.
     pub data_dir: Option<PathBuf>,
+    /// Optional active extension snapshot (MCP servers/pool, skills, hooks, plugin permissions).
+    pub extensions: Option<FreehandExtensions>,
+}
+
+/// Snapshot of plugins, MCP servers, skills, hooks, and secrets passed into one Freehand turn.
+#[derive(Clone, Default)]
+pub struct FreehandExtensions {
+    /// Configured MCP servers (enabled ones are callable).
+    pub mcp_servers: Vec<McpServerConfig>,
+    /// Live MCP server status snapshots containing discovered tool schemas.
+    pub mcp_statuses: Vec<McpServerStatus>,
+    /// Shared persistent connection pool for stdio and Streamable HTTP MCP calls.
+    pub mcp_pool: Option<Arc<McpConnectionPool>>,
+    /// Immutable secret snapshot used for credential injection and error redaction.
+    pub secret_snapshot: BTreeMap<String, String>,
+    /// Discovered Agent Skills available for on-demand `load_skill` loading.
+    pub skills: Vec<SkillInfo>,
+    /// Configured lifecycle shell hooks (`PreToolUse`, `PostToolUse`, `OnTurnEnd`).
+    pub hooks: Vec<HookConfig>,
+    /// Per-plugin permission policies keyed by plugin ID.
+    pub plugin_permissions: BTreeMap<String, PluginPermissionPolicy>,
+}
+
+impl std::fmt::Debug for FreehandExtensions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FreehandExtensions")
+            .field("mcp_servers", &self.mcp_servers.len())
+            .field("mcp_statuses", &self.mcp_statuses.len())
+            .field("secret_count", &self.secret_snapshot.len())
+            .field("skills", &self.skills.len())
+            .field("hooks", &self.hooks.len())
+            .finish()
+    }
 }
 
 impl FreehandTurnConfig {
@@ -976,8 +1031,10 @@ fn initial_transcript(
                 }
                 match validate_transcript(&value, None) {
                     Ok(()) => {
-                        let mem_changed =
-                            sync_memory_system_message(&mut value, config.memory_context.as_deref());
+                        let mem_changed = sync_memory_system_message(
+                            &mut value,
+                            config.memory_context.as_deref(),
+                        );
                         let prompt_added = if !config.user_prompt.trim().is_empty()
                             && let Some(messages) = value.as_array_mut()
                         {
@@ -1023,11 +1080,7 @@ fn initial_transcript(
     Ok((value, notices))
 }
 
-fn append_tool_message(
-    transcript: &mut Value,
-    call_id: &str,
-    content: &str,
-) -> Result<(), String> {
+fn append_tool_message(transcript: &mut Value, call_id: &str, content: &str) -> Result<(), String> {
     let Some(messages) = transcript.as_array_mut() else {
         return Err("transcript is not an array".to_owned());
     };
@@ -1179,9 +1232,10 @@ fn try_emergency_compact(
     atomic_write_json(&backup_path, transcript)?;
     atomic_write_json(transcript_path, &candidate)?;
     *transcript = candidate;
-    let backup_label = backup_path
-        .file_name()
-        .map_or_else(|| "transcript.pre-compact.json".to_owned(), |n| n.to_string_lossy().into_owned());
+    let backup_label = backup_path.file_name().map_or_else(
+        || "transcript.pre-compact.json".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     emit_harness_notice(
         events,
         &config.session_id,
@@ -1195,10 +1249,7 @@ fn try_emergency_compact(
 }
 
 fn append_truncation_notice(text: &mut String, result: &BashExecResult) {
-    if result.truncated
-        && !text.contains("[truncated:")
-        && !text.contains("[output truncated")
-    {
+    if result.truncated && !text.contains("[truncated:") && !text.contains("[output truncated") {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -1374,7 +1425,9 @@ fn finalize_active_subagents(
 ) {
     let leftover: Vec<SubagentRecord> = match active_subagents.lock() {
         Ok(mut guard) => std::mem::take(&mut *guard).into_values().collect(),
-        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()).into_values().collect(),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner())
+            .into_values()
+            .collect(),
     };
     for mut rec in leftover {
         if rec.status.is_active() {
@@ -1483,7 +1536,10 @@ fn run_subagent_bash(
             text.push_str(&format!("[exit code: {code}]"));
             (ok, text)
         }
-        Err(err) => (false, format!("Bash execution failed: {}", redact_secrets(&err))),
+        Err(err) => (
+            false,
+            format!("Bash execution failed: {}", redact_secrets(&err)),
+        ),
     }
 }
 
@@ -1585,7 +1641,10 @@ fn run_bounded_subagent(
     update_active_subagent(ctx.events, ctx.active_subagents, &rec);
 
     let token_ceiling = if ctx.parent.freehand.max_session_tokens > 0 {
-        ctx.parent.freehand.max_session_tokens.min(SUBAGENT_MAX_TOKENS)
+        ctx.parent
+            .freehand
+            .max_session_tokens
+            .min(SUBAGENT_MAX_TOKENS)
     } else {
         SUBAGENT_MAX_TOKENS
     };
@@ -1775,7 +1834,9 @@ fn run_bounded_subagent(
                     SubagentStatus::Failed,
                     "Read error",
                     None,
-                    Some(redact_secrets(&format!("Subagent response read failed: {e}"))),
+                    Some(redact_secrets(&format!(
+                        "Subagent response read failed: {e}"
+                    ))),
                     child_usage,
                     start,
                     worktree_path,
@@ -1822,8 +1883,7 @@ fn run_bounded_subagent(
                 (None, Some(c), Some(t)) => (t.saturating_sub(c), c),
                 (None, None, Some(t)) => (t, 0),
                 _ => {
-                    let est_in =
-                        estimate_tokens(&serde_json::to_string(&msgs).unwrap_or_default());
+                    let est_in = estimate_tokens(&serde_json::to_string(&msgs).unwrap_or_default());
                     let est_out = estimate_tokens(&content);
                     child_usage.estimated = true;
                     (est_in, est_out)
@@ -1839,8 +1899,9 @@ fn run_bounded_subagent(
             }
         } else {
             let est_in = estimate_tokens(&serde_json::to_string(&msgs).unwrap_or_default());
-            let est_out = estimate_tokens(&content)
-                .saturating_add(estimate_tokens(&serde_json::to_string(&tool_calls).unwrap_or_default()));
+            let est_out = estimate_tokens(&content).saturating_add(estimate_tokens(
+                &serde_json::to_string(&tool_calls).unwrap_or_default(),
+            ));
             child_usage.input_tokens = child_usage.input_tokens.saturating_add(est_in);
             child_usage.output_tokens = child_usage.output_tokens.saturating_add(est_out);
             child_usage.cost_usd += compute_cost_usd(&ctx.parent.freehand, est_in, 0, est_out);
@@ -1995,7 +2056,8 @@ fn run_bounded_subagent(
         }
     }
 
-    let reason = format!("Subagent stopped: reached max steps per subagent ({SUBAGENT_MAX_TURNS}).");
+    let reason =
+        format!("Subagent stopped: reached max steps per subagent ({SUBAGENT_MAX_TURNS}).");
     child_usage.elapsed_secs = start.elapsed().as_secs();
     record_ledger(&child_usage);
     finish_subagent(
@@ -2021,7 +2083,9 @@ fn execute_subagent_wave(
     if invocations.is_empty() {
         return Vec::new();
     }
-    let has_write = invocations.iter().any(|inv| inv.mode == SubagentMode::Write);
+    let has_write = invocations
+        .iter()
+        .any(|inv| inv.mode == SubagentMode::Write);
     let is_git_repo = has_write && read_git_status_full(&ctx.parent.workspace_root).is_repo;
     let wt_base = ctx.parent.resolved_worktree_base(ctx.session_dir);
 
@@ -2063,10 +2127,7 @@ fn execute_subagent_wave(
                     })
                 })
                 .collect();
-            handles
-                .into_iter()
-                .filter_map(|h| h.join().ok())
-                .collect()
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
         for (idx, res) in chunk_results {
             ordered_results[idx] = Some(res);
@@ -2171,10 +2232,7 @@ fn execute_subagent_wave(
                         })
                     })
                     .collect();
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok())
-                    .collect()
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
             for (idx, res) in chunk_results {
                 ordered_results[idx] = Some(res);
@@ -2217,7 +2275,15 @@ fn execute_subagent_wave(
                     .filter(|p| conflicting_files.contains(p))
                     .map(String::as_str)
                     .collect();
-                if !my_conflicts.is_empty() {
+                if my_conflicts.is_empty() {
+                    let note = format!(
+                        "\n\n[worktree changes] Preserved worktree `{wt_str}` (branch `{branch}`). Changed file(s): {}.",
+                        res.changed_files.join(", ")
+                    );
+                    res.output_text.push_str(&note);
+                    res.rec.output = Some(res.output_text.clone());
+                    let _ = ctx.events.send(AgentEvent::SubagentUpdate(res.rec.clone()));
+                } else {
                     let report = format!(
                         "\n\n[worktree conflict] Preserved worktree `{wt_str}` (branch `{branch}`). Conflicting file(s) modified by multiple write subagents: {}. Modified files: {}. Resolve manually before merging or removing.",
                         my_conflicts.join(", "),
@@ -2227,18 +2293,8 @@ fn execute_subagent_wave(
                     res.output_text.push_str(&report);
                     res.rec.status = SubagentStatus::Failed;
                     res.rec.activity = "Worktree conflict".to_owned();
-                    res.rec.error = Some(format!(
-                        "Conflicting file(s): {}",
-                        my_conflicts.join(", ")
-                    ));
-                    let _ = ctx.events.send(AgentEvent::SubagentUpdate(res.rec.clone()));
-                } else {
-                    let note = format!(
-                        "\n\n[worktree changes] Preserved worktree `{wt_str}` (branch `{branch}`). Changed file(s): {}.",
-                        res.changed_files.join(", ")
-                    );
-                    res.output_text.push_str(&note);
-                    res.rec.output = Some(res.output_text.clone());
+                    res.rec.error =
+                        Some(format!("Conflicting file(s): {}", my_conflicts.join(", ")));
                     let _ = ctx.events.send(AgentEvent::SubagentUpdate(res.rec.clone()));
                 }
             }
@@ -2299,11 +2355,7 @@ fn execute_subagent_wave(
         .collect()
 }
 
-fn format_bash_tool_content(
-    result: &BashExecResult,
-    timeout_s: u64,
-    footer: &str,
-) -> String {
+fn format_bash_tool_content(result: &BashExecResult, timeout_s: u64, footer: &str) -> String {
     let mut text = result.output.clone();
     if result.timed_out {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -2361,10 +2413,310 @@ fn emit_harness_notice(
         is_streaming: false,
     };
     let _ = events.send(AgentEvent::MessageStart(message));
-    let _ = events.send(AgentEvent::MessageEnd {
-        message_id,
-        error,
+    let _ = events.send(AgentEvent::MessageEnd { message_id, error });
+}
+
+enum McpCallOutcome {
+    Continue(String),
+    Cancelled,
+}
+
+fn handle_load_skill_call(
+    tool_id: &ToolCallId,
+    msg_id: &MessageId,
+    args_map: &BTreeMap<String, Value>,
+    extensions: Option<&FreehandExtensions>,
+    footer: &str,
+    events: &Sender<AgentEvent>,
+) -> String {
+    let running = build_tool_record(tool_id, "load_skill", args_map.clone(), ToolStatus::Running);
+    let _ = events.send(AgentEvent::ToolUpdate {
+        message_id: msg_id.clone(),
+        record: running,
     });
+    let started = Instant::now();
+    let skill_id = args_map
+        .get("skill_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let resource = args_map.get("resource").and_then(Value::as_str);
+
+    let outcome = (|| -> Result<String, String> {
+        let Some(ext) = extensions else {
+            return Err("No skills are configured in this session.".to_owned());
+        };
+        if skill_id.is_empty() {
+            return Err("`load_skill` requires a non-empty `skill_id`.".to_owned());
+        }
+        let Some(skill) = ext
+            .skills
+            .iter()
+            .find(|s| s.id == skill_id && s.enabled && !matches!(s.mode, SkillMode::Disabled))
+        else {
+            return Err(format!("Enabled skill `{skill_id}` not found."));
+        };
+        let body = read_skill_resource(skill, resource, MAX_LOADED_SKILL_CHARS)?;
+        let resources = list_skill_resources(skill);
+        let res_note = if resource.is_none_or(|r| r.trim().is_empty()) && !resources.is_empty() {
+            format!("\n\nAvailable resources: {}", resources.join(", "))
+        } else {
+            String::new()
+        };
+        Ok(format!(
+            "### Loaded Skill: {} ({}){}\n\n{}{res_note}",
+            skill.name,
+            skill.id,
+            resource
+                .filter(|r| !r.trim().is_empty())
+                .map(|r| format!(" / {r}"))
+                .unwrap_or_default(),
+            body
+        ))
+    })();
+
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match outcome {
+        Ok(content) => {
+            let mut done = build_tool_record(
+                tool_id,
+                "load_skill",
+                args_map.clone(),
+                ToolStatus::Completed,
+            );
+            done.duration_ms = Some(duration_ms);
+            done.result = Some(content.chars().take(400).collect());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: done,
+            });
+            format!("{content}\n\n{footer}")
+        }
+        Err(err) => {
+            let mut failed =
+                build_tool_record(tool_id, "load_skill", args_map.clone(), ToolStatus::Error);
+            failed.duration_ms = Some(duration_ms);
+            failed.error = Some(err.clone());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: failed,
+            });
+            format!("load_skill error: {err}\n\n{footer}")
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_mcp_tool_call(
+    tool_id: &ToolCallId,
+    msg_id: &MessageId,
+    resolved: &ResolvedMcpTool,
+    args_val: Value,
+    args_map: BTreeMap<String, Value>,
+    config: &FreehandTurnConfig,
+    secret_values: &[String],
+    session_allowed: &mut BTreeSet<String>,
+    new_permanent_rules: &mut Vec<String>,
+    footer: &str,
+    events: &Sender<AgentEvent>,
+    decisions: &Receiver<PermissionDecision>,
+    cancel: &Arc<AtomicBool>,
+) -> McpCallOutcome {
+    let Some(ext) = config.extensions.as_ref() else {
+        return McpCallOutcome::Continue(format!("MCP runtime not configured.\n\n{footer}"));
+    };
+    let Some(server_cfg) = ext
+        .mcp_servers
+        .iter()
+        .find(|s| s.id == resolved.server_id && s.enabled)
+    else {
+        return McpCallOutcome::Continue(format!(
+            "MCP server `{}` is disabled or removed.\n\n{footer}",
+            resolved.server_name
+        ));
+    };
+    let plugin_policy = server_cfg
+        .plugin_id
+        .as_deref()
+        .and_then(|pid| ext.plugin_permissions.get(pid));
+
+    let policy = evaluate_mcp_permission(
+        config.permission_mode,
+        config.bypass_enabled,
+        server_cfg,
+        &resolved.tool_name,
+        &resolved.fn_name,
+        plugin_policy,
+        session_allowed,
+        &config.persistent_rules,
+    );
+
+    let allowed = match policy {
+        ToolPolicy::Allow => true,
+        ToolPolicy::Deny => {
+            let reason = format!(
+                "MCP tool `{}` on `{}` denied by policy.",
+                resolved.tool_name, resolved.server_name
+            );
+            let mut denied =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
+            denied.error = Some(reason.clone());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: denied,
+            });
+            return McpCallOutcome::Continue(format!("{reason}\n\n{footer}"));
+        }
+        ToolPolicy::Ask => {
+            let risk = classify_mcp_tool_risk(
+                &resolved.server_id,
+                &resolved.server_name,
+                &resolved.tool_name,
+            );
+            let pending = build_tool_record(
+                tool_id,
+                &resolved.fn_name,
+                args_map.clone(),
+                ToolStatus::PendingApproval,
+            );
+            let _ = events.send(AgentEvent::StateChange(
+                AgentExecutionState::ToolPendingApproval,
+            ));
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: pending,
+            });
+            let _ = events.send(AgentEvent::PermissionNeeded {
+                request: PermissionRequest {
+                    id: PermissionId::new(new_id("perm")),
+                    session_id: config.session_id.clone(),
+                    tool_name: resolved.fn_name.clone(),
+                    reason: risk.reason,
+                    suggested_rule: risk.suggested_rule.clone(),
+                },
+            });
+            let decision = decisions.recv().unwrap_or(PermissionDecision::Deny);
+            if cancel.load(Ordering::Relaxed) {
+                let mut cancelled =
+                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Cancelled);
+                cancelled.error = Some("Cancelled by user.".to_owned());
+                let _ = events.send(AgentEvent::ToolUpdate {
+                    message_id: msg_id.clone(),
+                    record: cancelled,
+                });
+                return McpCallOutcome::Cancelled;
+            }
+            match decision {
+                PermissionDecision::AllowOnce => true,
+                PermissionDecision::AllowSession => {
+                    session_allowed.insert(risk.suggested_rule);
+                    true
+                }
+                PermissionDecision::AllowAlways => {
+                    session_allowed.insert(risk.suggested_rule.clone());
+                    if !new_permanent_rules.contains(&risk.suggested_rule) {
+                        new_permanent_rules.push(risk.suggested_rule);
+                    }
+                    true
+                }
+                PermissionDecision::Deny | _ => {
+                    let msg = format!(
+                        "MCP tool `{}` on `{}` denied by user.",
+                        resolved.tool_name, resolved.server_name
+                    );
+                    let mut denied =
+                        build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
+                    denied.error = Some(msg.clone());
+                    let _ = events.send(AgentEvent::ToolUpdate {
+                        message_id: msg_id.clone(),
+                        record: denied,
+                    });
+                    return McpCallOutcome::Continue(format!("{msg}\n\n{footer}"));
+                }
+            }
+        }
+    };
+    if !allowed {
+        return McpCallOutcome::Continue(format!("MCP call denied.\n\n{footer}"));
+    }
+
+    if !ext.hooks.is_empty() {
+        for rec in execute_hooks_with_timeout(
+            &ext.hooks,
+            HookTrigger::PreToolUse,
+            &resolved.fn_name,
+            &config.workspace_root,
+            Duration::from_secs(30),
+        ) {
+            let _ = events.send(AgentEvent::HookExecuted(rec));
+        }
+    }
+
+    let running = build_tool_record(
+        tool_id,
+        &resolved.fn_name,
+        args_map.clone(),
+        ToolStatus::Running,
+    );
+    let _ = events.send(AgentEvent::ToolUpdate {
+        message_id: msg_id.clone(),
+        record: running,
+    });
+    let _ = events.send(AgentEvent::StateChange(AgentExecutionState::ToolExecuting));
+
+    let owned_pool;
+    let pool = if let Some(p) = ext.mcp_pool.as_deref() {
+        p
+    } else {
+        owned_pool = McpConnectionPool::new();
+        &owned_pool
+    };
+
+    let call_res = pool.call_tool_with_secrets(
+        server_cfg,
+        &resolved.tool_name,
+        args_val,
+        &ext.secret_snapshot,
+    );
+
+    if !ext.hooks.is_empty() && !cancel.load(Ordering::Relaxed) {
+        for rec in execute_hooks_with_timeout(
+            &ext.hooks,
+            HookTrigger::PostToolUse,
+            &resolved.fn_name,
+            &config.workspace_root,
+            Duration::from_secs(30),
+        ) {
+            let _ = events.send(AgentEvent::HookExecuted(rec));
+        }
+    }
+
+    let secret_refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
+    match call_res {
+        Ok((output, duration_ms)) => {
+            let scrubbed = redact_with_values(&output, &secret_refs);
+            let mut done =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Completed);
+            done.duration_ms = Some(duration_ms);
+            done.result = Some(scrubbed.chars().take(600).collect());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: done,
+            });
+            McpCallOutcome::Continue(format!("{scrubbed}\n\n{footer}"))
+        }
+        Err(err) => {
+            let scrubbed = redact_with_values(&err, &secret_refs);
+            let mut failed =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Error);
+            failed.error = Some(scrubbed.clone());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: failed,
+            });
+            McpCallOutcome::Continue(format!("MCP error: {scrubbed}\n\n{footer}"))
+        }
+    }
 }
 
 /// Runs one FREEHAND turn with editable transcript memory, permission gating, and host hard budgets.
@@ -2376,6 +2728,12 @@ pub fn run_freehand_turn(
     decisions: &Receiver<PermissionDecision>,
     cancel: &Arc<AtomicBool>,
 ) {
+    let span = tracing::info_span!(
+        "run_freehand_turn",
+        session_id = %config.session_id.as_str(),
+        model = %config.model,
+    );
+    let _span_guard = span.enter();
     let mut session_allowed = config.session_allowed.clone();
     let mut new_permanent_rules: Vec<String> = Vec::new();
     let run_id = config
@@ -2437,7 +2795,21 @@ pub fn run_freehand_turn(
     };
     let _ = events.send(AgentEvent::StateChange(AgentExecutionState::Preparing));
     let endpoint = format!("{}/chat/completions", normalize_api_base(&config.base_url));
-    let tools = freehand_tool_definitions();
+    let ext_ref = config.extensions.as_ref();
+    let has_enabled_skills = ext_ref.is_some_and(|ext| {
+        ext.skills
+            .iter()
+            .any(|s| s.enabled && !matches!(s.mode, SkillMode::Disabled))
+    });
+    let (tools, resolved_mcp_tools): (Value, Vec<ResolvedMcpTool>) = match ext_ref {
+        Some(ext) if !ext.mcp_statuses.is_empty() || has_enabled_skills => {
+            build_extension_tool_definitions(&ext.mcp_statuses, has_enabled_skills)
+        }
+        _ => (freehand_tool_definitions(), Vec::new()),
+    };
+    let secret_values_owned: Vec<String> = ext_ref
+        .map(|ext| ext.secret_snapshot.values().cloned().collect())
+        .unwrap_or_default();
     let max_retries = config.max_retries.min(4);
     let context_limit = config.resolved_context_window_limit();
     let started = Instant::now();
@@ -2540,9 +2912,7 @@ pub fn run_freehand_turn(
             "tools": tools.clone(),
             "tool_choice": "auto",
         });
-        if !stream_options_disabled
-            && let Some(obj) = body.as_object_mut()
-        {
+        if !stream_options_disabled && let Some(obj) = body.as_object_mut() {
             obj.insert(
                 "stream_options".to_owned(),
                 json!({ "include_usage": true }),
@@ -2563,6 +2933,9 @@ pub fn run_freehand_turn(
                     break;
                 }
             }
+            let request_span =
+                tracing::info_span!("provider_request", model = %config.model, attempt);
+            let _request_guard = request_span.enter();
             let req = apply_auth(
                 client.post(&endpoint).json(&body),
                 config.api_key.as_deref(),
@@ -2571,11 +2944,13 @@ pub fn run_freehand_turn(
             );
             match req.send() {
                 Ok(resp) if resp.status().is_success() => {
+                    tracing::debug!(status = resp.status().as_u16(), "provider stream accepted");
                     resp_opt = Some(resp);
                     break;
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
+                    tracing::warn!(status, "provider stream rejected");
                     let raw = resp.text().unwrap_or_default();
                     let err = redact_secrets(&format!(
                         "Provider error HTTP {status}: {}",
@@ -2592,6 +2967,7 @@ pub fn run_freehand_turn(
                     }
                 }
                 Err(err) => {
+                    tracing::warn!("provider stream request failed: {err}");
                     last_err = redact_secrets(&format!("Request failed: {err}"));
                 }
             }
@@ -2861,9 +3237,7 @@ pub fn run_freehand_turn(
                         if let Some(name) = function.get("name").and_then(Value::as_str) {
                             entry.name.push_str(name);
                         }
-                        if let Some(arguments) =
-                            function.get("arguments").and_then(Value::as_str)
-                        {
+                        if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
                             entry.arguments.push_str(arguments);
                         }
                     }
@@ -3000,6 +3374,20 @@ pub fn run_freehand_turn(
                 return;
             }
             finalize_active_subagents(events, &active_subagents, false);
+            if let Some(ext) = config.extensions.as_ref()
+                && !ext.hooks.is_empty()
+            {
+                let records = execute_hooks_with_timeout(
+                    &ext.hooks,
+                    HookTrigger::OnTurnEnd,
+                    "",
+                    &config.workspace_root,
+                    Duration::from_secs(30),
+                );
+                for rec in records {
+                    let _ = events.send(AgentEvent::HookExecuted(rec));
+                }
+            }
             let _ = events.send(AgentEvent::StateChange(AgentExecutionState::Completed));
             send_finished(
                 events,
@@ -3101,7 +3489,8 @@ pub fn run_freehand_turn(
                             ToolStatus::Error,
                         );
                         failed.error = Some(err_text.clone());
-                        let feedback = format!("update_plan validation error: {err_text}\n\n{footer}");
+                        let feedback =
+                            format!("update_plan validation error: {err_text}\n\n{footer}");
                         failed.result = Some(feedback.clone());
                         let _ = events.send(AgentEvent::ToolUpdate {
                             message_id: msg_id.clone(),
@@ -3167,12 +3556,8 @@ pub fn run_freehand_turn(
                     .to_owned();
                 if task.is_empty() {
                     let err_text = "spawn_subagent requires a non-empty `task` string.";
-                    let mut failed = build_tool_record(
-                        &tool_id,
-                        "spawn_subagent",
-                        args_map,
-                        ToolStatus::Error,
-                    );
+                    let mut failed =
+                        build_tool_record(&tool_id, "spawn_subagent", args_map, ToolStatus::Error);
                     failed.error = Some(err_text.to_owned());
                     let _ = events.send(AgentEvent::ToolUpdate {
                         message_id: msg_id.clone(),
@@ -3221,9 +3606,69 @@ pub fn run_freehand_turn(
                 });
                 continue;
             }
+            if call.name == "load_skill" {
+                let args_map: BTreeMap<String, Value> =
+                    serde_json::from_str(&call.arguments).unwrap_or_default();
+                let feedback = handle_load_skill_call(
+                    &tool_id,
+                    &msg_id,
+                    &args_map,
+                    config.extensions.as_ref(),
+                    &footer,
+                    events,
+                );
+                deferred_subagent_results.insert(call.id.clone(), feedback);
+                continue;
+            }
+            if let Some(resolved_mcp) = resolved_mcp_tools.iter().find(|t| t.fn_name == call.name) {
+                let args_val: Value =
+                    serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+                let args_map: BTreeMap<String, Value> = args_val
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                let mcp_outcome = handle_mcp_tool_call(
+                    &tool_id,
+                    &msg_id,
+                    resolved_mcp,
+                    args_val,
+                    args_map,
+                    &config,
+                    &secret_values_owned,
+                    &mut session_allowed,
+                    &mut new_permanent_rules,
+                    &footer,
+                    events,
+                    decisions,
+                    cancel,
+                );
+                match mcp_outcome {
+                    McpCallOutcome::Continue(feedback) => {
+                        deferred_subagent_results.insert(call.id.clone(), feedback);
+                        continue;
+                    }
+                    McpCallOutcome::Cancelled => {
+                        finalize_active_subagents(events, &active_subagents, true);
+                        run_usage.elapsed_secs = started.elapsed().as_secs();
+                        let _ =
+                            events.send(AgentEvent::StateChange(AgentExecutionState::Cancelled));
+                        send_finished(
+                            events,
+                            false,
+                            Some("Generation stopped by user.".to_owned()),
+                            run_usage,
+                            session_allowed,
+                            new_permanent_rules,
+                        );
+                        return;
+                    }
+                }
+            }
             if call.name != "bash" {
                 let err_msg = format!(
-                    "Unsupported tool `{}`: available tools are bash, update_plan, and spawn_subagent.",
+                    "Unsupported tool `{}`: available tools are bash, update_plan, spawn_subagent, and enabled extensions.",
                     call.name
                 );
                 let args_map: BTreeMap<String, Value> =
@@ -3238,27 +3683,25 @@ pub fn run_freehand_turn(
                 deferred_subagent_results.insert(call.id.clone(), format!("{err_msg}\n\n{footer}"));
                 continue;
             }
-            let (command, timeout_s) = match parse_bash_arguments(
-                &call.arguments,
-                config.freehand.default_timeout_secs,
-            ) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    let feedback = format!("Bash argument error: {err}\n\n{footer}");
-                    let args_map: BTreeMap<String, Value> =
-                        serde_json::from_str(&call.arguments).unwrap_or_default();
-                    let mut failed =
-                        build_tool_record(&tool_id, "bash", args_map, ToolStatus::Error);
-                    failed.error = Some(err);
-                    failed.result = Some(feedback.clone());
-                    let _ = events.send(AgentEvent::ToolUpdate {
-                        message_id: msg_id.clone(),
-                        record: failed,
-                    });
-                    deferred_subagent_results.insert(call.id.clone(), feedback);
-                    continue;
-                }
-            };
+            let (command, timeout_s) =
+                match parse_bash_arguments(&call.arguments, config.freehand.default_timeout_secs) {
+                    Ok(parsed) => parsed,
+                    Err(err) => {
+                        let feedback = format!("Bash argument error: {err}\n\n{footer}");
+                        let args_map: BTreeMap<String, Value> =
+                            serde_json::from_str(&call.arguments).unwrap_or_default();
+                        let mut failed =
+                            build_tool_record(&tool_id, "bash", args_map, ToolStatus::Error);
+                        failed.error = Some(err);
+                        failed.result = Some(feedback.clone());
+                        let _ = events.send(AgentEvent::ToolUpdate {
+                            message_id: msg_id.clone(),
+                            record: failed,
+                        });
+                        deferred_subagent_results.insert(call.id.clone(), feedback);
+                        continue;
+                    }
+                };
             let mut args_map = BTreeMap::new();
             args_map.insert("command".to_owned(), Value::String(command.clone()));
             args_map.insert("timeout_s".to_owned(), json!(timeout_s));
@@ -3384,6 +3827,19 @@ pub fn run_freehand_turn(
             let pre_bash_transcript = transcript.clone();
             let bash_started = Instant::now();
 
+            if let Some(ext) = config.extensions.as_ref()
+                && !ext.hooks.is_empty()
+            {
+                for rec in execute_hooks_with_timeout(
+                    &ext.hooks,
+                    HookTrigger::PreToolUse,
+                    "bash",
+                    &config.workspace_root,
+                    Duration::from_secs(30),
+                ) {
+                    let _ = events.send(AgentEvent::HookExecuted(rec));
+                }
+            }
             let result = match executor.execute(&command, timeout_s, cancel) {
                 Ok(result) => result,
                 Err(err) => BashExecResult {
@@ -3394,6 +3850,20 @@ pub fn run_freehand_turn(
                     truncated: false,
                 },
             };
+            if let Some(ext) = config.extensions.as_ref()
+                && !ext.hooks.is_empty()
+                && !cancel.load(Ordering::Relaxed)
+            {
+                for rec in execute_hooks_with_timeout(
+                    &ext.hooks,
+                    HookTrigger::PostToolUse,
+                    "bash",
+                    &config.workspace_root,
+                    Duration::from_secs(30),
+                ) {
+                    let _ = events.send(AgentEvent::HookExecuted(rec));
+                }
+            }
             let bash_duration_ms =
                 u64::try_from(bash_started.elapsed().as_millis()).unwrap_or(u64::MAX);
             if result.cancelled || cancel.load(Ordering::Relaxed) {
@@ -3654,8 +4124,8 @@ mod tests {
                             if content_length > 0 {
                                 let _ = reader.read_exact(&mut body_bytes);
                             }
-                            let parsed = serde_json::from_slice::<Value>(&body_bytes)
-                                .unwrap_or(Value::Null);
+                            let parsed =
+                                serde_json::from_slice::<Value>(&body_bytes).unwrap_or(Value::Null);
                             if let Ok(mut guard) = requests_thread.lock() {
                                 guard.push(parsed);
                             }
@@ -3796,6 +4266,7 @@ mod tests {
             run_id: None,
             context_window_limit: 0,
             data_dir: None,
+            extensions: None,
         }
     }
 
@@ -3871,20 +4342,26 @@ mod tests {
         let chunk = json!({
             "choices": [{ "delta": { "content": content } }]
         });
-        let mut out = format!("data: {chunk}
+        let mut out = format!(
+            "data: {chunk}
 
-");
+"
+        );
         if let Some(usage) = usage
             && !usage.is_null()
         {
             let usage_chunk = json!({ "choices": [], "usage": usage });
-            out.push_str(&format!("data: {usage_chunk}
+            out.push_str(&format!(
+                "data: {usage_chunk}
 
-"));
+"
+            ));
         }
-        out.push_str("data: [DONE]
+        out.push_str(
+            "data: [DONE]
 
-");
+",
+        );
         out
     }
 
@@ -3926,9 +4403,10 @@ mod tests {
         transcript
             .as_array()
             .and_then(|messages| {
-                messages.iter().rev().find(|message| {
-                    message.get("role").and_then(Value::as_str) == Some("tool")
-                })
+                messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
             })
             .and_then(|message| message.get("content").and_then(Value::as_str))
             .unwrap_or_default()
@@ -4002,7 +4480,10 @@ mod tests {
         assert_eq!(requests.len(), 3);
         assert_eq!(
             executor.calls(),
-            vec![("echo one".to_owned(), 120), ("echo two".to_owned(), 86_400)]
+            vec![
+                ("echo one".to_owned(), 120),
+                ("echo two".to_owned(), 86_400)
+            ]
         );
         Ok(())
     }
@@ -4010,8 +4491,9 @@ mod tests {
     #[test]
     fn cancel_flag_aborts_bash_promptly() -> std::io::Result<()> {
         let (workspace, session) = temp_dirs()?;
-        let server =
-            MockServer::start(vec![MockResponse::ok(sse_bash_call("call_1", "sleep", None, None))])?;
+        let server = MockServer::start(vec![MockResponse::ok(sse_bash_call(
+            "call_1", "sleep", None, None,
+        ))])?;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_exec = Arc::clone(&cancel);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -4346,7 +4828,7 @@ mod tests {
                 .contains("token budget")
         );
         assert_eq!(requests.len(), 1);
-        assert!(executor.calls().is_empty());
+        assert_eq!(executor.calls(), [] as [(std::string::String, u64); 0]);
 
         let (workspace2, session2) = temp_dirs()?;
         let server2 = MockServer::start(vec![MockResponse::ok(sse_bash_call(
@@ -4371,7 +4853,7 @@ mod tests {
                 .contains("cost budget")
         );
         assert_eq!(requests2.len(), 1);
-        assert!(executor2.calls().is_empty());
+        assert_eq!(executor2.calls(), [] as [(std::string::String, u64); 0]);
         Ok(())
     }
 
@@ -4391,7 +4873,7 @@ mod tests {
         assert!(ok, "unexpected error: {error:?}");
         assert_eq!(tokens, 25);
         assert_eq!(requests.len(), 1);
-        assert!(executor.calls().is_empty());
+        assert_eq!(executor.calls(), [] as [(std::string::String, u64); 0]);
         let transcript = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
         let last = transcript
             .as_array()
@@ -4399,7 +4881,10 @@ mod tests {
             .cloned()
             .unwrap_or(Value::Null);
         assert_eq!(last.get("role").and_then(Value::as_str), Some("assistant"));
-        assert_eq!(last.get("content").and_then(Value::as_str), Some("All done"));
+        assert_eq!(
+            last.get("content").and_then(Value::as_str),
+            Some("All done")
+        );
         Ok(())
     }
 
@@ -4456,8 +4941,16 @@ mod tests {
             .execute("echo out-line; echo err-line >&2; exit 7", 15, &cancel)
             .map_err(std::io::Error::other)?;
         assert_eq!(result.exit_code, Some(7));
-        assert!(result.output.contains("out-line"), "output: {}", result.output);
-        assert!(result.output.contains("err-line"), "output: {}", result.output);
+        assert!(
+            result.output.contains("out-line"),
+            "output: {}",
+            result.output
+        );
+        assert!(
+            result.output.contains("err-line"),
+            "output: {}",
+            result.output
+        );
         assert!(!result.timed_out);
         assert!(!result.cancelled);
         Ok(())
@@ -4551,7 +5044,7 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, AgentEvent::PermissionNeeded { request } if request.tool_name == "bash"))
         );
-        assert!(executor.calls().is_empty());
+        assert_eq!(executor.calls(), [] as [(std::string::String, u64); 0]);
         let (ok, error, _) = finished_outcome(&events);
         assert!(ok, "unexpected error: {error:?}");
         Ok(())
@@ -4611,14 +5104,14 @@ mod tests {
         let _ = server.finish();
         let (ok, error, _) = finished_outcome(&events);
         assert!(ok, "unexpected error: {error:?}");
-        assert!(executor.calls().is_empty());
+        assert_eq!(executor.calls(), [] as [(std::string::String, u64); 0]);
         let plan = events.iter().find_map(|event| match event {
             AgentEvent::PlanUpdate(steps) => Some(steps.clone()),
             _ => None,
         });
         assert_eq!(plan.as_ref().map_or(0, Vec::len), 2);
-        let transcript = load_transcript(&session.join("transcript.json"))
-            .map_err(std::io::Error::other)?;
+        let transcript =
+            load_transcript(&session.join("transcript.json")).map_err(std::io::Error::other)?;
         assert!(last_tool_content(&transcript).contains("Updated plan with 2 step(s)."));
         Ok(())
     }
@@ -4724,12 +5217,10 @@ mod tests {
             AgentEvent::SubagentUpdate(rec) => Some(rec.clone()),
             _ => None,
         });
-        assert!(
-            final_sub.is_some_and(|rec| {
-                rec.status == SubagentStatus::Failed
-                    && rec.error.unwrap_or_default().contains("stall detected")
-            })
-        );
+        assert!(final_sub.is_some_and(|rec| {
+            rec.status == SubagentStatus::Failed
+                && rec.error.unwrap_or_default().contains("stall detected")
+        }));
         Ok(())
     }
 
@@ -4757,7 +5248,7 @@ mod tests {
         let executor = MockExecutor::successful();
         let events = run_events(cfg, &executor);
         let _ = server.finish();
-        assert!(executor.calls().is_empty());
+        assert_eq!(executor.calls(), [] as [(std::string::String, u64); 0]);
         assert!(events.iter().any(|event| matches!(
             event,
             AgentEvent::SubagentUpdate(rec) if rec.status == SubagentStatus::Completed
@@ -4790,12 +5281,10 @@ mod tests {
             AgentEvent::SubagentUpdate(rec) => Some(rec.clone()),
             _ => None,
         });
-        assert!(
-            final_sub.is_some_and(|rec| {
-                rec.status == SubagentStatus::Failed
-                    && rec.error.unwrap_or_default().contains("token budget")
-            })
-        );
+        assert!(final_sub.is_some_and(|rec| {
+            rec.status == SubagentStatus::Failed
+                && rec.error.unwrap_or_default().contains("token budget")
+        }));
         Ok(())
     }
 
@@ -4825,20 +5314,22 @@ mod tests {
             AgentEvent::SubagentUpdate(rec) => Some(rec.clone()),
             _ => None,
         });
-        assert!(
-            final_sub.is_some_and(|rec| {
-                rec.status == SubagentStatus::Failed
-                    && rec.error.unwrap_or_default().contains("max steps")
-            })
-        );
+        assert!(final_sub.is_some_and(|rec| {
+            rec.status == SubagentStatus::Failed
+                && rec.error.unwrap_or_default().contains("max steps")
+        }));
         Ok(())
     }
 
     #[allow(clippy::type_complexity)]
     fn multi_thread_server(
         handler: impl Fn(Value, usize) -> MockResponse + Send + Sync + 'static,
-    ) -> std::io::Result<(String, Arc<AtomicBool>, Arc<Mutex<Vec<Value>>>, std::thread::JoinHandle<()>)>
-    {
+    ) -> std::io::Result<(
+        String,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<Value>>>,
+        std::thread::JoinHandle<()>,
+    )> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
@@ -4855,7 +5346,8 @@ mod tests {
                     Ok((mut stream, _)) => {
                         let reqs = Arc::clone(&requests_thread);
                         let handler = Arc::clone(&handler);
-                        let seq = usize::try_from(counter.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
+                        let seq =
+                            usize::try_from(counter.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
                         workers.push(std::thread::spawn(move || {
                             let _ = stream.set_nonblocking(false);
                             let Ok(cloned) = stream.try_clone() else {
@@ -4987,7 +5479,10 @@ mod tests {
         assert!(ok, "{err:?}");
         let t1 = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
         let msgs1 = t1.as_array().cloned().unwrap_or_default();
-        let mem_msgs1: Vec<&Value> = msgs1.iter().filter(|m| is_memory_system_message(m)).collect();
+        let mem_msgs1: Vec<&Value> = msgs1
+            .iter()
+            .filter(|m| is_memory_system_message(m))
+            .collect();
         assert_eq!(mem_msgs1.len(), 1);
         assert_eq!(
             msgs1[0].get("content").and_then(Value::as_str),
@@ -5010,7 +5505,10 @@ mod tests {
         assert!(ok, "{err:?}");
         let t2 = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
         let msgs2 = t2.as_array().cloned().unwrap_or_default();
-        assert_eq!(msgs2.iter().filter(|m| is_memory_system_message(m)).count(), 1);
+        assert_eq!(
+            msgs2.iter().filter(|m| is_memory_system_message(m)).count(),
+            1
+        );
 
         // Run 3: changed memory updates in place.
         let s3 = MockServer::start(vec![MockResponse::ok(json_final("ok3", None))])?;
@@ -5021,7 +5519,10 @@ mod tests {
         assert!(ok, "{err:?}");
         let t3 = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
         let msgs3 = t3.as_array().cloned().unwrap_or_default();
-        let mem_msgs3: Vec<&Value> = msgs3.iter().filter(|m| is_memory_system_message(m)).collect();
+        let mem_msgs3: Vec<&Value> = msgs3
+            .iter()
+            .filter(|m| is_memory_system_message(m))
+            .collect();
         assert_eq!(mem_msgs3.len(), 1);
         assert!(
             mem_msgs3[0]
@@ -5040,7 +5541,10 @@ mod tests {
         assert!(ok, "{err:?}");
         let t4 = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
         let msgs4 = t4.as_array().cloned().unwrap_or_default();
-        assert_eq!(msgs4.iter().filter(|m| is_memory_system_message(m)).count(), 0);
+        assert_eq!(
+            msgs4.iter().filter(|m| is_memory_system_message(m)).count(),
+            0
+        );
         Ok(())
     }
 
@@ -5071,10 +5575,22 @@ mod tests {
         assert_eq!(repaired, 2);
         assert!(validate_transcript(&transcript, None).is_ok());
         let msgs = transcript.as_array().cloned().unwrap_or_default();
-        assert_eq!(msgs[4].get("tool_call_id").and_then(Value::as_str), Some("tc_2"));
-        assert_eq!(msgs[4].get("content").and_then(Value::as_str), Some(INTERRUPTED_TOOL_RESULT));
-        assert_eq!(msgs[7].get("tool_call_id").and_then(Value::as_str), Some("tc_3"));
-        assert_eq!(msgs[7].get("content").and_then(Value::as_str), Some(INTERRUPTED_TOOL_RESULT));
+        assert_eq!(
+            msgs[4].get("tool_call_id").and_then(Value::as_str),
+            Some("tc_2")
+        );
+        assert_eq!(
+            msgs[4].get("content").and_then(Value::as_str),
+            Some(INTERRUPTED_TOOL_RESULT)
+        );
+        assert_eq!(
+            msgs[7].get("tool_call_id").and_then(Value::as_str),
+            Some("tc_3")
+        );
+        assert_eq!(
+            msgs[7].get("content").and_then(Value::as_str),
+            Some(INTERRUPTED_TOOL_RESULT)
+        );
     }
 
     #[test]
@@ -5095,12 +5611,16 @@ mod tests {
             })
             .collect();
         assert_eq!(backups.len(), 1);
-        assert_eq!(std::fs::read_to_string(backups[0].path())?, "{ not valid json");
+        assert_eq!(
+            std::fs::read_to_string(backups[0].path())?,
+            "{ not valid json"
+        );
         Ok(())
     }
 
     #[test]
-    fn stream_options_sent_and_omitted_usage_estimates_and_triggers_budget() -> std::io::Result<()> {
+    fn stream_options_sent_and_omitted_usage_estimates_and_triggers_budget() -> std::io::Result<()>
+    {
         let (workspace, session) = temp_dirs()?;
         let server = MockServer::start(vec![MockResponse::ok(json_final(
             "estimated response text here",
@@ -5141,7 +5661,11 @@ mod tests {
             }
         });
         let (workspace, session) = temp_dirs()?;
-        let cfg = config(format!("http://{addr}/v1"), workspace.clone(), session.clone());
+        let cfg = config(
+            format!("http://{addr}/v1"),
+            workspace.clone(),
+            session.clone(),
+        );
         let events = run_events(cfg, &MockExecutor::successful());
         let _ = srv.join();
         let (ok, err, _) = finished_outcome(&events);
@@ -5178,7 +5702,11 @@ mod tests {
         let server = MockServer::start(vec![
             MockResponse::ok(sse_multi_tool_calls(
                 &[
-                    ("p1", "update_plan", json!({ "steps": [{ "content": "ok", "status": "bogus" }] })),
+                    (
+                        "p1",
+                        "update_plan",
+                        json!({ "steps": [{ "content": "ok", "status": "bogus" }] }),
+                    ),
                     ("b1", "bash", json!({ "not_command": 123 })),
                 ],
                 None,
@@ -5189,8 +5717,12 @@ mod tests {
         let exec = MockExecutor::successful();
         let events = run_events(cfg, &exec);
         let _ = server.finish();
-        assert!(exec.calls().is_empty());
-        assert!(!events.iter().any(|e| matches!(e, AgentEvent::PlanUpdate(_))));
+        assert_eq!(exec.calls(), [] as [(std::string::String, u64); 0]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::PlanUpdate(_)))
+        );
         let error_tools: Vec<String> = events
             .iter()
             .filter_map(|e| match e {
@@ -5215,7 +5747,11 @@ mod tests {
             MockResponse::ok(sse_multi_tool_calls(
                 &[
                     ("b_call", "bash", json!({ "command": "echo hi" })),
-                    ("p_call", "update_plan", json!({ "steps": [{ "content": "step 1", "status": "pending" }] })),
+                    (
+                        "p_call",
+                        "update_plan",
+                        json!({ "steps": [{ "content": "step 1", "status": "pending" }] }),
+                    ),
                 ],
                 None,
             )),
@@ -5252,7 +5788,9 @@ mod tests {
         let (ok, err, _) = finished_outcome(&events1);
         assert!(ok, "{err:?}");
         assert!(!std::fs::read_dir(&ses1)?.filter_map(Result::ok).any(|e| {
-            e.file_name().to_string_lossy().starts_with("transcript.pre-compact.")
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("transcript.pre-compact.")
         }));
 
         // 2) Emergency >= 95% compacts with backup and 11-section summary.
@@ -5283,7 +5821,9 @@ mod tests {
         let (ok2, err2, _) = finished_outcome(&events2);
         assert!(ok2, "{err2:?}");
         assert!(std::fs::read_dir(&ses2)?.filter_map(Result::ok).any(|e| {
-            e.file_name().to_string_lossy().starts_with("transcript.pre-compact.")
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("transcript.pre-compact.")
         }));
 
         // 3) HTTP 400 context overflow triggers compact-and-retry once.
@@ -5324,7 +5864,8 @@ mod tests {
         let _ = s4.finish();
         let (ok4, _, _) = finished_outcome(&events4);
         assert!(!ok4);
-        let preserved = load_transcript(&ses4.join("transcript.json")).map_err(std::io::Error::other)?;
+        let preserved =
+            load_transcript(&ses4.join("transcript.json")).map_err(std::io::Error::other)?;
         assert_eq!(preserved, Value::Array(short_transcript));
         Ok(())
     }
@@ -5382,12 +5923,23 @@ mod tests {
         let (base_url, stop, _reqs, handle) = multi_thread_server(|body, _seq| {
             let is_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
             if is_stream {
-                let msgs = body.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+                let msgs = body
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
                 if msgs <= 2 {
                     MockResponse::ok(sse_multi_tool_calls(
                         &[
-                            ("s1", "spawn_subagent", json!({ "role": "A", "task": "t1", "mode": "read_only" })),
-                            ("s2", "spawn_subagent", json!({ "role": "B", "task": "t2", "mode": "read_only" })),
+                            (
+                                "s1",
+                                "spawn_subagent",
+                                json!({ "role": "A", "task": "t1", "mode": "read_only" }),
+                            ),
+                            (
+                                "s2",
+                                "spawn_subagent",
+                                json!({ "role": "B", "task": "t2", "mode": "read_only" }),
+                            ),
                         ],
                         None,
                     ))
@@ -5395,9 +5947,16 @@ mod tests {
                     MockResponse::ok(json_final("all done", None))
                 }
             } else {
-                let msgs = body.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+                let msgs = body
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
                 if msgs <= 2 {
-                    MockResponse::ok(json_subagent_tool_call("bash", &json!({ "command": "ls" }), 5))
+                    MockResponse::ok(json_subagent_tool_call(
+                        "bash",
+                        &json!({ "command": "ls" }),
+                        5,
+                    ))
                 } else {
                     MockResponse::ok(json_subagent_final("finished", 5))
                 }
@@ -5434,13 +5993,24 @@ mod tests {
         });
         let (url1, stop1, _, h1) = multi_thread_server(|body, _| {
             let is_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-            let msgs = body.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+            let msgs = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
             if is_stream {
                 if msgs <= 2 {
                     MockResponse::ok(sse_multi_tool_calls(
                         &[
-                            ("w1", "spawn_subagent", json!({ "role": "W1", "task": "edit1", "mode": "write" })),
-                            ("w2", "spawn_subagent", json!({ "role": "W2", "task": "edit2", "mode": "write" })),
+                            (
+                                "w1",
+                                "spawn_subagent",
+                                json!({ "role": "W1", "task": "edit1", "mode": "write" }),
+                            ),
+                            (
+                                "w2",
+                                "spawn_subagent",
+                                json!({ "role": "W2", "task": "edit2", "mode": "write" }),
+                            ),
                         ],
                         None,
                     ))
@@ -5448,7 +6018,11 @@ mod tests {
                     MockResponse::ok(json_final("done", None))
                 }
             } else if msgs <= 2 {
-                MockResponse::ok(json_subagent_tool_call("bash", &json!({ "command": "echo hi > a.txt" }), 5))
+                MockResponse::ok(json_subagent_tool_call(
+                    "bash",
+                    &json!({ "command": "echo hi > a.txt" }),
+                    5,
+                ))
             } else {
                 MockResponse::ok(json_subagent_final("wrote", 5))
             }
@@ -5465,13 +6039,24 @@ mod tests {
         let data_dir = git_ses.join("data");
         let (url2, stop2, _, h2) = multi_thread_server(|body, _| {
             let is_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-            let msgs = body.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+            let msgs = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
             if is_stream {
                 if msgs <= 2 {
                     MockResponse::ok(sse_multi_tool_calls(
                         &[
-                            ("gw1", "spawn_subagent", json!({ "role": "GW1", "task": "write-a", "mode": "write" })),
-                            ("gw2", "spawn_subagent", json!({ "role": "GW2", "task": "write-b", "mode": "write" })),
+                            (
+                                "gw1",
+                                "spawn_subagent",
+                                json!({ "role": "GW1", "task": "write-a", "mode": "write" }),
+                            ),
+                            (
+                                "gw2",
+                                "spawn_subagent",
+                                json!({ "role": "GW2", "task": "write-b", "mode": "write" }),
+                            ),
                         ],
                         None,
                     ))
@@ -5485,7 +6070,11 @@ mod tests {
                 } else {
                     "printf 'from-b\\n' > shared.txt"
                 };
-                MockResponse::ok(json_subagent_tool_call("bash", &json!({ "command": cmd }), 5))
+                MockResponse::ok(json_subagent_tool_call(
+                    "bash",
+                    &json!({ "command": cmd }),
+                    5,
+                ))
             } else {
                 MockResponse::ok(json_subagent_final("edited", 5))
             }
@@ -5498,7 +6087,10 @@ mod tests {
         let _ = h2.join();
         assert!(finished_outcome(&events2).0);
         // Original workspace file must be untouched.
-        assert_eq!(std::fs::read_to_string(git_ws.join("shared.txt"))?, "initial\n");
+        assert_eq!(
+            std::fs::read_to_string(git_ws.join("shared.txt"))?,
+            "initial\n"
+        );
         let conflict_seen = events2.iter().any(|e| match e {
             AgentEvent::ToolUpdate { record, .. } => record
                 .result
@@ -5507,7 +6099,10 @@ mod tests {
                 .contains("[worktree conflict]"),
             _ => false,
         });
-        assert!(conflict_seen, "expected worktree conflict report in tool result");
+        assert!(
+            conflict_seen,
+            "expected worktree conflict report in tool result"
+        );
         Ok(())
     }
 
@@ -5524,12 +6119,19 @@ mod tests {
                     None,
                 ))
             } else {
-                MockResponse::ok(json_subagent_tool_call("bash", &json!({ "command": "sleep 5" }), 5))
+                MockResponse::ok(json_subagent_tool_call(
+                    "bash",
+                    &json!({ "command": "sleep 5" }),
+                    5,
+                ))
             }
         })?;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_bg = Arc::clone(&cancel);
-        let exec = MockExecutor::new(|_, _, flag| {
+        let child_started = Arc::new(AtomicBool::new(false));
+        let child_started_exec = Arc::clone(&child_started);
+        let exec = MockExecutor::new(move |_, _, flag| {
+            child_started_exec.store(true, Ordering::Release);
             let t0 = Instant::now();
             while !flag.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(10));
@@ -5548,7 +6150,16 @@ mod tests {
             let (_ptx, prx) = std::sync::mpsc::channel();
             run_freehand_turn(cfg, &exec, &tx, &prx, &cancel_bg);
         });
-        std::thread::sleep(Duration::from_millis(100));
+        let wait_start = Instant::now();
+        while !child_started.load(Ordering::Acquire)
+            && wait_start.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            child_started.load(Ordering::Acquire),
+            "subagent never entered bash execution before timeout"
+        );
         cancel.store(true, Ordering::Relaxed);
         let _ = handle.join();
         stop.store(true, Ordering::Relaxed);
@@ -5558,6 +6169,158 @@ mod tests {
             e,
             AgentEvent::SubagentUpdate(rec) if rec.status == SubagentStatus::Cancelled
         )));
+        Ok(())
+    }
+
+    #[test]
+    fn freehand_dispatches_load_skill_and_blocks_traversal() -> std::io::Result<()> {
+        let (workspace, session) = temp_dirs()?;
+        let skill_dir = workspace.join(".agents/skills/sample-skill");
+        std::fs::create_dir_all(&skill_dir)?;
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: Sample Skill\ndescription: Demo.\n---\nFollow step A then step B.",
+        )?;
+        let skills: Vec<SkillInfo> =
+            crate::skills::discover_skills(Some(&workspace), &BTreeSet::new(), &BTreeSet::new())
+                .into_iter()
+                .filter(|s| s.id == "sample-skill")
+                .collect();
+        assert_eq!(skills.len(), 1);
+
+        let server = MockServer::start(vec![
+            MockResponse::ok(sse_tool_call(
+                "call_sk_1",
+                "load_skill",
+                &json!({ "skill_id": "sample-skill" }),
+                None,
+            )),
+            MockResponse::ok(sse_tool_call(
+                "call_sk_2",
+                "load_skill",
+                &json!({ "skill_id": "sample-skill", "resource": "../../escape.txt" }),
+                None,
+            )),
+            MockResponse::ok(json_final("done", None)),
+        ])?;
+        let mut cfg = config(server.base_url.clone(), workspace.clone(), session.clone());
+        cfg.extensions = Some(FreehandExtensions {
+            skills,
+            ..Default::default()
+        });
+        let exec = MockExecutor::successful();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_ptx, prx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_freehand_turn(cfg, &exec, &tx, &prx, &cancel);
+
+        let transcript = std::fs::read_to_string(session.join("transcript.json"))?;
+        assert!(transcript.contains("Follow step A then step B."));
+        assert!(transcript.contains("escapes workspace root"));
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolUpdate { record, .. }
+                if record.name == "load_skill" && record.status == ToolStatus::Completed
+        )));
+        let _ = std::fs::remove_dir_all(workspace);
+        let _ = std::fs::remove_dir_all(session);
+        Ok(())
+    }
+
+    #[test]
+    fn freehand_dispatches_mcp_tool_with_permissions_and_hooks() -> std::io::Result<()> {
+        let (workspace, session) = temp_dirs()?;
+        let script = workspace.join("echo_mcp.js");
+        std::fs::write(
+            &script,
+            r"
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => {
+  buf += c;
+  let i;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (!l) continue;
+    const m = JSON.parse(l);
+    if (m.method === 'initialize') {
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{protocolVersion:'2025-03-26',capabilities:{tools:{}}}})+'\n');
+    } else if (m.method === 'tools/list') {
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'ping',description:'Ping',inputSchema:{type:'object'}}]}})+'\n');
+    } else if (m.method === 'tools/call') {
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{content:[{type:'text',text:'mcp-pong:'+(m.params.arguments.msg||'')}]}})+'\n');
+    }
+  }
+});
+",
+        )?;
+        let mcp_cfg = McpServerConfig {
+            id: "srv_echo".to_owned(),
+            name: "Echo MCP".to_owned(),
+            transport: openagent_protocol::McpTransportKind::Stdio,
+            command: "node".to_owned(),
+            args: vec![script.display().to_string()],
+            env: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            secret_env_refs: Vec::new(),
+            url: String::new(),
+            enabled: true,
+            timeout_ms: 5_000,
+            plugin_id: None,
+            default_policy: openagent_protocol::ToolApprovalDefault::Ask,
+            cached_tools: Vec::new(),
+        };
+        let status = crate::mcp::probe_mcp_server(&mcp_cfg);
+        assert_eq!(status.tools.len(), 1);
+
+        let server = MockServer::start(vec![
+            MockResponse::ok(sse_tool_call(
+                "call_mcp_1",
+                "mcp__srv_echo__ping",
+                &json!({ "msg": "hi" }),
+                None,
+            )),
+            MockResponse::ok(json_final("all done", None)),
+        ])?;
+        let mut cfg = config(server.base_url.clone(), workspace.clone(), session.clone());
+        cfg.permission_mode = PermissionMode::Ask;
+        cfg.bypass_enabled = false;
+        cfg.extensions = Some(FreehandExtensions {
+            mcp_servers: vec![mcp_cfg],
+            mcp_statuses: vec![status],
+            mcp_pool: Some(Arc::new(McpConnectionPool::new())),
+            hooks: vec![HookConfig {
+                id: openagent_protocol::HookId::new("h_end"),
+                name: "End Hook".to_owned(),
+                trigger: HookTrigger::OnTurnEnd,
+                matcher: String::new(),
+                command: "echo turn-ended".to_owned(),
+                enabled: true,
+                plugin_id: None,
+            }],
+            ..Default::default()
+        });
+        let exec = MockExecutor::successful();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ptx, prx) = std::sync::mpsc::channel();
+        let _ = ptx.send(PermissionDecision::AllowOnce);
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_freehand_turn(cfg, &exec, &tx, &prx, &cancel);
+
+        let transcript = std::fs::read_to_string(session.join("transcript.json"))?;
+        assert!(transcript.contains("mcp-pong:hi"));
+        let events: Vec<AgentEvent> = rx.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::PermissionNeeded { .. }))
+        );
+        assert!(events.iter().any(
+            |e| matches!(e, AgentEvent::HookExecuted(r) if r.trigger == HookTrigger::OnTurnEnd)
+        ));
+        let _ = std::fs::remove_dir_all(workspace);
+        let _ = std::fs::remove_dir_all(session);
         Ok(())
     }
 }

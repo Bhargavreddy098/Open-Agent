@@ -1,0 +1,21 @@
+[package]
+name = "spike-sandbox-windows"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone spike: never a member of the root workspace.
+[workspace]
+
+# Deliberately does NOT inherit root workspace lints: this is the only place
+# where audited unsafe Win32 calls are allowed for the Phase 0 sandbox probe.
+[dependencies]
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Isolation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_Storage_FileSystem",
+] }

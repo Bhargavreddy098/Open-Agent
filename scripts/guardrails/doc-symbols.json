@@ -1,0 +1,42 @@
+[
+  { "doc": "AGENTS.md", "symbol": "BearerToken", "source": "crates/openagent-protocol/src/models.rs" },
+  { "doc": "AGENTS.md", "symbol": "SecretStore", "source": "crates/openagent-runtime/src/secrets.rs" },
+  { "doc": "AGENTS.md", "symbol": "mask_secret", "source": "crates/openagent-runtime/src/secrets.rs" },
+  { "doc": "AGENTS.md", "symbol": "redact_secrets", "source": "crates/openagent-runtime/src/secrets.rs" },
+  { "doc": "AGENTS.md", "symbol": "redact_with_values", "source": "crates/openagent-runtime/src/secrets.rs" },
+  { "doc": "AGENTS.md", "symbol": "resolve_contained_path", "source": "crates/openagent-runtime/src/tools.rs" },
+  { "doc": "AGENTS.md", "symbol": "AgentEvent", "source": "crates/openagent-runtime/src/agent.rs" },
+
+  { "doc": "docs/runtime/freehand.md", "symbol": "run_freehand_turn", "source": "crates/openagent-runtime/src/freehand.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "FreehandTurnConfig", "source": "crates/openagent-runtime/src/freehand.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "FreehandExtensions", "source": "crates/openagent-runtime/src/freehand.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "HostShellExecutor", "source": "crates/openagent-runtime/src/freehand.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "FREEHAND_SYSTEM_PROMPT", "source": "crates/openagent-runtime/src/freehand.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "McpConnectionPool", "source": "crates/openagent-runtime/src/mcp.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "read_skill_resource", "source": "crates/openagent-runtime/src/skills.rs" },
+  { "doc": "docs/runtime/freehand.md", "symbol": "build_freehand_extensions", "source": "apps/desktop/src/extensions.rs" },
+
+  { "doc": "docs/runtime/tools-and-permissions.md", "symbol": "evaluate_permission", "source": "crates/openagent-runtime/src/tools.rs" },
+  { "doc": "docs/runtime/tools-and-permissions.md", "symbol": "evaluate_mcp_permission", "source": "crates/openagent-runtime/src/tools.rs" },
+  { "doc": "docs/runtime/tools-and-permissions.md", "symbol": "ResolvedMcpTool", "source": "crates/openagent-runtime/src/tools.rs" },
+  { "doc": "docs/runtime/tools-and-permissions.md", "symbol": "build_extension_tool_definitions", "source": "crates/openagent-runtime/src/tools.rs" },
+  { "doc": "docs/runtime/tools-and-permissions.md", "symbol": "run_bounded_subagent", "source": "crates/openagent-runtime/src/freehand.rs" },
+  { "doc": "docs/runtime/tools-and-permissions.md", "symbol": "ToolCallCategory", "source": "crates/openagent-protocol/src/models.rs" },
+
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "LocalStore", "source": "crates/openagent-runtime/src/store.rs" },
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "PersistedData", "source": "crates/openagent-runtime/src/store.rs" },
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "atomic_write_file", "source": "crates/openagent-runtime/src/store.rs" },
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "validate_session_id", "source": "crates/openagent-runtime/src/store.rs" },
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "get_scoped_secret_or_env", "source": "crates/openagent-runtime/src/secrets.rs" },
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "read_git_inspector_snapshot", "source": "crates/openagent-runtime/src/git.rs" },
+  { "doc": "docs/runtime/persistence-and-security.md", "symbol": "add_worktree", "source": "crates/openagent-runtime/src/git.rs" },
+
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "fetch_provider_models", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "run_session_start_hooks", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "is_context_overflow_error", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "is_stream_options_error", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "sleep_with_cancel", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "apply_auth", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "retry_delay", "source": "crates/openagent-runtime/src/agent.rs" },
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "OpenAgentShell", "source": "apps/desktop/src/app.rs" }
+]

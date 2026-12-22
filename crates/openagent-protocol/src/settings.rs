@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Visual theme preference matching the OpenAI monochromatic light/dark system.
+/// Visual theme preference matching the `OpenAI` monochromatic light/dark system.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -154,9 +154,11 @@ pub enum SettingsSection {
     Permissions,
     /// Shell executable and environment variables.
     Environment,
-    /// MCP server runtime.
+    /// Unified plugins and MCP servers hub.
     Mcp,
-    /// Reusable skills and plugins.
+    /// Official `OpenAI` plugins marketplace (`openai/plugins`).
+    OpenAiPlugins,
+    /// Reusable Agent Skills (`SKILL.md`).
     Skills,
     /// Lifecycle hooks.
     Hooks,
@@ -177,6 +179,7 @@ impl SettingsSection {
         Self::Permissions,
         Self::Environment,
         Self::Mcp,
+        Self::OpenAiPlugins,
         Self::Skills,
         Self::Hooks,
         Self::Memory,
@@ -192,8 +195,9 @@ impl SettingsSection {
             Self::Gateway => "Providers & Models",
             Self::Permissions => "Permissions",
             Self::Environment => "Environment",
-            Self::Mcp => "MCP Runtime",
-            Self::Skills => "Skills & Plugins",
+            Self::Mcp => "Plugins & MCP",
+            Self::OpenAiPlugins => "OpenAI Plugins",
+            Self::Skills => "Skills",
             Self::Hooks => "Hooks",
             Self::Memory => "Memory (AGENTS.md)",
             Self::Shortcuts => "Keyboard shortcuts",

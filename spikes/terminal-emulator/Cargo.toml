@@ -1,0 +1,11 @@
+[package]
+name = "spike-terminal-emulator"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone spike: never a member of the root workspace.
+[workspace]
+
+[dependencies]
+vt100 = "0.18.1"

@@ -1,0 +1,589 @@
+[
+  {
+    "id": "github",
+    "name": "GitHub",
+    "category": "GitHub",
+    "description": "Repositories, pull requests, issues, code search, and branches via the official GitHub MCP server.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["git", "github", "prs", "issues", "repos"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/github",
+    "credentials": [
+      {
+        "envVar": "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "label": "GitHub Personal Access Token",
+        "description": "Token with repo/read scope stored encrypted in SecretStore.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "github__mcp",
+        "name": "GitHub MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-github"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 30000,
+        "secretEnvRefs": ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "gitlab",
+    "name": "GitLab",
+    "category": "GitLab",
+    "description": "Projects, merge requests, issues, and repository operations via the GitLab MCP server.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["git", "gitlab", "mrs", "issues"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/gitlab",
+    "credentials": [
+      {
+        "envVar": "GITLAB_PERSONAL_ACCESS_TOKEN",
+        "label": "GitLab Personal Access Token",
+        "description": "Token with api or read_api scope.",
+        "required": true,
+        "secret": true
+      },
+      {
+        "envVar": "GITLAB_API_URL",
+        "label": "GitLab API URL (optional)",
+        "description": "Defaults to https://gitlab.com/api/v4 for GitLab.com.",
+        "required": false,
+        "secret": false
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "gitlab__mcp",
+        "name": "GitLab MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-gitlab"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 30000,
+        "secretEnvRefs": ["GITLAB_PERSONAL_ACCESS_TOKEN", "GITLAB_API_URL"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "brave-search",
+    "name": "Brave Web Search",
+    "category": "Web Search",
+    "description": "Web and local search via the Brave Search MCP server.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["search", "web", "brave"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search",
+    "credentials": [
+      {
+        "envVar": "BRAVE_API_KEY",
+        "label": "Brave Search API Key",
+        "description": "API key from https://brave.com/search/api/.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "brave_search__mcp",
+        "name": "Brave Search MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 20000,
+        "secretEnvRefs": ["BRAVE_API_KEY"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "tavily-search",
+    "name": "Tavily Web Search",
+    "category": "Web Search",
+    "description": "AI-optimized web search and extraction via Tavily MCP.",
+    "version": "2025.1",
+    "author": "Tavily",
+    "repository": "https://github.com/tavily-ai/tavily-mcp",
+    "license": "MIT",
+    "tags": ["search", "web", "tavily"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/tavily-ai/tavily-mcp",
+    "credentials": [
+      {
+        "envVar": "TAVILY_API_KEY",
+        "label": "Tavily API Key",
+        "description": "API key from https://app.tavily.com/.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "tavily__mcp",
+        "name": "Tavily MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "tavily-mcp"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 25000,
+        "secretEnvRefs": ["TAVILY_API_KEY"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "web-fetch",
+    "name": "Web Fetch",
+    "category": "Web Fetch",
+    "description": "Fetch web pages and convert HTML to markdown via mcp-server-fetch.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["fetch", "http", "markdown", "web"],
+    "prerequisites": ["uvx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+    "credentials": [],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "web_fetch__mcp",
+        "name": "Fetch MCP",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-fetch"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 25000,
+        "secretEnvRefs": [],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "playwright",
+    "name": "Playwright Browser",
+    "category": "Browser Automation",
+    "description": "Live browser navigation, clicking, screenshots, and accessibility snapshots via Playwright MCP.",
+    "version": "2025.1",
+    "author": "Microsoft",
+    "repository": "https://github.com/microsoft/playwright-mcp",
+    "license": "Apache-2.0",
+    "tags": ["browser", "playwright", "automation", "ui", "qa"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/microsoft/playwright-mcp",
+    "credentials": [],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "playwright__mcp",
+        "name": "Playwright MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@playwright/mcp@latest"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 45000,
+        "secretEnvRefs": [],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "filesystem",
+    "name": "Filesystem",
+    "category": "Filesystem",
+    "description": "Structured directory listing, file reading, searching, and editing scoped to configured directories.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["files", "filesystem", "workspace"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+    "credentials": [],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": false,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "filesystem__mcp",
+        "name": "Filesystem MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 20000,
+        "secretEnvRefs": [],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "sqlite",
+    "name": "SQLite Database",
+    "category": "Databases",
+    "description": "Inspect schemas and query local SQLite databases via mcp-server-sqlite.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["database", "sqlite", "sql"],
+    "prerequisites": ["uvx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
+    "credentials": [],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": false,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "sqlite__mcp",
+        "name": "SQLite MCP",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-sqlite", "--db-path", "./data.db"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 20000,
+        "secretEnvRefs": [],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "postgres",
+    "name": "PostgreSQL Database",
+    "category": "Databases",
+    "description": "Read-only schema inspection and SQL querying against PostgreSQL databases.",
+    "version": "2025.1",
+    "author": "Model Context Protocol",
+    "repository": "https://github.com/modelcontextprotocol/servers",
+    "license": "MIT",
+    "tags": ["database", "postgres", "postgresql", "sql"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/postgres",
+    "credentials": [
+      {
+        "envVar": "DATABASE_URL",
+        "label": "PostgreSQL Connection URI",
+        "description": "Connection URI e.g. postgresql://user:pass@localhost:5432/db.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "postgres__mcp",
+        "name": "PostgreSQL MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-postgres"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 25000,
+        "secretEnvRefs": ["DATABASE_URL"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "http-api",
+    "name": "Streamable HTTP API",
+    "category": "APIs",
+    "description": "Connect any remote Streamable HTTP MCP server or OpenAPI bridge with encrypted Bearer auth.",
+    "version": "1.0.0",
+    "author": "OpenAgent",
+    "repository": "https://modelcontextprotocol.io",
+    "license": "MIT",
+    "tags": ["api", "http", "openapi", "rest", "remote"],
+    "prerequisites": [],
+    "docsUrl": "https://modelcontextprotocol.io/specification",
+    "credentials": [
+      {
+        "envVar": "API_BEARER_TOKEN",
+        "label": "Bearer API Token (optional)",
+        "description": "Sent as Authorization: Bearer ${API_BEARER_TOKEN}.",
+        "required": false,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "http_api__mcp",
+        "name": "HTTP API MCP",
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "env": {},
+        "headers": {
+          "Authorization": "Bearer ${API_BEARER_TOKEN}"
+        },
+        "url": "",
+        "timeoutMs": 25000,
+        "secretEnvRefs": ["API_BEARER_TOKEN"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "docker",
+    "name": "Docker",
+    "category": "Docker",
+    "description": "Manage containers, images, logs, and compose stacks through Docker MCP.",
+    "version": "2025.1",
+    "author": "Community",
+    "repository": "https://github.com/ckreiling/mcp-server-docker",
+    "license": "MIT",
+    "tags": ["docker", "containers", "compose", "devops"],
+    "prerequisites": ["uvx", "docker"],
+    "docsUrl": "https://github.com/ckreiling/mcp-server-docker",
+    "credentials": [],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "docker__mcp",
+        "name": "Docker MCP",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-docker"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 30000,
+        "secretEnvRefs": [],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "figma",
+    "name": "Figma",
+    "category": "Figma",
+    "description": "Read Figma files, nodes, frames, and design tokens via Figma Developer MCP.",
+    "version": "2025.1",
+    "author": "GLips / Community",
+    "repository": "https://github.com/GLips/Figma-Context-MCP",
+    "license": "MIT",
+    "tags": ["figma", "design", "ui", "tokens"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/GLips/Figma-Context-MCP",
+    "credentials": [
+      {
+        "envVar": "FIGMA_API_KEY",
+        "label": "Figma Personal Access Token",
+        "description": "Token with File content read scope from Figma account settings.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "figma__mcp",
+        "name": "Figma MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "figma-developer-mcp", "--stdio"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 30000,
+        "secretEnvRefs": ["FIGMA_API_KEY"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "linear",
+    "name": "Linear",
+    "category": "Project Management",
+    "description": "Issues, cycles, projects, and comments via Linear's remote Streamable HTTP MCP server.",
+    "version": "2025.1",
+    "author": "Linear",
+    "repository": "https://linear.app/docs/mcp",
+    "license": "Proprietary",
+    "tags": ["pm", "linear", "issues", "roadmap", "tickets"],
+    "prerequisites": [],
+    "docsUrl": "https://linear.app/docs/mcp",
+    "credentials": [
+      {
+        "envVar": "LINEAR_API_KEY",
+        "label": "Linear API Key",
+        "description": "Personal API key sent as Authorization header.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "linear__mcp",
+        "name": "Linear MCP",
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "env": {},
+        "headers": {
+          "Authorization": "Bearer ${LINEAR_API_KEY}"
+        },
+        "url": "https://mcp.linear.app/mcp",
+        "timeoutMs": 25000,
+        "secretEnvRefs": ["LINEAR_API_KEY"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "category": "Project Management",
+    "description": "Pages, databases, comments, and workspace search via the official Notion MCP server.",
+    "version": "2025.1",
+    "author": "Notion",
+    "repository": "https://github.com/makenotion/notion-mcp-server",
+    "license": "MIT",
+    "tags": ["pm", "notion", "docs", "wiki", "databases"],
+    "prerequisites": ["npx"],
+    "docsUrl": "https://github.com/makenotion/notion-mcp-server",
+    "credentials": [
+      {
+        "envVar": "NOTION_TOKEN",
+        "label": "Notion Integration Token",
+        "description": "Internal integration token from https://www.notion.so/my-integrations.",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "permissions": {
+      "defaultMcpPolicy": "ask",
+      "allowedTools": [],
+      "deniedTools": [],
+      "allowNetwork": true,
+      "allowShellHooks": false
+    },
+    "mcpServers": [
+      {
+        "id": "notion__mcp",
+        "name": "Notion MCP",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@notionhq/notion-mcp-server"],
+        "env": {},
+        "headers": {},
+        "url": "",
+        "timeoutMs": 30000,
+        "secretEnvRefs": ["NOTION_TOKEN"],
+        "defaultPolicy": "ask"
+      }
+    ]
+  }
+]

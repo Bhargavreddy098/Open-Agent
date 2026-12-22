@@ -14,32 +14,34 @@ use gpui_kit::{
 };
 use openagent_feature_chat::ChatWorkspaceView;
 use openagent_feature_inspector::{InspectorViewPanel, SubagentEntry};
+use openagent_feature_settings::SettingsView;
+use openagent_feature_workspace::{SidebarView, TitleBar, TitleBarProps};
 use openagent_protocol::{
     AgentExecutionState, AppSettings, AuthHeaderMode, AutomationId, AutomationKind, AutomationTask,
-    ChatMessage, CheckpointId, ContextMetrics, ExecutionEnv, HarnessMode, HookConfig, HookId,
-    HookTrigger, InspectorView, MAX_SESSION_SUBAGENTS, McpConnectionState, McpServerConfig,
-    McpServerStatus, McpTransportKind, MessageId, MessageRole, PermissionDecision, PermissionMode,
-    PlanStep, ProviderConnection, ProviderId, Session, SessionCheckpoint, SessionId, SessionUsage,
-    SettingsSection, SkillInfo, SubagentRecord, ThemeAppearance, ToolCallRecord, ToolStatus,
-    Workspace, WorkspaceId,
+    ChatMessage, CheckpointId, ContextMetrics, ExecutionEnv, HarnessMode, HookConfig,
+    HookExecutionRecord, HookId, HookTrigger, InspectorView, MAX_SESSION_SUBAGENTS,
+    McpConnectionState, McpServerConfig, McpServerStatus, McpTransportKind, MessageId, MessageRole,
+    OpenAiMarketplaceEntry, PermissionDecision, PermissionMode, PlanStep, PluginCatalogEntry,
+    PrerequisiteStatus, ProviderConnection, ProviderId, Session, SessionCheckpoint, SessionId,
+    SessionUsage, SettingsSection, SkillInfo, SubagentRecord, ThemeAppearance, ToolCallRecord,
+    ToolStatus, Workspace, WorkspaceId,
 };
 use openagent_runtime::{
     AgentEvent, FREEHAND_SYSTEM_PROMPT, FreehandTurnConfig, HostShellExecutor, LocalStore,
-    McpConnectionPool, SecretStore, add_worktree, atomic_write_file, build_active_skills_prompt,
+    MAX_SKILLS_CATALOG_CHARS, McpConnectionPool, SecretStore, add_worktree, atomic_write_file,
+    build_active_skills_prompt, build_extension_tool_definitions, build_skills_catalog_prompt,
     builtin_tools, commit_changes, compact_messages, compact_transcript,
-    compute_freehand_context_metrics, discover_skills, fetch_provider_models, head_short_sha,
-    new_id, now_ms, probe_mcp_server, read_git_inspector_snapshot, read_git_status_full,
-    redact_secrets, resolve_host_bash, run_freehand_turn, run_session_start_hooks, stage_all,
-    tool_definitions_json, validate_transcript,
+    compute_freehand_context_metrics, discover_all_skills, enabled_plugin_skill_roots,
+    fetch_provider_models, head_short_sha, new_id, now_ms, probe_mcp_server_with_secrets,
+    read_git_inspector_snapshot, read_git_status_full, redact_secrets, resolve_host_bash,
+    run_freehand_turn, run_session_start_hooks, stage_all, validate_transcript,
 };
-use openagent_feature_settings::SettingsView;
 use openagent_theme::{agent_state_pill, apply_appearance, format_tokens, is_dark, pulse_dot};
-use openagent_feature_workspace::{SidebarView, TitleBar, TitleBarProps};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
 use std::time::Duration;
 
 actions!(
@@ -66,8 +68,8 @@ enum ActiveScreen {
 /// Root workspace view coordinating the title bar, sidebar, chat canvas,
 /// right inspector hub, settings screen, and local agent runtime.
 pub struct OpenAgentShell {
-    store: LocalStore,
-    secrets: SecretStore,
+    pub(super) store: LocalStore,
+    pub(super) secrets: SecretStore,
     rg_available: bool,
     shell_label: String,
     screen: ActiveScreen,
@@ -81,9 +83,13 @@ pub struct OpenAgentShell {
     active_messages: Vec<ChatMessage>,
     active_plan: Vec<PlanStep>,
     active_subagents: Vec<SubagentRecord>,
-    mcp_statuses: Vec<McpServerStatus>,
-    mcp_pool: Arc<McpConnectionPool>,
-    discovered_skills: Vec<SkillInfo>,
+    pub(super) mcp_statuses: Vec<McpServerStatus>,
+    pub(super) mcp_pool: Arc<McpConnectionPool>,
+    pub(super) discovered_skills: Vec<SkillInfo>,
+    pub(super) catalog_entries: Vec<PluginCatalogEntry>,
+    pub(super) openai_marketplace_entries: Vec<OpenAiMarketplaceEntry>,
+    pub(super) plugin_prereqs: std::collections::BTreeMap<String, PrerequisiteStatus>,
+    pub(super) recent_hooks: Vec<HookExecutionRecord>,
     execution_state: AgentExecutionState,
     context_metrics: ContextMetrics,
     store_notice: Option<(String, bool)>,
@@ -95,7 +101,7 @@ pub struct OpenAgentShell {
     sidebar: Entity<SidebarView>,
     chat: Entity<ChatWorkspaceView>,
     inspector: Entity<InspectorViewPanel>,
-    settings_view: Entity<SettingsView>,
+    pub(super) settings_view: Entity<SettingsView>,
     palette: Entity<CommandPaletteView>,
 }
 
@@ -690,6 +696,7 @@ impl OpenAgentShell {
                             matcher: m,
                             command: c,
                             enabled: true,
+                            plugin_id: None,
                         });
                         this.save_store(cx);
                         this.sync_views(cx);
@@ -777,10 +784,11 @@ impl OpenAgentShell {
         let initial_state = initial_session
             .as_ref()
             .map_or(AgentExecutionState::Idle, |s| s.last_state);
-        let initial_perm = initial_session.as_ref().map_or(
-            store.data().settings.default_permission_mode,
-            |s| s.permission_mode,
-        );
+        let initial_perm = initial_session
+            .as_ref()
+            .map_or(store.data().settings.default_permission_mode, |s| {
+                s.permission_mode
+            });
 
         let mut this = Self {
             store,
@@ -801,6 +809,10 @@ impl OpenAgentShell {
             mcp_statuses: Vec::new(),
             mcp_pool,
             discovered_skills: Vec::new(),
+            catalog_entries: Vec::new(),
+            openai_marketplace_entries: Vec::new(),
+            plugin_prereqs: std::collections::BTreeMap::new(),
+            recent_hooks: Vec::new(),
             execution_state: initial_state,
             context_metrics: ContextMetrics::default(),
             store_notice: None,
@@ -845,6 +857,11 @@ impl OpenAgentShell {
         this.settings_view.update(cx, |v, cx| {
             v.set_memory_text(&global_mem, &project_mem, window, cx);
         });
+        let w_ext = cx.entity().downgrade();
+        this.settings_view.update(cx, |view, _| {
+            Self::wire_extension_callbacks(view, w_ext);
+        });
+        this.refresh_extensions_cache();
         this.rescan_skills(cx);
         this.sync_views(cx);
         let freehand_cfg = this.store.data().settings.freehand.clone();
@@ -868,7 +885,7 @@ impl OpenAgentShell {
         cx.notify();
     }
 
-    fn save_store(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_store(&mut self, cx: &mut Context<Self>) -> bool {
         if let Err(err) = self.store.save() {
             self.report_store_error(format!("Failed to save local store: {err}"), cx);
             return false;
@@ -949,6 +966,13 @@ impl OpenAgentShell {
             sections.push(skills_trimmed.to_owned());
         }
 
+        let catalog_prompt =
+            build_skills_catalog_prompt(&self.discovered_skills, MAX_SKILLS_CATALOG_CHARS);
+        let catalog_trimmed = catalog_prompt.trim();
+        if !catalog_trimmed.is_empty() {
+            sections.push(catalog_trimmed.to_owned());
+        }
+
         (!sections.is_empty()).then(|| sections.join("\n\n"))
     }
 
@@ -957,7 +981,10 @@ impl OpenAgentShell {
         let memory = self
             .build_memory_context(ws_path.as_deref())
             .unwrap_or_default();
-        let tool_schemas = serde_json::to_string(&tool_definitions_json()).unwrap_or_default();
+        let has_enabled_skills = self.discovered_skills.iter().any(|s| s.enabled);
+        let (ext_tools, _) =
+            build_extension_tool_definitions(&self.mcp_statuses, has_enabled_skills);
+        let tool_schemas = serde_json::to_string(&ext_tools).unwrap_or_default();
         let sid = self.active_session_id.as_ref();
         let transcript_raw = sid.and_then(|id| self.read_session_transcript(id));
         let provider_last_ctx = sid
@@ -1005,7 +1032,7 @@ impl OpenAgentShell {
             .collect()
     }
 
-    fn sync_views(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_views(&mut self, cx: &mut Context<Self>) {
         let configured = self.provider_configured();
         let active_model = self.active_session_model();
         let model_label = if active_model.is_empty() {
@@ -1101,14 +1128,7 @@ impl OpenAgentShell {
             panel.set_plugins_count(skills.iter().filter(|s| s.active).count(), cx);
         });
         self.settings_view.update(cx, |view, cx| {
-            view.set_data(
-                settings,
-                providers,
-                usage,
-                "2.0.0".to_owned(),
-                db_path,
-                cx,
-            );
+            view.set_data(settings, providers, usage, "2.0.0".to_owned(), db_path, cx);
             view.set_models(models, cx);
             view.set_allow_rules(allow_rules, cx);
             view.set_environment_tools(
@@ -1121,6 +1141,7 @@ impl OpenAgentShell {
             view.set_skills(skills, cx);
             view.set_hooks(hooks, cx);
         });
+        self.sync_extensions_view(cx);
         cx.notify();
     }
 
@@ -1131,9 +1152,7 @@ impl OpenAgentShell {
             id: sid.clone(),
             title: "New session".to_owned(),
             workspace_id: self.active_workspace_id.clone(),
-            workspace_path: self
-                .active_workspace_dir()
-                .map(|p| p.display().to_string()),
+            workspace_path: self.active_workspace_dir().map(|p| p.display().to_string()),
             branch: self.active_branch.clone(),
             env: ExecutionEnv::Local,
             model: self.store.data().settings.gateway.default_model.clone(),
@@ -1391,7 +1410,12 @@ impl OpenAgentShell {
     fn ensure_active_session(&mut self, title_hint: &str, cx: &mut Context<Self>) -> SessionId {
         if let Some(id) = self.active_session_id.clone() {
             let mut renamed = false;
-            if let Some(sess) = self.store.data_mut().sessions.iter_mut().find(|s| s.id == id)
+            if let Some(sess) = self
+                .store
+                .data_mut()
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id)
                 && sess.title == "New session"
             {
                 sess.title = short_title(title_hint);
@@ -1408,9 +1432,7 @@ impl OpenAgentShell {
             id: sid.clone(),
             title: short_title(title_hint),
             workspace_id: self.active_workspace_id.clone(),
-            workspace_path: self
-                .active_workspace_dir()
-                .map(|p| p.display().to_string()),
+            workspace_path: self.active_workspace_dir().map(|p| p.display().to_string()),
             branch: self.active_branch.clone(),
             env: ExecutionEnv::Local,
             model: self.store.data().settings.gateway.default_model.clone(),
@@ -1477,10 +1499,7 @@ impl OpenAgentShell {
                     }
                 },
                 Err(err) => {
-                    skipped_notes.push(format!(
-                        "Skipped attachment `{}` ({err}).",
-                        path.display()
-                    ));
+                    skipped_notes.push(format!("Skipped attachment `{}` ({err}).", path.display()));
                 }
             }
         }
@@ -1542,7 +1561,9 @@ impl OpenAgentShell {
             return;
         }
 
-        let api_key = self.secrets.get_key(provider.id.as_str(), &provider.base_url);
+        let api_key = self
+            .secrets
+            .get_key(provider.id.as_str(), &provider.base_url);
         let base_url = provider.base_url;
         let auth_mode = provider.auth_header_mode;
         let workspace_path = self.active_workspace_dir();
@@ -1627,6 +1648,7 @@ impl OpenAgentShell {
             run_id: Some(new_id("run")),
             context_window_limit,
             data_dir: Some(data_dir),
+            extensions: Some(self.build_freehand_extensions()),
         };
         std::thread::spawn(move || {
             run_freehand_turn(config, &executor, &event_tx, &perm_rx, &cancel_worker);
@@ -1721,7 +1743,11 @@ impl OpenAgentShell {
                 }
                 false
             }
-            AgentEvent::HookExecuted(_) => false,
+            AgentEvent::HookExecuted(rec) => {
+                self.recent_hooks.insert(0, rec);
+                self.recent_hooks.truncate(30);
+                false
+            }
             AgentEvent::MessageStart(msg) => {
                 if is_active {
                     self.active_messages.push(msg);
@@ -1790,8 +1816,7 @@ impl OpenAgentShell {
                 if let Some(msgs) = target
                     && let Some(msg) = msgs.iter_mut().find(|m| m.id == message_id)
                 {
-                    if let Some(existing) =
-                        msg.tool_calls.iter_mut().find(|tc| tc.id == record.id)
+                    if let Some(existing) = msg.tool_calls.iter_mut().find(|tc| tc.id == record.id)
                     {
                         *existing = record;
                     } else {
@@ -1829,9 +1854,7 @@ impl OpenAgentShell {
                 false
             }
             AgentEvent::WorkspaceMutated => {
-                if is_active
-                    && let Some(ws_path) = self.active_workspace_dir()
-                {
+                if is_active && let Some(ws_path) = self.active_workspace_dir() {
                     let git_status = read_git_status_full(&ws_path);
                     if git_status.is_repo && !git_status.branch.is_empty() {
                         self.active_branch = Some(git_status.branch);
@@ -2029,15 +2052,16 @@ impl OpenAgentShell {
             has_api_key: self.secrets.has_key(pid.as_str(), &base_url),
             masked_api_key: self.secrets.masked_key(pid.as_str(), &base_url),
         };
-        self.store
-            .data_mut()
-            .providers
-            .retain(|p| p.id != pid);
+        self.store.data_mut().providers.retain(|p| p.id != pid);
         self.store.data_mut().providers.insert(0, conn);
         self.save_store(cx);
         self.settings_view.update(cx, |v, cx| {
             v.clear_api_key_input(window, cx);
-            v.set_provider_status(Some("Saved provider. Fetching models...".to_owned()), true, cx);
+            v.set_provider_status(
+                Some("Saved provider. Fetching models...".to_owned()),
+                true,
+                cx,
+            );
         });
         self.sync_views(cx);
         self.fetch_models_for_provider(pid.as_str(), cx);
@@ -2074,8 +2098,7 @@ impl OpenAgentShell {
                         if this.store.data().settings.gateway.default_model.is_empty()
                             && let Some(first) = models.first()
                         {
-                            this.store.data_mut().settings.gateway.default_model =
-                                first.id.clone();
+                            this.store.data_mut().settings.gateway.default_model = first.id.clone();
                         }
                         this.store.data_mut().models = models;
                         this.save_store(cx);
@@ -2116,7 +2139,12 @@ impl OpenAgentShell {
     fn select_default_model(&mut self, model_id: &str, cx: &mut Context<Self>) {
         self.store.data_mut().settings.gateway.default_model = model_id.to_owned();
         if let Some(sid) = self.active_session_id.clone()
-            && let Some(sess) = self.store.data_mut().sessions.iter_mut().find(|s| s.id == sid)
+            && let Some(sess) = self
+                .store
+                .data_mut()
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == sid)
         {
             sess.model = model_id.to_owned();
         }
@@ -2149,7 +2177,7 @@ impl OpenAgentShell {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-            let _ = chat.update(cx, |view, cx| {
+            let () = chat.update(cx, |view, cx| {
                 view.add_attached_files(paths, cx);
             });
         })
@@ -2183,14 +2211,8 @@ impl OpenAgentShell {
                     .workspaces
                     .iter()
                     .find(|w| w.path == path_str)
-                    .map(|w| w.id.clone())
-                    .unwrap_or_else(|| WorkspaceId::new(new_id("ws")));
-                let exists = this
-                    .store
-                    .data()
-                    .workspaces
-                    .iter()
-                    .any(|w| w.id == ws_id);
+                    .map_or_else(|| WorkspaceId::new(new_id("ws")), |w| w.id.clone());
+                let exists = this.store.data().workspaces.iter().any(|w| w.id == ws_id);
                 if !exists {
                     this.store.data_mut().workspaces.insert(
                         0,
@@ -2231,12 +2253,7 @@ impl OpenAgentShell {
             .iter()
             .find(|w| w.path == path_str)
             .map_or_else(|| WorkspaceId::new(new_id("ws")), |w| w.id.clone());
-        let exists = self
-            .store
-            .data()
-            .workspaces
-            .iter()
-            .any(|w| w.id == ws_id);
+        let exists = self.store.data().workspaces.iter().any(|w| w.id == ws_id);
         if !exists {
             self.store.data_mut().workspaces.insert(
                 0,
@@ -2344,10 +2361,7 @@ impl OpenAgentShell {
         args_raw: String,
         cx: &mut Context<Self>,
     ) {
-        let args: Vec<String> = args_raw
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
+        let args: Vec<String> = args_raw.split_whitespace().map(str::to_owned).collect();
         let id = new_id("mcp");
         let cfg = McpServerConfig {
             id: id.clone(),
@@ -2356,9 +2370,14 @@ impl OpenAgentShell {
             command,
             args,
             env: std::collections::BTreeMap::new(),
+            headers: std::collections::BTreeMap::new(),
+            secret_env_refs: Vec::new(),
             url: String::new(),
             enabled: true,
             timeout_ms: 15_000,
+            plugin_id: None,
+            default_policy: openagent_protocol::ToolApprovalDefault::Ask,
+            cached_tools: Vec::new(),
         };
         self.store.data_mut().mcp_servers.insert(0, cfg);
         self.save_store(cx);
@@ -2366,7 +2385,7 @@ impl OpenAgentShell {
         self.probe_mcp_by_id(&id, cx);
     }
 
-    fn probe_mcp_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn probe_mcp_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(cfg) = self
             .store
             .data()
@@ -2385,6 +2404,8 @@ impl OpenAgentShell {
             state: McpConnectionState::Connecting,
             latency_ms: None,
             server_version: None,
+            protocol_version: None,
+            plugin_id: cfg.plugin_id.clone(),
             tools: Vec::new(),
             error: None,
         };
@@ -2395,16 +2416,27 @@ impl OpenAgentShell {
         });
         self.sync_views(cx);
 
+        let secret_snapshot = self.secrets.secret_snapshot();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let status = cx
                 .background_executor()
-                .spawn(async move { probe_mcp_server(&cfg) })
+                .spawn(async move { probe_mcp_server_with_secrets(&cfg, &secret_snapshot) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 let msg = format!("{}: {}", status.name, status.status);
+                if let Some(srv) = this
+                    .store
+                    .data_mut()
+                    .mcp_servers
+                    .iter_mut()
+                    .find(|s| s.id == status.id)
+                {
+                    srv.cached_tools.clone_from(&status.tools);
+                }
                 this.mcp_statuses.retain(|s| s.id != status.id);
                 this.mcp_statuses.push(status);
+                this.save_store(cx);
                 this.settings_view.update(cx, |v, cx| {
                     v.set_mcp_status_msg(Some(msg), cx);
                 });
@@ -2414,23 +2446,14 @@ impl OpenAgentShell {
         .detach();
     }
 
-    fn rescan_skills(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rescan_skills(&mut self, cx: &mut Context<Self>) {
         let root = self.active_workspace_dir();
-        let disabled: BTreeSet<String> = self
-            .store
-            .data()
-            .disabled_skills
-            .iter()
-            .cloned()
-            .collect();
-        let active: BTreeSet<String> = self
-            .store
-            .data()
-            .active_skills
-            .iter()
-            .cloned()
-            .collect();
-        self.discovered_skills = discover_skills(root.as_deref(), &disabled, &active);
+        let plugin_roots = enabled_plugin_skill_roots(&self.store);
+        let disabled: BTreeSet<String> =
+            self.store.data().disabled_skills.iter().cloned().collect();
+        let active: BTreeSet<String> = self.store.data().active_skills.iter().cloned().collect();
+        self.discovered_skills =
+            discover_all_skills(root.as_deref(), &plugin_roots, &disabled, &active);
         self.sync_views(cx);
     }
 
@@ -2448,8 +2471,7 @@ impl OpenAgentShell {
                 }
             }
         } else if !project.trim().is_empty() {
-            let err_msg =
-                "Open a project folder before saving workspace AGENTS.md.".to_owned();
+            let err_msg = "Open a project folder before saving workspace AGENTS.md.".to_owned();
             self.report_store_error(err_msg.clone(), cx);
             format!("Saved global memory; {err_msg}")
         } else if saved_global {
@@ -2469,9 +2491,7 @@ impl OpenAgentShell {
         label: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        let head = self
-            .active_workspace_dir()
-            .and_then(|p| head_short_sha(&p));
+        let head = self.active_workspace_dir().and_then(|p| head_short_sha(&p));
         let transcript_snapshot = self.read_session_transcript(sid);
         let session_usage = self
             .store
@@ -2493,9 +2513,9 @@ impl OpenAgentShell {
             transcript_snapshot: None,
             session_usage: SessionUsage::default(),
         };
-        if let Err(err) = self
-            .store
-            .add_checkpoint_with_snapshot(cp, transcript_snapshot, session_usage)
+        if let Err(err) =
+            self.store
+                .add_checkpoint_with_snapshot(cp, transcript_snapshot, session_usage)
         {
             self.report_store_error(format!("Failed to save checkpoint: {err}"), cx);
             return false;
@@ -2528,7 +2548,9 @@ impl OpenAgentShell {
                 Ok(v) => v,
                 Err(err) => {
                     self.report_store_error(
-                        format!("Cannot restore checkpoint: invalid transcript snapshot JSON: {err}"),
+                        format!(
+                            "Cannot restore checkpoint: invalid transcript snapshot JSON: {err}"
+                        ),
                         cx,
                     );
                     return;
@@ -2558,6 +2580,9 @@ impl OpenAgentShell {
 
         self.stop_streaming(cx);
 
+        let prev_transcript_bytes = prepared_transcript
+            .as_ref()
+            .and_then(|(path, _)| std::fs::read(path).ok().map(|b| (path.clone(), b)));
         if let Some((path, bytes)) = prepared_transcript
             && let Err(err) = atomic_write_file(&path, &bytes)
         {
@@ -2577,7 +2602,14 @@ impl OpenAgentShell {
             .sessions
             .iter()
             .find(|s| s.id == sid)
-            .map(|s| (s.usage.clone(), s.total_tokens, s.total_cost_usd, s.plan.clone()));
+            .map(|s| {
+                (
+                    s.usage.clone(),
+                    s.total_tokens,
+                    s.total_cost_usd,
+                    s.plan.clone(),
+                )
+            });
 
         if let Some(sess) = self
             .store
@@ -2589,9 +2621,12 @@ impl OpenAgentShell {
             sess.usage = cp.session_usage.clone();
             sess.total_tokens = cp.session_usage.total_tokens;
             sess.total_cost_usd = cp.session_usage.total_cost_usd;
-            sess.plan = cp.plan.clone();
+            sess.plan.clone_from(&cp.plan);
         }
         if !self.persist_messages(&sid, cp.messages.clone(), cx) {
+            if let Some((path, bytes)) = prev_transcript_bytes {
+                let _ = atomic_write_file(&path, &bytes);
+            }
             if let Some((usage, tokens, cost, plan)) = prev_session_state
                 && let Some(sess) = self
                     .store
@@ -2619,7 +2654,10 @@ impl OpenAgentShell {
 
     fn compact_active_context(&mut self, cx: &mut Context<Self>) {
         if self.streaming {
-            self.report_notice("Stop the active run before compacting context.".to_owned(), cx);
+            self.report_notice(
+                "Stop the active run before compacting context.".to_owned(),
+                cx,
+            );
             return;
         }
         if self.active_messages.len() <= 3 {
@@ -2727,7 +2765,10 @@ impl OpenAgentShell {
         match task.kind {
             AutomationKind::Prompt | AutomationKind::Command | _ => {
                 let prompt = if matches!(task.kind, AutomationKind::Command) {
-                    format!("Run `{}` and summarize the result accurately.", task.payload)
+                    format!(
+                        "Run `{}` and summarize the result accurately.",
+                        task.payload
+                    )
                 } else {
                     task.payload
                 };
@@ -2817,17 +2858,45 @@ impl OpenAgentShell {
             },
             PaletteItem {
                 id: "cfg-mcp".into(),
-                label: "Settings: MCP Runtime".into(),
+                label: "Settings: Plugins & MCP".into(),
                 group: "Settings".into(),
                 icon: IconName::Plug,
                 command: PaletteCommand::OpenMcp,
             },
             PaletteItem {
+                id: "cfg-openai-plugins".into(),
+                label: "Settings: OpenAI Plugins".into(),
+                group: "Settings".into(),
+                icon: IconName::Globe,
+                command: PaletteCommand::OpenOpenAiPlugins,
+            },
+            PaletteItem {
                 id: "cfg-skills".into(),
-                label: "Settings: Skills & Plugins".into(),
+                label: "Settings: Skills".into(),
                 group: "Settings".into(),
                 icon: IconName::Sparkles,
                 command: PaletteCommand::OpenSkills,
+            },
+            PaletteItem {
+                id: "ext-catalog".into(),
+                label: "Extensions: Browse Plugin Catalog".into(),
+                group: "Extensions".into(),
+                icon: IconName::Plug,
+                command: PaletteCommand::OpenPluginCatalog,
+            },
+            PaletteItem {
+                id: "ext-rescan-skills".into(),
+                label: "Extensions: Rescan Skills".into(),
+                group: "Extensions".into(),
+                icon: IconName::RefreshCw,
+                command: PaletteCommand::RescanSkills,
+            },
+            PaletteItem {
+                id: "ext-reconnect-mcp".into(),
+                label: "Extensions: Reconnect MCP Servers".into(),
+                group: "Extensions".into(),
+                icon: IconName::Plug,
+                command: PaletteCommand::ReconnectMcp,
             },
             PaletteItem {
                 id: "cfg-hooks".into(),
@@ -2896,7 +2965,18 @@ impl OpenAgentShell {
             }
             PaletteCommand::OpenProviders => self.open_settings(SettingsSection::Gateway, cx),
             PaletteCommand::OpenMcp => self.open_settings(SettingsSection::Mcp, cx),
+            PaletteCommand::OpenOpenAiPlugins => {
+                self.open_settings(SettingsSection::OpenAiPlugins, cx);
+            }
             PaletteCommand::OpenSkills => self.open_settings(SettingsSection::Skills, cx),
+            PaletteCommand::OpenPluginCatalog => {
+                self.settings_view.update(cx, |v, cx| {
+                    v.set_extensions_tab(openagent_feature_settings::ExtensionsTab::Catalog, cx);
+                });
+                self.open_settings(SettingsSection::Mcp, cx);
+            }
+            PaletteCommand::RescanSkills => self.rescan_skills(cx),
+            PaletteCommand::ReconnectMcp => self.reconnect_all_mcp(cx),
             PaletteCommand::OpenHooks => self.open_settings(SettingsSection::Hooks, cx),
             PaletteCommand::OpenMemory => self.open_settings(SettingsSection::Memory, cx),
             PaletteCommand::SelectSession(id) => {
@@ -3273,7 +3353,10 @@ impl Render for OpenAgentShell {
                                             .on_click(move |_, _, cx| {
                                                 if let Some(shell) = weak_mcp.upgrade() {
                                                     shell.update(cx, |this, cx| {
-                                                        this.open_settings(SettingsSection::Mcp, cx);
+                                                        this.open_settings(
+                                                            SettingsSection::Mcp,
+                                                            cx,
+                                                        );
                                                     });
                                                 }
                                             }),

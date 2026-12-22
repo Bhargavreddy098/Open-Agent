@@ -28,8 +28,7 @@ pub fn estimate_tokens(text: &str) -> u64 {
 #[must_use]
 pub fn estimate_request_overhead_tokens(system_prompt: &str, tool_definitions: &Value) -> u64 {
     let tool_tokens = serde_json::to_string(tool_definitions)
-        .map(|serialized| estimate_tokens(&serialized))
-        .unwrap_or(0);
+        .map_or(0, |serialized| estimate_tokens(&serialized));
     estimate_tokens(system_prompt).saturating_add(tool_tokens)
 }
 
@@ -77,38 +76,35 @@ pub fn compute_freehand_context_metrics(
     let tools_overhead = estimate_tokens(tool_schemas_json);
     let memory_tokens = estimate_tokens(memory_and_skills);
 
-    let (system_tokens, message_tokens, tool_tokens) = match transcript_json {
-        Some(raw) => match serde_json::from_str::<Value>(raw)
-            .ok()
-            .and_then(|value| value.as_array().cloned())
-        {
-            Some(items) => {
-                let (mut sys_tokens, msg_tokens, tool_tokens, sys_text) =
-                    estimate_transcript_tokens(&items);
-                let trimmed_mem = memory_and_skills.trim();
-                if !trimmed_mem.is_empty() && sys_text.contains(trimmed_mem) {
-                    sys_tokens = sys_tokens.saturating_sub(memory_tokens);
-                }
-                (
-                    sys_tokens.saturating_add(tools_overhead),
-                    msg_tokens,
-                    tool_tokens,
-                )
+    let (system_tokens, message_tokens, tool_tokens) = if let Some(raw) = transcript_json { match serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+    {
+        Some(items) => {
+            let (mut sys_tokens, msg_tokens, tool_tokens, sys_text) =
+                estimate_transcript_tokens(&items);
+            let trimmed_mem = memory_and_skills.trim();
+            if !trimmed_mem.is_empty() && sys_text.contains(trimmed_mem) {
+                sys_tokens = sys_tokens.saturating_sub(memory_tokens);
             }
-            None => (
-                estimate_tokens(system_prompt).saturating_add(tools_overhead),
-                estimate_tokens(raw),
-                0,
-            ),
-        },
-        None => {
-            let (msg_tokens, tool_tokens) = estimate_chat_messages_tokens(messages);
             (
-                estimate_tokens(system_prompt).saturating_add(tools_overhead),
+                sys_tokens.saturating_add(tools_overhead),
                 msg_tokens,
                 tool_tokens,
             )
         }
+        None => (
+            estimate_tokens(system_prompt).saturating_add(tools_overhead),
+            estimate_tokens(raw),
+            0,
+        ),
+    } } else {
+        let (msg_tokens, tool_tokens) = estimate_chat_messages_tokens(messages);
+        (
+            estimate_tokens(system_prompt).saturating_add(tools_overhead),
+            msg_tokens,
+            tool_tokens,
+        )
     };
 
     let mut metrics = ContextMetrics {
@@ -160,8 +156,7 @@ fn estimate_transcript_tokens(messages: &[Value]) -> (u64, u64, u64, String) {
 
     for message in messages {
         let serialized_tokens = serde_json::to_string(message)
-            .map(|s| estimate_tokens(&s))
-            .unwrap_or(0);
+            .map_or(0, |s| estimate_tokens(&s));
         match msg_role(message) {
             Some("system") => {
                 sys_tokens = sys_tokens.saturating_add(serialized_tokens);
@@ -723,10 +718,7 @@ impl SummaryAccumulator {
             "({removed_count} earlier message(s) compacted to preserve context window.)"
         );
 
-        let objective = self
-            .original_objective
-            .into_iter()
-            .collect::<Vec<String>>();
+        let objective = self.original_objective.into_iter().collect::<Vec<String>>();
         write_section(&mut out, "Original User Objective", &objective);
         write_section(
             &mut out,
@@ -898,7 +890,7 @@ fn extract_file_path_token(token: &str) -> Option<String> {
         })
         .map_or(trimmed, |(left, _)| left);
     let cleaned = stripped
-        .trim_end_matches(|ch: char| matches!(ch, '.' | ':' | ',' | ';'))
+        .trim_end_matches(['.', ':', ',', ';'])
         .replace('\\', "/");
     let cleaned = cleaned.strip_prefix("./").unwrap_or(&cleaned);
     if cleaned.len() < 3 || !cleaned.chars().any(|c| c.is_ascii_alphanumeric()) {
@@ -1053,10 +1045,7 @@ pub fn compact_messages(
                 objective = Some(truncate_chars(&collapsed, MAX_OBJECTIVE_CHARS));
             }
             if entries.len() < MAX_PLAN_ITEMS {
-                entries.push(format!(
-                    "- **{role}**: {}",
-                    truncate_chars(&collapsed, 240)
-                ));
+                entries.push(format!("- **{role}**: {}", truncate_chars(&collapsed, 240)));
             }
         }
         if let Some(err) = &msg.error {
@@ -1180,7 +1169,10 @@ mod tests {
         let sys = "system prompt";
         let tool_defs = tool_definitions_json();
         let expected_overhead = estimate_request_overhead_tokens(sys, &tool_defs);
-        assert_ne!(expected_overhead, estimate_tokens(sys).saturating_add(1_400));
+        assert_ne!(
+            expected_overhead,
+            estimate_tokens(sys).saturating_add(1_400)
+        );
 
         let metrics = compute_context_metrics(sys, "memory", &[], 64_000);
         assert_eq!(metrics.system_tokens, expected_overhead);

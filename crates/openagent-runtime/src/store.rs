@@ -2,9 +2,9 @@
 //! masked provider entries, discovered models, allow rules, and usage stats.
 
 use openagent_protocol::{
-    AgentExecutionState, AppSettings, AutomationTask, ChatMessage, HookConfig, McpServerConfig,
-    ModelConfig, ProviderConnection, Session, SessionCheckpoint, SessionUsage, SubagentStatus,
-    UsageSummary, Workspace,
+    AgentExecutionState, AppSettings, AutomationTask, ChatMessage, HookConfig, InstalledPlugin,
+    McpServerConfig, ModelConfig, PluginPermissionPolicy, ProviderConnection, Session,
+    SessionCheckpoint, SessionUsage, SubagentStatus, UsageSummary, Workspace,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -285,6 +285,12 @@ pub struct PersistedData {
     /// Configured lifecycle shell hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
+    /// Installed plugin records managed under `<data_dir>/plugins/`.
+    #[serde(default)]
+    pub installed_plugins: Vec<InstalledPlugin>,
+    /// Per-plugin permission policies keyed by plugin ID.
+    #[serde(default)]
+    pub plugin_permissions: BTreeMap<String, PluginPermissionPolicy>,
     /// Saved session checkpoints for rollback and recovery.
     #[serde(default)]
     pub checkpoints: Vec<SessionCheckpoint>,
@@ -317,6 +323,8 @@ impl LocalStore {
             ));
         }
         let path = data_dir.join(STORE_FILE);
+        let span = tracing::info_span!("store_load", path = %path.display());
+        let _span_guard = span.enter();
         let data = if path.exists() {
             match std::fs::read_to_string(&path) {
                 Ok(text) => match serde_json::from_str::<PersistedData>(&text) {
@@ -348,6 +356,7 @@ impl LocalStore {
         } else {
             PersistedData::default()
         };
+        tracing::info!(warnings = startup_warnings.len(), "store loaded");
 
         Self {
             data_dir,
@@ -439,8 +448,14 @@ impl LocalStore {
     ///
     /// Returns an error if serialization or atomic file replacement fails.
     pub fn save(&self) -> Result<(), String> {
+        let span = tracing::debug_span!("store_save", path = %self.path.display());
+        let _span_guard = span.enter();
         let json = serde_json::to_string_pretty(&self.data).map_err(|e| e.to_string())?;
-        atomic_write_file(&self.path, json.as_bytes())
+        let result = atomic_write_file(&self.path, json.as_bytes());
+        if let Err(err) = &result {
+            tracing::warn!("store save failed: {err}");
+        }
+        result
     }
 
     /// Returns messages stored for `session_id`.
@@ -462,9 +477,7 @@ impl LocalStore {
         session_id: &str,
         messages: Vec<ChatMessage>,
     ) -> Result<(), String> {
-        self.data
-            .messages
-            .insert(session_id.to_owned(), messages);
+        self.data.messages.insert(session_id.to_owned(), messages);
         self.save()
     }
 
@@ -662,6 +675,8 @@ impl LocalStore {
     ///
     /// Persists changes if any state was modified and returns all warnings/notices.
     pub fn reconcile_on_startup(&mut self) -> Vec<String> {
+        let span = tracing::info_span!("recovery_reconcile");
+        let _span_guard = span.enter();
         let mut warnings = Vec::new();
         let mut mutated = false;
 
@@ -680,14 +695,16 @@ impl LocalStore {
         let known_ids: BTreeSet<&str> = self.data.sessions.iter().map(|s| s.id.as_str()).collect();
         warnings.extend(collect_orphaned_freehand_dirs(&self.data_dir, &known_ids));
 
-        if mutated
-            && let Err(err) = self.save()
-        {
+        if mutated && let Err(err) = self.save() {
             warnings.push(format!(
                 "Failed to save startup reconciliation changes: {err}"
             ));
         }
-
+        tracing::info!(
+            mutated,
+            warnings = warnings.len(),
+            "startup reconciliation finished"
+        );
         warnings
     }
 }
@@ -785,20 +802,110 @@ mod tests {
     fn atomic_write_file_writes_valid_json_without_leftover_tmp() -> Result<(), String> {
         let dir = TempDirGuard::new("atomic")?;
         let target = dir.path().join("store.json");
-        let payload = serde_json::to_vec_pretty(&PersistedData::default())
-            .map_err(|e| e.to_string())?;
+        let payload =
+            serde_json::to_vec_pretty(&PersistedData::default()).map_err(|e| e.to_string())?;
 
         atomic_write_file(&target, &payload)?;
 
         let written = std::fs::read_to_string(&target).map_err(|e| e.to_string())?;
-        let _parsed: PersistedData =
-            serde_json::from_str(&written).map_err(|e| e.to_string())?;
+        let _parsed: PersistedData = serde_json::from_str(&written).map_err(|e| e.to_string())?;
 
         let entries = std::fs::read_dir(dir.path()).map_err(|e| e.to_string())?;
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             assert!(!name.ends_with(".tmp"), "leftover temp file found: {name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_store_without_extension_fields_deserializes_and_roundtrips() -> Result<(), String> {
+        use openagent_protocol::{
+            CredentialSpec, InstalledPlugin, PluginPermissionPolicy, PluginSource,
+            ToolApprovalDefault,
+        };
+        let legacy = r#"{
+            "mcpServers": [
+                {
+                    "id": "mcp_old",
+                    "name": "Legacy MCP",
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": ["srv.js"],
+                    "enabled": true
+                }
+            ],
+            "disabledSkills": ["old-skill"],
+            "activeSkills": [],
+            "hooks": [
+                {
+                    "id": "h_old",
+                    "name": "Old Hook",
+                    "trigger": "post_tool_use",
+                    "command": "echo hi",
+                    "enabled": true
+                }
+            ]
+        }"#;
+        let mut parsed: PersistedData = serde_json::from_str(legacy).map_err(|e| e.to_string())?;
+        assert_eq!(parsed.mcp_servers.len(), 1);
+        assert_eq!(
+            parsed.mcp_servers[0].default_policy,
+            ToolApprovalDefault::Ask
+        );
+        assert!(parsed.mcp_servers[0].plugin_id.is_none());
+        assert_eq!(
+            parsed.installed_plugins,
+            [] as [openagent_protocol::InstalledPlugin; 0]
+        );
+        assert!(parsed.plugin_permissions.is_empty());
+        assert!(parsed.hooks[0].plugin_id.is_none());
+
+        parsed.installed_plugins.push(InstalledPlugin {
+            id: "github".to_owned(),
+            name: "GitHub".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "GitHub integration".to_owned(),
+            category: "GitHub".to_owned(),
+            author: "OpenAgent".to_owned(),
+            license: "MIT".to_owned(),
+            repository: String::new(),
+            source: PluginSource::Catalog {
+                catalog_id: "github".to_owned(),
+            },
+            install_path: "/plugins/github".to_owned(),
+            enabled: true,
+            installed_at: 100,
+            updated_at: 100,
+            mcp_server_ids: vec!["github__api".to_owned()],
+            skill_ids: Vec::new(),
+            hook_ids: Vec::new(),
+            credentials: vec![CredentialSpec {
+                env_var: "GITHUB_PERSONAL_ACCESS_TOKEN".to_owned(),
+                label: "GitHub Token".to_owned(),
+                description: "PAT".to_owned(),
+                required: true,
+                secret: true,
+            }],
+        });
+        parsed.plugin_permissions.insert(
+            "github".to_owned(),
+            PluginPermissionPolicy {
+                default_mcp_policy: ToolApprovalDefault::Ask,
+                allowed_tools: vec!["list_issues".to_owned()],
+                denied_tools: Vec::new(),
+                allow_network: true,
+                allow_shell_hooks: false,
+            },
+        );
+        let encoded = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+        let redecoded: PersistedData = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+        assert_eq!(redecoded.installed_plugins.len(), 1);
+        assert_eq!(redecoded.installed_plugins[0].id, "github");
+        assert_eq!(
+            redecoded.plugin_permissions["github"].allowed_tools,
+            vec!["list_issues".to_owned()]
+        );
         Ok(())
     }
 
@@ -812,7 +919,10 @@ mod tests {
         std::fs::write(&keep_file, "safe").map_err(|e| e.to_string())?;
 
         let mut store = LocalStore::open(data_dir.clone());
-        store.data_mut().sessions.push(sample_session("sess_ok", "OK"));
+        store
+            .data_mut()
+            .sessions
+            .push(sample_session("sess_ok", "OK"));
         store.set_messages(
             "sess_ok",
             vec![ChatMessage {
@@ -858,9 +968,18 @@ mod tests {
         let removed = store.delete_session_with_files("sess_ok")?;
         assert!(removed);
         assert!(!sess_dir.exists());
-        assert!(store.data().sessions.is_empty());
-        assert!(store.messages_for("sess_ok").is_empty());
-        assert!(store.checkpoints_for("sess_ok").is_empty());
+        assert_eq!(
+            store.data().sessions,
+            [] as [openagent_protocol::Session; 0]
+        );
+        assert_eq!(
+            store.messages_for("sess_ok"),
+            [] as [openagent_protocol::ChatMessage; 0]
+        );
+        assert_eq!(
+            store.checkpoints_for("sess_ok"),
+            [] as [openagent_protocol::SessionCheckpoint; 0]
+        );
         assert!(keep_file.exists());
         Ok(())
     }
@@ -975,7 +1094,10 @@ mod tests {
         let mut store = LocalStore::open(root.path().to_path_buf());
         let warnings = store.take_startup_warnings();
         assert_eq!(warnings.len(), 1);
-        assert!(store.take_startup_warnings().is_empty());
+        assert_eq!(
+            store.take_startup_warnings(),
+            [] as [std::string::String; 0]
+        );
 
         let mut found_backup = false;
         let entries = std::fs::read_dir(root.path()).map_err(|e| e.to_string())?;
@@ -993,7 +1115,10 @@ mod tests {
     fn session_crud_updates_and_rejects_empty_title() -> Result<(), String> {
         let root = TempDirGuard::new("crud")?;
         let mut store = LocalStore::open(root.path().to_path_buf());
-        store.data_mut().sessions.push(sample_session("sess_crud", "Initial"));
+        store
+            .data_mut()
+            .sessions
+            .push(sample_session("sess_crud", "Initial"));
         store.save()?;
 
         assert!(store.rename_session("sess_crud", "   ").is_err());

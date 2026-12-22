@@ -12,11 +12,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use openagent_protocol::{
-    AppSettings, BuiltinToolInfo, FreehandConfig, HookConfig, McpConnectionState,
-    McpServerConfig, McpServerStatus, ModelConfig, PermissionMode, ProviderConnection,
-    SettingsSection, SkillInfo, ThemeAppearance, UsageSummary,
+    AppSettings, BuiltinToolInfo, FreehandConfig, HookConfig, McpServerConfig, McpServerStatus,
+    ModelConfig, PermissionMode, ProviderConnection, SettingsSection, SkillInfo, ThemeAppearance,
+    UsageSummary,
 };
-use openagent_theme::{format_duration_ms, format_tokens, pulse_dot};
+use openagent_theme::format_tokens;
 use std::rc::Rc;
 
 const SHORTCUTS: &[(&str, &str)] = &[
@@ -43,6 +43,7 @@ fn section_icon(section: SettingsSection) -> IconName {
         SettingsSection::Permissions => IconName::Shield,
         SettingsSection::Environment => IconName::Terminal,
         SettingsSection::Mcp => IconName::Plug,
+        SettingsSection::OpenAiPlugins => IconName::Globe,
         SettingsSection::Skills => IconName::Sparkles,
         SettingsSection::Hooks => IconName::Webhook,
         SettingsSection::Memory => IconName::BookOpen,
@@ -75,7 +76,11 @@ fn black_checkbox(
         .bg(if checked { primary } else { bg })
         .cursor(CursorStyle::PointingHand)
         .when(checked, |box_el| {
-            box_el.child(Icon::new(IconName::Check).size(px(12.)).text_color(primary_fg))
+            box_el.child(
+                Icon::new(IconName::Check)
+                    .size(px(12.))
+                    .text_color(primary_fg),
+            )
         })
         .on_click(cx.listener(move |this, _, window, cx| {
             on_toggle(this, window, cx);
@@ -114,10 +119,11 @@ pub struct SettingsView {
     models: Vec<ModelConfig>,
     allow_rules: Vec<String>,
     tools: Vec<BuiltinToolInfo>,
-    mcp_servers: Vec<McpServerConfig>,
-    mcp_statuses: Vec<McpServerStatus>,
-    skills: Vec<SkillInfo>,
+    pub(crate) mcp_servers: Vec<McpServerConfig>,
+    pub(crate) mcp_statuses: Vec<McpServerStatus>,
+    pub(crate) skills: Vec<SkillInfo>,
     hooks: Vec<HookConfig>,
+    pub(crate) extensions: crate::extensions_view::ExtensionsState,
     workspace_agents_md: String,
     project_memory_dirty: bool,
     rg_available: bool,
@@ -127,7 +133,7 @@ pub struct SettingsView {
     app_version: String,
     dpapi_active: bool,
     provider_status: Option<String>,
-    mcp_status_msg: Option<String>,
+    pub(crate) mcp_status_msg: Option<String>,
     memory_status_msg: Option<String>,
     fetching_models: bool,
     model_filter: String,
@@ -135,9 +141,9 @@ pub struct SettingsView {
     provider_base_url: Entity<InputState>,
     provider_api_key: Entity<InputState>,
     model_search_input: Entity<InputState>,
-    mcp_name_input: Entity<InputState>,
-    mcp_command_input: Entity<InputState>,
-    mcp_args_input: Entity<InputState>,
+    pub(crate) mcp_name_input: Entity<InputState>,
+    pub(crate) mcp_command_input: Entity<InputState>,
+    pub(crate) mcp_args_input: Entity<InputState>,
     hook_name_input: Entity<InputState>,
     hook_command_input: Entity<InputState>,
     hook_matcher_input: Entity<InputState>,
@@ -158,13 +164,13 @@ pub struct SettingsView {
     on_select_model: Option<StrCallback>,
     on_settings_change: Option<SettingsCallback>,
     on_remove_allow_rule: Option<StrCallback>,
-    on_add_mcp: Option<SaveProviderCallback>,
-    on_probe_mcp: Option<StrCallback>,
-    on_toggle_mcp: Option<StrCallback>,
-    on_delete_mcp: Option<StrCallback>,
-    on_toggle_skill: Option<StrCallback>,
-    on_activate_skill: Option<StrCallback>,
-    on_refresh_skills: Option<BackCallback>,
+    pub(crate) on_add_mcp: Option<SaveProviderCallback>,
+    pub(crate) on_probe_mcp: Option<StrCallback>,
+    pub(crate) on_toggle_mcp: Option<StrCallback>,
+    pub(crate) on_delete_mcp: Option<StrCallback>,
+    pub(crate) on_toggle_skill: Option<StrCallback>,
+    pub(crate) on_activate_skill: Option<StrCallback>,
+    pub(crate) on_refresh_skills: Option<BackCallback>,
     on_add_hook: Option<SaveProviderCallback>,
     on_toggle_hook: Option<StrCallback>,
     on_delete_hook: Option<StrCallback>,
@@ -175,8 +181,9 @@ pub struct SettingsView {
 impl SettingsView {
     /// Creates a new settings screen bound to the given window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let provider_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. OpenRouter, DeepSeek, Bifrost"));
+        let provider_name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("e.g. OpenRouter, DeepSeek, Bifrost")
+        });
         let provider_base_url =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://openrouter.ai/api/v1"));
         let provider_api_key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-or-v1-..."));
@@ -187,14 +194,16 @@ impl SettingsView {
         let mcp_command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. npx or bunx"));
         let mcp_args_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("e.g. -y @modelcontextprotocol/server-filesystem .")
+            InputState::new(window, cx)
+                .placeholder("e.g. -y @modelcontextprotocol/server-filesystem .")
         });
         let hook_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Format after edit"));
         let hook_command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. cargo fmt --check"));
-        let hook_matcher_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Tool matcher (optional, e.g. bash)"));
+        let hook_matcher_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Tool matcher (optional, e.g. bash)")
+        });
         let global_memory_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Persistent preferences applied to all sessions...")
@@ -206,12 +215,8 @@ impl SettingsView {
                 .auto_grow(5, 14)
         });
         let freehand = FreehandConfig::default();
-        let freehand_timeout_input = input_with_value(
-            window,
-            cx,
-            freehand.default_timeout_secs.to_string(),
-            "120",
-        );
+        let freehand_timeout_input =
+            input_with_value(window, cx, freehand.default_timeout_secs.to_string(), "120");
         let freehand_max_tokens_input = input_with_value(
             window,
             cx,
@@ -227,30 +232,18 @@ impl SettingsView {
                 .unwrap_or_default(),
             "Optional, e.g. 0.50",
         );
-        let freehand_input_price_input = input_with_value(
-            window,
-            cx,
-            freehand.input_usd_per_mtok.to_string(),
-            "0.0",
-        );
+        let freehand_input_price_input =
+            input_with_value(window, cx, freehand.input_usd_per_mtok.to_string(), "0.0");
         let freehand_cached_price_input = input_with_value(
             window,
             cx,
             freehand.cached_input_usd_per_mtok.to_string(),
             "0.0",
         );
-        let freehand_output_price_input = input_with_value(
-            window,
-            cx,
-            freehand.output_usd_per_mtok.to_string(),
-            "0.0",
-        );
-        let freehand_max_output_input = input_with_value(
-            window,
-            cx,
-            freehand.max_output_bytes.to_string(),
-            "524288",
-        );
+        let freehand_output_price_input =
+            input_with_value(window, cx, freehand.output_usd_per_mtok.to_string(), "0.0");
+        let freehand_max_output_input =
+            input_with_value(window, cx, freehand.max_output_bytes.to_string(), "524288");
 
         let name_sub = cx.subscribe_in(&provider_name, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -264,8 +257,10 @@ impl SettingsView {
                     cx.notify();
                 }
             });
-        let freehand_timeout_sub =
-            cx.subscribe_in(&freehand_timeout_input, window, |this, state, event, window, cx| {
+        let freehand_timeout_sub = cx.subscribe_in(
+            &freehand_timeout_input,
+            window,
+            |this, state, event, window, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(parsed) = state.read(cx).value().trim().parse::<u64>()
                 {
@@ -273,7 +268,8 @@ impl SettingsView {
                     this.emit_settings(window, cx);
                     cx.notify();
                 }
-            });
+            },
+        );
         let freehand_max_tokens_sub = cx.subscribe_in(
             &freehand_max_tokens_input,
             window,
@@ -287,8 +283,10 @@ impl SettingsView {
                 }
             },
         );
-        let freehand_max_cost_sub =
-            cx.subscribe_in(&freehand_max_cost_input, window, |this, state, event, window, cx| {
+        let freehand_max_cost_sub = cx.subscribe_in(
+            &freehand_max_cost_input,
+            window,
+            |this, state, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let raw = state.read(cx).value().trim().to_owned();
                     let next = if raw.is_empty() {
@@ -305,9 +303,12 @@ impl SettingsView {
                         cx.notify();
                     }
                 }
-            });
-        let freehand_input_price_sub =
-            cx.subscribe_in(&freehand_input_price_input, window, |this, state, event, window, cx| {
+            },
+        );
+        let freehand_input_price_sub = cx.subscribe_in(
+            &freehand_input_price_input,
+            window,
+            |this, state, event, window, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(parsed) = state.read(cx).value().trim().parse::<f64>()
                     && parsed >= 0.0
@@ -316,7 +317,8 @@ impl SettingsView {
                     this.emit_settings(window, cx);
                     cx.notify();
                 }
-            });
+            },
+        );
         let freehand_cached_price_sub = cx.subscribe_in(
             &freehand_cached_price_input,
             window,
@@ -331,8 +333,10 @@ impl SettingsView {
                 }
             },
         );
-        let freehand_output_price_sub =
-            cx.subscribe_in(&freehand_output_price_input, window, |this, state, event, window, cx| {
+        let freehand_output_price_sub = cx.subscribe_in(
+            &freehand_output_price_input,
+            window,
+            |this, state, event, window, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(parsed) = state.read(cx).value().trim().parse::<f64>()
                     && parsed >= 0.0
@@ -341,9 +345,12 @@ impl SettingsView {
                     this.emit_settings(window, cx);
                     cx.notify();
                 }
-            });
-        let freehand_max_output_sub =
-            cx.subscribe_in(&freehand_max_output_input, window, |this, state, event, window, cx| {
+            },
+        );
+        let freehand_max_output_sub = cx.subscribe_in(
+            &freehand_max_output_input,
+            window,
+            |this, state, event, window, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(parsed) = state.read(cx).value().trim().parse::<usize>()
                 {
@@ -351,7 +358,22 @@ impl SettingsView {
                     this.emit_settings(window, cx);
                     cx.notify();
                 }
-            });
+            },
+        );
+
+        let (extensions, mut ext_subs) = crate::extensions_view::ExtensionsState::new(window, cx);
+        let mut subscriptions = vec![
+            name_sub,
+            model_search_sub,
+            freehand_timeout_sub,
+            freehand_max_tokens_sub,
+            freehand_max_cost_sub,
+            freehand_input_price_sub,
+            freehand_cached_price_sub,
+            freehand_output_price_sub,
+            freehand_max_output_sub,
+        ];
+        subscriptions.append(&mut ext_subs);
 
         Self {
             active_section: SettingsSection::General,
@@ -364,6 +386,7 @@ impl SettingsView {
             mcp_statuses: Vec::new(),
             skills: Vec::new(),
             hooks: Vec::new(),
+            extensions,
             workspace_agents_md: String::new(),
             project_memory_dirty: false,
             rg_available: false,
@@ -415,17 +438,7 @@ impl SettingsView {
             on_toggle_hook: None,
             on_delete_hook: None,
             on_save_memory: None,
-            _subscriptions: vec![
-                name_sub,
-                model_search_sub,
-                freehand_timeout_sub,
-                freehand_max_tokens_sub,
-                freehand_max_cost_sub,
-                freehand_input_price_sub,
-                freehand_cached_price_sub,
-                freehand_output_price_sub,
-                freehand_max_output_sub,
-            ],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -583,18 +596,12 @@ impl SettingsView {
     }
 
     /// Registers callback invoked when re-fetching models for a saved provider.
-    pub fn set_on_fetch_models(
-        &mut self,
-        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) {
+    pub fn set_on_fetch_models(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
         self.on_fetch_models = Some(Rc::new(handler));
     }
 
     /// Registers callback invoked when selecting a default model.
-    pub fn set_on_select_model(
-        &mut self,
-        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) {
+    pub fn set_on_select_model(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
         self.on_select_model = Some(Rc::new(handler));
     }
 
@@ -755,7 +762,7 @@ impl SettingsView {
         }
     }
 
-    fn section_header(
+    pub(crate) fn section_header(
         title: impl Into<SharedString>,
         subtitle: Option<&'static str>,
         cx: &Context<Self>,
@@ -842,12 +849,15 @@ impl SettingsView {
                     })),
             )
             .child(
-                div().text_size(px(11.5)).text_color(muted_fg).child(format!(
-                    "{} requests · {} input · {} output",
-                    self.usage.total_requests,
-                    format_tokens(self.usage.total_input_tokens),
-                    format_tokens(self.usage.total_output_tokens)
-                )),
+                div()
+                    .text_size(px(11.5))
+                    .text_color(muted_fg)
+                    .child(format!(
+                        "{} requests · {} input · {} output",
+                        self.usage.total_requests,
+                        format_tokens(self.usage.total_input_tokens),
+                        format_tokens(self.usage.total_output_tokens)
+                    )),
             )
     }
 
@@ -1821,422 +1831,19 @@ impl SettingsView {
                         ),
                 )
                 .into_any_element(),
-            SettingsSection::Mcp => {
-                let on_add = self.on_add_mcp.clone();
-                let on_probe = self.on_probe_mcp.clone();
-                let on_toggle = self.on_toggle_mcp.clone();
-                let on_del = self.on_delete_mcp.clone();
-                let success = cx.theme().colors.success;
-                let danger = cx.theme().colors.danger;
-                let warning = cx.theme().colors.warning;
-
-                v_flex()
-                    .gap_5()
-                    .child(Self::section_header(
-                        "MCP Runtime",
-                        Some("Connect local stdio Model Context Protocol servers, run live handshakes, and expose discovered tools to the agent."),
-                        cx,
-                    ))
-                    .child(
-                        v_flex()
-                            .p_4()
-                            .gap_3()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(bg)
-                            .child(
-                                Form::new()
-                                    .child(Field::new().label("Server name").child(Input::new(&self.mcp_name_input)))
-                                    .child(Field::new().label("Command").child(Input::new(&self.mcp_command_input)))
-                                    .child(Field::new().label("Arguments (space separated)").child(Input::new(&self.mcp_args_input)))
-                                    .footer(
-                                        div()
-                                            .id("settings-add-mcp")
-                                            .px_4()
-                                            .py_1p5()
-                                            .rounded_full()
-                                            .bg(primary)
-                                            .text_color(primary_fg)
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .cursor(CursorStyle::PointingHand)
-                                            .child("Add & Handshake")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                let name = this.mcp_name_input.read(cx).value().trim().to_owned();
-                                                let cmd = this.mcp_command_input.read(cx).value().trim().to_owned();
-                                                let args = this.mcp_args_input.read(cx).value().trim().to_owned();
-                                                if name.is_empty() || cmd.is_empty() {
-                                                    this.mcp_status_msg = Some("Enter server name and command.".to_owned());
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                                this.mcp_name_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                                this.mcp_command_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                                this.mcp_args_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                                if let Some(cb) = on_add.clone() {
-                                                    window.defer(cx, move |window, cx| {
-                                                        cb(&name, &cmd, &args, window, cx);
-                                                    });
-                                                }
-                                            })),
-                                    ),
-                            )
-                            .when_some(self.mcp_status_msg.clone(), |col, msg| {
-                                col.child(
-                                    div()
-                                        .p_2()
-                                        .rounded(px(6.))
-                                        .bg(muted)
-                                        .text_size(px(12.))
-                                        .text_color(fg)
-                                        .child(msg),
-                                )
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .p_4()
-                            .gap_2p5()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(bg)
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(fg)
-                                    .child(format!("Configured Servers ({})", self.mcp_servers.len())),
-                            )
-                            .when(self.mcp_servers.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(muted_fg)
-                                        .child("No MCP servers configured yet."),
-                                )
-                            })
-                            .children(self.mcp_servers.iter().map(|srv| {
-                                let status_opt = self.mcp_statuses.iter().find(|s| s.id == srv.id);
-                                let state = status_opt.map_or(McpConnectionState::Disconnected, |s| s.state);
-                                let (dot_color, is_pulsing) = match state {
-                                    McpConnectionState::Connected => (success, false),
-                                    McpConnectionState::Connecting => (warning, true),
-                                    McpConnectionState::Error => (danger, false),
-                                    McpConnectionState::Disconnected | _ => (muted_fg, false),
-                                };
-                                let sid_probe = srv.id.clone();
-                                let sid_toggle = srv.id.clone();
-                                let sid_del = srv.id.clone();
-                                let cb_probe = on_probe.clone();
-                                let cb_toggle = on_toggle.clone();
-                                let cb_del = on_del.clone();
-
-                                v_flex()
-                                    .p_3()
-                                    .gap_1p5()
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(muted.opacity(0.35))
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .min_w_0()
-                                                    .child(pulse_dot(
-                                                        format!("mcp-cfg-dot-{}", srv.id),
-                                                        dot_color,
-                                                        7.,
-                                                        is_pulsing,
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(fg)
-                                                            .child(srv.name.clone()),
-                                                    )
-                                                    .when_some(
-                                                        status_opt.and_then(|s| s.latency_ms),
-                                                        |r, ms| {
-                                                            r.child(
-                                                                div()
-                                                                    .text_size(px(10.5))
-                                                                    .text_color(muted_fg)
-                                                                    .child(format_duration_ms(ms)),
-                                                            )
-                                                        },
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap_1p5()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .id(ElementId::from(format!("mcp-probe-{}", srv.id)))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded(px(5.))
-                                                            .border_1()
-                                                            .border_color(border)
-                                                            .text_size(px(11.))
-                                                            .text_color(fg)
-                                                            .cursor(CursorStyle::PointingHand)
-                                                            .hover(move |s| s.bg(hover_bg))
-                                                            .child("Handshake")
-                                                            .on_click(move |_, window, cx| {
-                                                                if let Some(cb) = &cb_probe {
-                                                                    cb(&sid_probe, window, cx);
-                                                                }
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(ElementId::from(format!("mcp-toggle-{}", srv.id)))
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded(px(5.))
-                                                            .border_1()
-                                                            .border_color(border)
-                                                            .text_size(px(11.))
-                                                            .text_color(muted_fg)
-                                                            .cursor(CursorStyle::PointingHand)
-                                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                                            .child(if srv.enabled { "Disable" } else { "Enable" })
-                                                            .on_click(move |_, window, cx| {
-                                                                if let Some(cb) = &cb_toggle {
-                                                                    cb(&sid_toggle, window, cx);
-                                                                }
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(ElementId::from(format!("mcp-del-{}", srv.id)))
-                                                            .p_1()
-                                                            .rounded(px(5.))
-                                                            .cursor(CursorStyle::PointingHand)
-                                                            .text_color(muted_fg)
-                                                            .hover(move |s| s.bg(hover_bg).text_color(danger))
-                                                            .child(Icon::new(IconName::Trash).size(px(12.)))
-                                                            .on_click(move |_, window, cx| {
-                                                                if let Some(cb) = &cb_del {
-                                                                    cb(&sid_del, window, cx);
-                                                                }
-                                                            }),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(muted_fg)
-                                            .child(format!("{} {}", srv.command, srv.args.join(" "))),
-                                    )
-                                    .when_some(status_opt.and_then(|s| s.error.clone()), |col, err| {
-                                        col.child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(danger)
-                                                .child(err),
-                                        )
-                                    })
-                                    .when_some(
-                                        status_opt.filter(|s| !s.tools.is_empty()),
-                                        |col, st| {
-                                            col.child(
-                                                div()
-                                                    .text_size(px(10.5))
-                                                    .text_color(success)
-                                                    .child(format!(
-                                                        "Tools ({}): {}",
-                                                        st.tools.len(),
-                                                        st.tools
-                                                            .iter()
-                                                            .map(|t| t.name.as_str())
-                                                            .collect::<Vec<_>>()
-                                                            .join(", ")
-                                                    )),
-                                            )
-                                        },
-                                    )
-                            })),
-                    )
-                    .into_any_element()
-            }
-            SettingsSection::Skills => {
-                let on_toggle = self.on_toggle_skill.clone();
-                let on_activate = self.on_activate_skill.clone();
-                let on_refresh = self.on_refresh_skills.clone();
-                v_flex()
-                    .gap_5()
-                    .child(Self::section_header(
-                        "Skills & Plugins",
-                        Some("Auto-discovered SKILL.md modules from workspace and global skill directories. Activate skills to inject their instructions into the agent harness."),
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(muted_fg)
-                                    .child(format!("Discovered {} skill(s)", self.skills.len())),
-                            )
-                            .child(
-                                h_flex()
-                                    .id("settings-refresh-skills")
-                                    .px_3()
-                                    .py_1()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(border)
-                                    .text_size(px(11.5))
-                                    .text_color(fg)
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .child(Icon::new(IconName::RefreshCw).size(px(12.)))
-                                    .child("Rescan")
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(cb) = &on_refresh {
-                                            cb(window, cx);
-                                        }
-                                    }),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .when(self.skills.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .p_4()
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_size(px(12.))
-                                        .text_color(muted_fg)
-                                        .child("No SKILL.md files found in .agents/skills or .claude/skills."),
-                                )
-                            })
-                            .children(self.skills.iter().take(60).map(|skill| {
-                                let id_toggle = skill.id.clone();
-                                let id_act = skill.id.clone();
-                                let cb_t = on_toggle.clone();
-                                let cb_a = on_activate.clone();
-                                h_flex()
-                                    .p_3()
-                                    .gap_3()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(if skill.active { fg } else { border })
-                                    .bg(bg)
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_0p5()
-                                            .child(
-                                                h_flex()
-                                                    .gap_1p5()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(fg)
-                                                            .child(skill.name.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .px_1p5()
-                                                            .py_0p5()
-                                                            .rounded(px(4.))
-                                                            .bg(muted)
-                                                            .text_size(px(10.))
-                                                            .text_color(muted_fg)
-                                                            .child(skill.scope.clone()),
-                                                    ),
-                                            )
-                                            .when(!skill.description.is_empty(), |inner| {
-                                                inner.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(muted_fg)
-                                                        .overflow_hidden()
-                                                        .text_ellipsis()
-                                                        .child(skill.description.clone()),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .gap_1p5()
-                                            .flex_shrink_0()
-                                            .child(
-                                                div()
-                                                    .id(ElementId::from(format!("skill-act-{}", skill.id)))
-                                                    .px_2p5()
-                                                    .py_1()
-                                                    .rounded_full()
-                                                    .bg(if skill.active { primary } else { muted })
-                                                    .text_color(if skill.active { primary_fg } else { fg })
-                                                    .text_size(px(11.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .child(if skill.active { "Active" } else { "Activate" })
-                                                    .on_click(move |_, window, cx| {
-                                                        if let Some(cb) = &cb_a {
-                                                            cb(&id_act, window, cx);
-                                                        }
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(ElementId::from(format!("skill-en-{}", skill.id)))
-                                                    .px_2()
-                                                    .py_1()
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(border)
-                                                    .text_size(px(11.))
-                                                    .text_color(muted_fg)
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                                    .child(if skill.enabled { "Enabled" } else { "Disabled" })
-                                                    .on_click(move |_, window, cx| {
-                                                        if let Some(cb) = &cb_t {
-                                                            cb(&id_toggle, window, cx);
-                                                        }
-                                                    }),
-                                            ),
-                                    )
-                            })),
-                    )
-                    .into_any_element()
-            }
+            SettingsSection::Mcp => self.render_extensions_hub(cx).into_any_element(),
+            SettingsSection::OpenAiPlugins => self.render_openai_plugins_section(cx).into_any_element(),
+            SettingsSection::Skills => self.render_skills_section(cx).into_any_element(),
             SettingsSection::Hooks => {
                 let on_add = self.on_add_hook.clone();
+                let on_add_trig = self.extensions.on_add_hook_with_trigger.clone();
                 let on_toggle = self.on_toggle_hook.clone();
                 let on_del = self.on_delete_hook.clone();
                 v_flex()
                     .gap_5()
                     .child(Self::section_header(
                         "Hooks",
-                        Some("Shell commands executed automatically before/after tool calls or at the end of an agent turn."),
+                        Some("Shell commands executed automatically before/after tool calls, on session start, or at turn end."),
                         cx,
                     ))
                     .child(
@@ -2247,6 +1854,7 @@ impl SettingsView {
                             .border_1()
                             .border_color(border)
                             .bg(bg)
+                            .child(self.render_hook_trigger_row(cx))
                             .child(
                                 Form::new()
                                     .child(Field::new().label("Hook name").child(Input::new(&self.hook_name_input)))
@@ -2263,18 +1871,23 @@ impl SettingsView {
                                             .text_size(px(12.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor(CursorStyle::PointingHand)
-                                            .child("Add post-tool hook")
+                                            .child(format!("Add {} hook", self.extensions.hook_trigger.label().to_lowercase()))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 let name = this.hook_name_input.read(cx).value().trim().to_owned();
                                                 let cmd = this.hook_command_input.read(cx).value().trim().to_owned();
                                                 let matcher = this.hook_matcher_input.read(cx).value().trim().to_owned();
+                                                let trig = this.extensions.hook_trigger;
                                                 if name.is_empty() || cmd.is_empty() {
                                                     return;
                                                 }
                                                 this.hook_name_input.update(cx, |i, cx| i.set_value("", window, cx));
                                                 this.hook_command_input.update(cx, |i, cx| i.set_value("", window, cx));
                                                 this.hook_matcher_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                                if let Some(cb) = on_add.clone() {
+                                                if let Some(cb) = on_add_trig.clone() {
+                                                    window.defer(cx, move |window, cx| {
+                                                        cb(&name, &cmd, &matcher, trig, window, cx);
+                                                    });
+                                                } else if let Some(cb) = on_add.clone() {
                                                     window.defer(cx, move |window, cx| {
                                                         cb(&name, &cmd, &matcher, window, cx);
                                                     });
@@ -2283,6 +1896,7 @@ impl SettingsView {
                                     ),
                             ),
                     )
+                    .child(self.render_recent_hooks_panel(cx))
                     .child(
                         v_flex()
                             .p_4()

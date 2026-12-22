@@ -45,18 +45,14 @@ pub fn pulse_dot(
         Animation::new(PULSE_DURATION)
             .repeat_synced()
             .with_easing(pulsating_between(0.32, 1.0)),
-        |el, opacity| el.opacity(opacity),
+        gpui_kit::Styled::opacity,
     )
     .into_any_element()
 }
 
 /// Renders a compact pulsing ring halo around a dot for prominent live states
 /// (active turn, MCP handshake, approval waiting).
-pub fn live_beacon(
-    id: impl Into<ElementId>,
-    color: Hsla,
-    active: bool,
-) -> impl IntoElement {
+pub fn live_beacon(id: impl Into<ElementId>, color: Hsla, active: bool) -> impl IntoElement {
     let halo_id = id.into();
     let halo = div()
         .size(px(12.))

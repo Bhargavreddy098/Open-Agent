@@ -1,8 +1,9 @@
 //! Domain data models serialized between the openagent server and GPUI frontend.
 
+use crate::extensions::{SkillMode, ToolApprovalDefault};
 use crate::ids::{
-    AutomationId, CheckpointId, HookId, MessageId, PermissionId, ProviderId, SessionId,
-    SubagentId, ToolCallId, WorkspaceId,
+    AutomationId, CheckpointId, HookId, MessageId, PermissionId, ProviderId, SessionId, SubagentId,
+    ToolCallId, WorkspaceId,
 };
 use crate::settings::{AppSettings, EffortLevel, PermissionMode};
 use crate::stream::AgentExecutionState;
@@ -246,7 +247,9 @@ impl RunUsage {
         self.output_tokens = self.output_tokens.saturating_add(child.output_tokens);
         self.cost_usd += child.cost_usd;
 
-        self.subagent_input_tokens = self.subagent_input_tokens.saturating_add(child.input_tokens);
+        self.subagent_input_tokens = self
+            .subagent_input_tokens
+            .saturating_add(child.input_tokens);
         self.subagent_cached_tokens = self
             .subagent_cached_tokens
             .saturating_add(child.cached_tokens);
@@ -394,7 +397,10 @@ impl Session {
 
         self.applied_run_ids.push(run.run_id.clone());
         if self.applied_run_ids.len() > MAX_APPLIED_RUN_IDS {
-            let overflow = self.applied_run_ids.len().saturating_sub(MAX_APPLIED_RUN_IDS);
+            let overflow = self
+                .applied_run_ids
+                .len()
+                .saturating_sub(MAX_APPLIED_RUN_IDS);
             self.applied_run_ids.drain(0..overflow);
         }
 
@@ -724,6 +730,12 @@ pub struct McpServerConfig {
     /// Optional environment variables passed to the stdio subprocess.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Static HTTP headers sent with Streamable HTTP requests (`${ENV}` resolved from vault).
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Credential environment variable names resolved from `SecretStore` at runtime.
+    #[serde(default)]
+    pub secret_env_refs: Vec<String>,
     /// Endpoint URL for streamable HTTP transport.
     #[serde(default)]
     pub url: String,
@@ -733,6 +745,15 @@ pub struct McpServerConfig {
     /// Handshake/request timeout in milliseconds.
     #[serde(default = "default_mcp_timeout_ms")]
     pub timeout_ms: u64,
+    /// Owning plugin identifier when managed by an installed plugin.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    /// Default approval policy for tools exposed by this server.
+    #[serde(default)]
+    pub default_policy: ToolApprovalDefault,
+    /// Last discovered tool metadata cached from a live probe.
+    #[serde(default)]
+    pub cached_tools: Vec<McpToolInfo>,
 }
 
 const fn default_mcp_timeout_ms() -> u64 {
@@ -758,6 +779,12 @@ pub struct McpServerStatus {
     /// Reported server version from MCP `initialize` response.
     #[serde(default)]
     pub server_version: Option<String>,
+    /// Negotiated MCP protocol version (e.g. `2025-03-26`).
+    #[serde(default)]
+    pub protocol_version: Option<String>,
+    /// Owning plugin identifier when managed by an installed plugin.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
     /// Tools discovered from `tools/list`.
     #[serde(default)]
     pub tools: Vec<McpToolInfo>,
@@ -788,6 +815,33 @@ pub struct SkillInfo {
     /// Whether this skill is pinned/activated in the current session.
     #[serde(default)]
     pub active: bool,
+    /// Injection mode (`auto`, `pinned`, or `disabled`).
+    #[serde(default)]
+    pub mode: SkillMode,
+    /// Owning plugin identifier when contributed by an installed plugin.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    /// Optional SPDX license declared in frontmatter.
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Optional compatibility notes declared in frontmatter.
+    #[serde(default)]
+    pub compatibility: Option<String>,
+    /// Arbitrary string metadata pairs from frontmatter.
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
+    /// Tool names hinted in `allowed-tools` frontmatter.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Whether the skill directory contains a `scripts/` folder.
+    #[serde(default)]
+    pub has_scripts: bool,
+    /// Whether the skill directory contains a `references/` folder.
+    #[serde(default)]
+    pub has_references: bool,
+    /// Whether the skill directory contains an `assets/` folder.
+    #[serde(default)]
+    pub has_assets: bool,
 }
 
 /// Lifecycle trigger point for a configured hook.
@@ -837,6 +891,9 @@ pub struct HookConfig {
     /// Whether the hook is enabled.
     #[serde(default)]
     pub enabled: bool,
+    /// Owning plugin identifier when contributed by an installed plugin.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
 }
 
 /// Observed execution record for a lifecycle hook.
@@ -1481,15 +1538,27 @@ mod tests {
 
         // Legacy fields mirror SessionUsage.
         assert_eq!(session.total_tokens, session.usage.total_tokens);
-        assert!(approx_eq(session.total_cost_usd, session.usage.total_cost_usd));
+        assert!(approx_eq(
+            session.total_cost_usd,
+            session.usage.total_cost_usd
+        ));
 
         // Global summary matches session totals exactly across the 3 runs.
         assert_eq!(global.total_requests, 3);
         assert_eq!(global.total_input_tokens, session.usage.total_input_tokens);
-        assert_eq!(global.total_cached_tokens, session.usage.total_cached_tokens);
-        assert_eq!(global.total_output_tokens, session.usage.total_output_tokens);
+        assert_eq!(
+            global.total_cached_tokens,
+            session.usage.total_cached_tokens
+        );
+        assert_eq!(
+            global.total_output_tokens,
+            session.usage.total_output_tokens
+        );
         assert_eq!(global.total_tokens, session.usage.total_tokens);
-        assert!(approx_eq(global.total_cost_usd, session.usage.total_cost_usd));
+        assert!(approx_eq(
+            global.total_cost_usd,
+            session.usage.total_cost_usd
+        ));
 
         // combined_with does not mutate self.
         let combined = session.usage.combined_with(&active_preview);

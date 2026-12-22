@@ -11,6 +11,8 @@ const checks = [
   { name: "arch-check", script: join(here, "arch-check.mjs") },
   { name: "file-size", script: join(here, "file-size.mjs") },
   { name: "folder-shape", script: join(here, "folder-shape.mjs") },
+  { name: "doc-check", script: join(here, "doc-check.mjs") },
+  { name: "feature-io-check", script: join(here, "feature-io-check.mjs") },
 ];
 
 const started = Date.now();

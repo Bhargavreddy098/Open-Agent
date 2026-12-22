@@ -1,11 +1,12 @@
 //! Shared desktop application library for `openagent` (`openagent-desktop`).
 //!
-//! Mirrors OpenCode's `apps/desktop/src/lib.rs` layout: the thin native binary
+//! Mirrors `OpenCode`'s `apps/desktop/src/lib.rs` layout: the thin native binary
 //! in `main.rs` delegates straight to [`run_native`].
 
 mod app;
 mod dialogs;
 mod exports;
+mod extensions;
 mod shell;
 
 use app::OpenAgentShell;
@@ -14,13 +15,20 @@ use gpui_kit::{
     AppContext as _, Bounds, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size,
 };
 use openagent_protocol::ThemeAppearance;
+use openagent_runtime::telemetry::{
+    CURRENT_SCHEMA_VERSION, TelemetryConfig, init_telemetry, install_panic_hook, startup_span,
+};
 use openagent_theme::{OpenAgentAssets, apply_appearance};
 
 /// Launches the native GPUI Kit desktop application window.
 pub fn run_native() {
+    let data_dir = openagent_runtime::default_data_dir();
+    let _telemetry_guard = init_telemetry(&data_dir, &TelemetryConfig::default());
+    install_panic_hook(&data_dir, env!("CARGO_PKG_VERSION"), CURRENT_SCHEMA_VERSION);
     gpui_kit::application()
         .with_assets(OpenAgentAssets)
         .run(|cx| {
+            let _startup = startup_span(env!("CARGO_PKG_VERSION"));
             gpui_kit::init(cx);
             apply_appearance(ThemeAppearance::Light, cx);
 

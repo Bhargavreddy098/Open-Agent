@@ -10,9 +10,7 @@ use gpui_kit::{
     App, CursorStyle, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use openagent_protocol::{
-    PlanStatus, PlanStep, ToolCallCategory, ToolCallRecord, ToolStatus,
-};
+use openagent_protocol::{PlanStatus, PlanStep, ToolCallCategory, ToolCallRecord, ToolStatus};
 use openagent_theme::{
     fade_reveal, file_icon_for, format_duration_ms, pulse_dot, tool_category_icon,
     tool_status_color, tool_status_icon,
@@ -86,10 +84,7 @@ pub fn render_tool_card(
                 info
             },
         ),
-        ToolCallCategory::Subagent => (
-            IconName::Bot,
-            if is_running { info } else { status_color },
-        ),
+        ToolCallCategory::Subagent => (IconName::Bot, if is_running { info } else { status_color }),
         _ => (tool_category_icon(record.category), muted_fg),
     };
 
@@ -148,11 +143,7 @@ pub fn render_tool_card(
                         .min_w_0()
                         .gap_2()
                         .items_center()
-                        .child(
-                            Icon::new(chevron)
-                                .size(px(12.))
-                                .text_color(muted_fg),
-                        )
+                        .child(Icon::new(chevron).size(px(12.)).text_color(muted_fg))
                         .child(Icon::new(lead_icon).size(px(13.5)).text_color(lead_color))
                         .child(
                             div()
@@ -249,7 +240,11 @@ pub fn render_tool_card(
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if ok { success } else { danger })
                                     .child(if record.category == ToolCallCategory::Verification {
-                                        if ok { "PASS".to_owned() } else { "FAIL".to_owned() }
+                                        if ok {
+                                            "PASS".to_owned()
+                                        } else {
+                                            "FAIL".to_owned()
+                                        }
                                     } else {
                                         format!("exit {code}")
                                     }),
@@ -558,22 +553,17 @@ pub fn render_plan_timeline(
                         ),
                 )
                 .child(
-                    div()
-                        .w(px(96.))
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(muted)
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(if done_count == steps.len() {
-                                    success
-                                } else {
-                                    info
-                                })
-                                .w(gpui_kit::relative(pct / 100.0)),
-                        ),
+                    div().w(px(96.)).h(px(4.)).rounded_full().bg(muted).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(if done_count == steps.len() {
+                                success
+                            } else {
+                                info
+                            })
+                            .w(gpui_kit::relative(pct / 100.0)),
+                    ),
                 )
                 .on_click(move |_, window, cx| on_toggle(window, cx)),
         )
@@ -622,13 +612,11 @@ pub fn render_plan_timeline(
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(px(12.))
-                                    .font_weight(
-                                        if matches!(step.status, PlanStatus::InProgress) {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        },
-                                    )
+                                    .font_weight(if matches!(step.status, PlanStatus::InProgress) {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
                                     .text_color(text_color)
                                     .child(step.content.clone()),
                             )
@@ -699,9 +687,7 @@ fn format_tool_subtitle(record: &ToolCallRecord) -> Option<String> {
 }
 
 fn format_args_compact(record: &ToolCallRecord) -> String {
-    serde_json::to_string_pretty(&record.args)
-        .map(|s| truncate_preview(&s, 800))
-        .unwrap_or_else(|_| "{}".to_owned())
+    serde_json::to_string_pretty(&record.args).map_or_else(|_| "{}".to_owned(), |s| truncate_preview(&s, 800))
 }
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {

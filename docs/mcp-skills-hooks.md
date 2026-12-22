@@ -2,7 +2,8 @@
 
 This page was split into focused documents:
 
-- [`extensions/mcp.md`](extensions/mcp.md) covers `crates/openagent-runtime/src/mcp.rs` (stdio transport, `McpConnectionPool`, JSON-RPC 2.0, probing).
-- [`extensions/skills-hooks-memory.md`](extensions/skills-hooks-memory.md) covers `skills.rs`, lifecycle hook execution in `agent.rs`, and `AGENTS.md` memory.
+- [`extensions/plugins-and-openai-marketplace.md`](extensions/plugins-and-openai-marketplace.md) covers unified plugin management, manifests, `plugins/catalog.json`, and the `openai/plugins` marketplace section.
+- [`extensions/mcp.md`](extensions/mcp.md) covers `crates/openagent-runtime/src/mcp.rs` (stdio and Streamable HTTP transports, `McpConnectionPool`, timeouts, and credentials).
+- [`extensions/skills-hooks-memory.md`](extensions/skills-hooks-memory.md) covers `skills.rs`, dynamic `load_skill`, lifecycle hooks, and `AGENTS.md` memory.
 
 See [`README.md`](README.md) for the full documentation map.

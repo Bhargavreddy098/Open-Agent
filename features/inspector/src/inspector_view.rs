@@ -180,83 +180,87 @@ impl InspectorViewPanel {
         let editor_state = cx.new(|cx| TextareaState::new(window, cx));
         let diff_state = cx.new(|cx| DiffState::new(Vec::<DiffFile>::new(), cx));
 
-        let search_sub =
-            cx.subscribe_in(&search_input, window, |this, state, event, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        this.query = state.read(cx).value().to_string();
+        let search_sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let value = this.query.trim().to_owned();
+                    if looks_like_url(&value) {
+                        let url = normalize_url(&value);
+                        this.preview_url = url.clone().into();
+                        this.browser_url_input.update(cx, |input, cx| {
+                            input.set_value(&url, window, cx);
+                        });
+                        this.query.clear();
+                        this.active_view = InspectorView::Preview;
+                        this.search_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => {
-                        let value = this.query.trim().to_owned();
-                        if looks_like_url(&value) {
-                            let url = normalize_url(&value);
-                            this.preview_url = url.clone().into();
-                            this.browser_url_input.update(cx, |input, cx| {
-                                input.set_value(&url, window, cx);
-                            });
-                            this.query.clear();
-                            this.active_view = InspectorView::Preview;
-                            this.search_input.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                            });
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
                 }
-            });
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
 
-        let side_sub =
-            cx.subscribe_in(&side_question_input, window, |this, state, event, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        this.side_question_draft = state.read(cx).value().to_string();
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        this.submit_side_question(window, cx);
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
+        let side_sub = cx.subscribe_in(
+            &side_question_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.side_question_draft = state.read(cx).value().to_string();
+                    cx.notify();
                 }
-            });
+                InputEvent::PressEnter { .. } => {
+                    this.submit_side_question(window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
 
-        let term_sub =
-            cx.subscribe_in(&terminal_input, window, |this, state, event, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        this.terminal_draft = state.read(cx).value().to_string();
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        this.run_terminal_command(window, cx);
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
+        let term_sub = cx.subscribe_in(
+            &terminal_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.terminal_draft = state.read(cx).value().to_string();
+                    cx.notify();
                 }
-            });
+                InputEvent::PressEnter { .. } => {
+                    this.run_terminal_command(window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
 
-        let browser_sub =
-            cx.subscribe_in(&browser_url_input, window, |this, state, event, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        this.preview_url = state.read(cx).value().to_string().into();
+        let browser_sub = cx.subscribe_in(
+            &browser_url_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.preview_url = state.read(cx).value().to_string().into();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let raw = this.preview_url.to_string();
+                    if !raw.trim().is_empty() {
+                        let url = normalize_url(&raw);
+                        this.preview_url = url.clone().into();
+                        cx.open_url(&url);
+                        this.browser_status =
+                            Some(format!("Opened {url} in your default browser."));
+                        let _ = window;
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => {
-                        let raw = this.preview_url.to_string();
-                        if !raw.trim().is_empty() {
-                            let url = normalize_url(&raw);
-                            this.preview_url = url.clone().into();
-                            cx.open_url(&url);
-                            this.browser_status =
-                                Some(format!("Opened {url} in your default browser."));
-                            let _ = window;
-                            cx.notify();
-                        }
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
                 }
-            });
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
 
         let mut this = Self {
             search_input,
@@ -351,11 +355,7 @@ impl InspectorViewPanel {
     }
 
     /// Applies a full git snapshot returned by the runtime to the review and worktree views.
-    pub fn set_git_snapshot(
-        &mut self,
-        snapshot: GitInspectorSnapshot,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_git_snapshot(&mut self, snapshot: GitInspectorSnapshot, cx: &mut Context<Self>) {
         let parsed_files = DiffFile::parse(&snapshot.diff).unwrap_or_default();
         self.diff_state.update(cx, |ds, cx| {
             ds.set_files(parsed_files, cx);
@@ -388,11 +388,7 @@ impl InspectorViewPanel {
     }
 
     /// Applies the result of staging all changes.
-    pub fn set_git_stage_all_result(
-        &mut self,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_git_stage_all_result(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.git_action_status = Some(match result {
             Ok(()) => "Staged all changes.".to_owned(),
             Err(err) => err,
@@ -450,11 +446,7 @@ impl InspectorViewPanel {
     }
 
     /// Updates background tasks derived from session tool calls.
-    pub fn set_background_tasks(
-        &mut self,
-        tasks: Vec<ToolCallRecord>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_background_tasks(&mut self, tasks: Vec<ToolCallRecord>, cx: &mut Context<Self>) {
         self.background_tasks = tasks;
         cx.notify();
     }
@@ -466,11 +458,7 @@ impl InspectorViewPanel {
     }
 
     /// Updates saved session checkpoints shown in the Checkpoints sub-view.
-    pub fn set_checkpoints(
-        &mut self,
-        checkpoints: Vec<SessionCheckpoint>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_checkpoints(&mut self, checkpoints: Vec<SessionCheckpoint>, cx: &mut Context<Self>) {
         self.checkpoints = checkpoints;
         cx.notify();
     }
@@ -545,7 +533,10 @@ impl InspectorViewPanel {
     }
 
     /// Registers callback invoked when submitting a side question.
-    pub fn set_on_side_question(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
+    pub fn set_on_side_question(
+        &mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) {
         self.on_side_question = Some(Rc::new(handler));
     }
 
@@ -595,7 +586,13 @@ impl InspectorViewPanel {
         handler(&root_str, cx);
     }
 
-    fn open_file(&mut self, full_path: PathBuf, label: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_file(
+        &mut self,
+        full_path: PathBuf,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match std::fs::read_to_string(&full_path) {
             Ok(content) => {
                 self.open_file_path = Some(full_path);
@@ -827,10 +824,9 @@ impl InspectorViewPanel {
                                             .text_color(muted_fg),
                                     )
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Input::new(&self.search_input).appearance(false)),
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.search_input).appearance(false),
+                                        ),
                                     ),
                             )
                             .child(
@@ -1133,13 +1129,8 @@ impl InspectorViewPanel {
                                     .color(dot_color)
                                     .into_any_element()
                             } else {
-                                pulse_dot(
-                                    format!("sub-dot-{}", entry.id()),
-                                    dot_color,
-                                    6.,
-                                    false,
-                                )
-                                .into_any_element()
+                                pulse_dot(format!("sub-dot-{}", entry.id()), dot_color, 6., false)
+                                    .into_any_element()
                             })
                             .child(
                                 div()
@@ -1409,10 +1400,10 @@ impl InspectorViewPanel {
         match view {
             InspectorView::Files => {
                 let on_open_folder = self.on_open_folder.clone();
-                let root_label = self
-                    .workspace_path
-                    .as_ref()
-                    .map_or_else(|| "No folder selected".to_owned(), |p| p.display().to_string());
+                let root_label = self.workspace_path.as_ref().map_or_else(
+                    || "No folder selected".to_owned(),
+                    |p| p.display().to_string(),
+                );
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -1583,15 +1574,11 @@ impl InspectorViewPanel {
                     )
                 })
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .p_2()
-                        .child(
-                            Textarea::new(&self.editor_state)
-                                .appearance(false)
-                                .h(px(600.)),
-                        ),
+                    div().flex_1().min_h_0().p_2().child(
+                        Textarea::new(&self.editor_state)
+                            .appearance(false)
+                            .h(px(600.)),
+                    ),
                 )
                 .into_any_element(),
             InspectorView::Changes | InspectorView::Review => v_flex()
@@ -1610,7 +1597,11 @@ impl InspectorViewPanel {
                             h_flex()
                                 .gap_1p5()
                                 .items_center()
-                                .child(Icon::new(IconName::GitBranch).size(px(13.)).text_color(muted_fg))
+                                .child(
+                                    Icon::new(IconName::GitBranch)
+                                        .size(px(13.))
+                                        .text_color(muted_fg),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(12.))
@@ -1686,7 +1677,8 @@ impl InspectorViewPanel {
                                                 let Some(root) = this.workspace_path.clone() else {
                                                     return;
                                                 };
-                                                let Some(handler) = this.on_git_stage_all.clone() else {
+                                                let Some(handler) = this.on_git_stage_all.clone()
+                                                else {
                                                     return;
                                                 };
                                                 let root_str = root.display().to_string();
@@ -1789,14 +1781,17 @@ impl InspectorViewPanel {
                         .when_some(self.local_git.error.clone(), |col, err| {
                             col.child(div().text_size(px(12.)).text_color(muted_fg).child(err))
                         })
-                        .when(self.local_git.error.is_none() && self.local_git.files.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(muted_fg)
-                                    .child("Working tree clean — no uncommitted changes."),
-                            )
-                        })
+                        .when(
+                            self.local_git.error.is_none() && self.local_git.files.is_empty(),
+                            |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(muted_fg)
+                                        .child("Working tree clean — no uncommitted changes."),
+                                )
+                            },
+                        )
                         .when(!self.local_git.files.is_empty(), |col| {
                             col.child(
                                 v_flex()
@@ -1853,72 +1848,78 @@ impl InspectorViewPanel {
                                     })),
                             )
                         })
-                        .when(view == InspectorView::Changes && !self.local_git.diff.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .w_full()
-                                    .h(px(360.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .child(
-                                        Diff::new(&self.diff_state)
-                                            .line_number(true)
-                                            .sticky_header(true)
-                                            .change_background(true)
-                                            .h_full()
-                                            .w_full(),
-                                    ),
-                            )
-                        })
-                        .when(view == InspectorView::Review && !self.local_git.commits.is_empty(), |col| {
-                            col.child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(muted_fg)
-                                            .child("RECENT COMMITS"),
-                                    )
-                                    .children(self.local_git.commits.iter().map(|c| {
-                                        v_flex()
-                                            .px_2()
-                                            .py_1p5()
-                                            .gap_0p5()
-                                            .rounded(px(6.))
-                                            .bg(muted.opacity(0.55))
-                                            .child(
-                                                h_flex()
-                                                    .gap_1p5()
-                                                    .justify_between()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(10.5))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(cx.theme().colors.info)
-                                                            .child(c.hash.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(10.))
-                                                            .text_color(muted_fg)
-                                                            .child(c.date.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(fg)
-                                                    .overflow_hidden()
-                                                    .text_ellipsis()
-                                                    .child(c.subject.clone()),
-                                            )
-                                    })),
-                            )
-                        }),
+                        .when(
+                            view == InspectorView::Changes && !self.local_git.diff.is_empty(),
+                            |col| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .h(px(360.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(border)
+                                        .child(
+                                            Diff::new(&self.diff_state)
+                                                .line_number(true)
+                                                .sticky_header(true)
+                                                .change_background(true)
+                                                .h_full()
+                                                .w_full(),
+                                        ),
+                                )
+                            },
+                        )
+                        .when(
+                            view == InspectorView::Review && !self.local_git.commits.is_empty(),
+                            |col| {
+                                col.child(
+                                    v_flex()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted_fg)
+                                                .child("RECENT COMMITS"),
+                                        )
+                                        .children(self.local_git.commits.iter().map(|c| {
+                                            v_flex()
+                                                .px_2()
+                                                .py_1p5()
+                                                .gap_0p5()
+                                                .rounded(px(6.))
+                                                .bg(muted.opacity(0.55))
+                                                .child(
+                                                    h_flex()
+                                                        .gap_1p5()
+                                                        .justify_between()
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.5))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(cx.theme().colors.info)
+                                                                .child(c.hash.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.))
+                                                                .text_color(muted_fg)
+                                                                .child(c.date.clone()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(fg)
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .child(c.subject.clone()),
+                                                )
+                                        })),
+                                )
+                            },
+                        ),
                 )
                 .into_any_element(),
             InspectorView::Terminal => {
@@ -2036,20 +2037,15 @@ impl InspectorViewPanel {
                                             .child(format!("{} {}", entry.cwd, entry.command)),
                                     )
                                     .when(!entry.output.trim().is_empty(), |block| {
-                                        block.child(
-                                            v_flex()
-                                                .w_full()
-                                                .text_color(fg)
-                                                .children(entry.output.lines().map(|line| {
-                                                    div()
-                                                        .w_full()
-                                                        .child(if line.is_empty() {
-                                                            " ".to_owned()
-                                                        } else {
-                                                            line.to_owned()
-                                                        })
-                                                })),
-                                        )
+                                        block.child(v_flex().w_full().text_color(fg).children(
+                                            entry.output.lines().map(|line| {
+                                                div().w_full().child(if line.is_empty() {
+                                                    " ".to_owned()
+                                                } else {
+                                                    line.to_owned()
+                                                })
+                                            }),
+                                        ))
                                     })
                                     .when(
                                         matches!(entry.exit_code, Some(code) if code != 0),
@@ -2098,17 +2094,14 @@ impl InspectorViewPanel {
                                                 .child(prompt_label),
                                         )
                                         .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(
-                                                    Input::new(&self.terminal_input)
-                                                        .appearance(false)
-                                                        .bordered(false)
-                                                        .focus_bordered(false)
-                                                        .font_family(mono)
-                                                        .text_size(px(12.)),
-                                                ),
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&self.terminal_input)
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .focus_bordered(false)
+                                                    .font_family(mono)
+                                                    .text_size(px(12.)),
+                                            ),
                                         ),
                                 )
                             }),
@@ -2586,71 +2579,70 @@ impl InspectorViewPanel {
                     col.child(div().text_size(px(12.)).text_color(muted_fg).child(msg))
                 })
                 .into_any_element(),
-            InspectorView::SideQuestion | _ => v_flex()
-                .flex_1()
-                .min_h_0()
-                .p_4()
-                .gap_3()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(muted_fg)
-                        .child("Ask a quick side question without losing your place in the workspace."),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .child(Input::new(&self.side_question_input).appearance(false)),
-                )
-                .child(
-                    h_flex().justify_end().child(
-                        h_flex()
-                            .id("inspector-send-side-question")
-                            .px_4()
-                            .py_1p5()
-                            .gap_1p5()
-                            .items_center()
-                            .rounded_full()
-                            .bg(if self.side_question_draft.trim().is_empty() {
-                                border
-                            } else {
-                                primary
-                            })
-                            .text_color(primary_fg)
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .cursor(CursorStyle::PointingHand)
-                            .child(Icon::new(IconName::ArrowUp).size(px(14.)))
-                            .child("Ask")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_side_question(window, cx);
-                            })),
-                    ),
-                )
-                .when(!self.side_questions.is_empty(), |col| {
-                    col.child(
-                        v_flex()
-                            .id("inspector-side-history")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .gap_2()
-                            .children(self.side_questions.iter().rev().map(|q| {
-                                div()
-                                    .p_2p5()
-                                    .rounded(px(8.))
-                                    .bg(muted)
-                                    .text_size(px(12.))
-                                    .text_color(fg)
-                                    .child(q.clone())
-                            })),
+            InspectorView::SideQuestion | _ => {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .gap_3()
+                    .child(div().text_size(px(13.)).text_color(muted_fg).child(
+                        "Ask a quick side question without losing your place in the workspace.",
+                    ))
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(border)
+                            .child(Input::new(&self.side_question_input).appearance(false)),
                     )
-                })
-                .into_any_element(),
+                    .child(
+                        h_flex().justify_end().child(
+                            h_flex()
+                                .id("inspector-send-side-question")
+                                .px_4()
+                                .py_1p5()
+                                .gap_1p5()
+                                .items_center()
+                                .rounded_full()
+                                .bg(if self.side_question_draft.trim().is_empty() {
+                                    border
+                                } else {
+                                    primary
+                                })
+                                .text_color(primary_fg)
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor(CursorStyle::PointingHand)
+                                .child(Icon::new(IconName::ArrowUp).size(px(14.)))
+                                .child("Ask")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_side_question(window, cx);
+                                })),
+                        ),
+                    )
+                    .when(!self.side_questions.is_empty(), |col| {
+                        col.child(
+                            v_flex()
+                                .id("inspector-side-history")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .gap_2()
+                                .children(self.side_questions.iter().rev().map(|q| {
+                                    div()
+                                        .p_2p5()
+                                        .rounded(px(8.))
+                                        .bg(muted)
+                                        .text_size(px(12.))
+                                        .text_color(fg)
+                                        .child(q.clone())
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
         }
     }
 }

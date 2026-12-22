@@ -5,9 +5,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, CursorStyle, ElementId, Entity, Focusable as _, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, CursorStyle, ElementId, Entity, Focusable as _, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use openagent_protocol::{AgentExecutionState, Session, SessionId, Workspace, WorkspaceId};
 use std::rc::Rc;
@@ -108,10 +108,8 @@ pub struct SidebarView {
 impl SidebarView {
     /// Creates a new sidebar view bound to the given window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
-        let rename_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Session title"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Session title"));
         let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.search_query = state.read(cx).value().to_string();
@@ -119,15 +117,19 @@ impl SidebarView {
             }
         });
         let rename_sub =
-            cx.subscribe_in(&rename_input, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    this.commit_rename(window, cx);
-                }
-                InputEvent::Blur => {
-                    this.cancel_rename(cx);
-                }
-                InputEvent::Change | InputEvent::Focus => {}
-            });
+            cx.subscribe_in(
+                &rename_input,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.commit_rename(window, cx);
+                    }
+                    InputEvent::Blur => {
+                        this.cancel_rename(cx);
+                    }
+                    InputEvent::Change | InputEvent::Focus => {}
+                },
+            );
         Self {
             search_input,
             rename_input,
@@ -186,7 +188,11 @@ impl SidebarView {
                 .iter()
                 .any(|s| &s.id == id && s.archived == show_archived)
         };
-        if self.renaming_session.as_ref().is_some_and(|id| !is_visible(id)) {
+        if self
+            .renaming_session
+            .as_ref()
+            .is_some_and(|id| !is_visible(id))
+        {
             self.renaming_session = None;
             self.rename_original_title.clear();
         }
@@ -197,7 +203,11 @@ impl SidebarView {
         {
             self.confirm_delete_session = None;
         }
-        if self.hovered_session.as_ref().is_some_and(|id| !is_visible(id)) {
+        if self
+            .hovered_session
+            .as_ref()
+            .is_some_and(|id| !is_visible(id))
+        {
             self.hovered_session = None;
         }
         cx.notify();
@@ -649,7 +659,9 @@ impl SidebarView {
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         if self.renaming_session.as_ref() == Some(&session.id) {
-            return self.render_rename_row(session, colors, cx).into_any_element();
+            return self
+                .render_rename_row(session, colors, cx)
+                .into_any_element();
         }
         if self.confirm_delete_session.as_ref() == Some(&session.id) {
             return self
@@ -772,7 +784,7 @@ impl SidebarView {
                             ),
                     ),
             )
-            .when_some(actions, |row, el| row.child(el))
+            .when_some(actions, gpui_kit::ParentElement::child)
             .on_click(move |_, window, cx| {
                 if let Some(handler) = &cb {
                     handler(&sid, window, cx);

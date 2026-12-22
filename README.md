@@ -1,6 +1,6 @@
 # openagent (Rust and GPUI Desktop)
 
-Native desktop AI coding assistant built with Rust and GPUI Kit (`gpui-kit`), organized using a four-tier layout (`plugins/` -> `features/` -> `crates/` -> `apps/`) modeled on OpenCode's progressive-disclosure structure.
+Native desktop AI coding assistant built with Rust and GPUI Kit (`gpui-kit`), organized using a four-tier layout (`plugins/` -> `features/` -> `crates/` -> `apps/`).
 
 ## Quick start
 
@@ -21,13 +21,13 @@ Optional environment variable fallbacks live in `.env.example`: `OPENROUTER_API_
 ## Workspace commands
 
 ```powershell
-cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo test -j 1 --workspace
+cargo clippy -j 1 --workspace --all-targets
 powershell -ExecutionPolicy Bypass -File scripts/guardrails.ps1
-cargo build --release -p openagent-desktop
+cargo build -j 1 --release -p openagent-desktop
 ```
 
-On POSIX shells, run `sh scripts/guardrails.sh`.
+Use `-j 1` (or `-j 2`) on Windows machines with tight paging file limits so multiple `gpui-kit` test binaries do not exhaust virtual memory. On POSIX shells, run `sh scripts/guardrails.sh`.
 
 ## Workspace layout
 
@@ -35,24 +35,25 @@ On POSIX shells, run `sh scripts/guardrails.sh`.
 | --- | --- | --- |
 | Tier 4 | `apps/desktop/` | `openagent-desktop` host shell (`openagent_desktop` library + thin `openagent` binary) |
 | Tier 2 | `features/` | `workspace`, `chat`, `inspector`, `settings` (zero cross-feature dependencies) |
-| Tier 3 | `crates/` | `openagent-protocol`, `openagent-theme`, `openagent-runtime` (includes `agent.rs` and `freehand.rs`) |
-| Tier 1 | `plugins/` | No-recompile extension contract docs (skills, MCP stdio servers, lifecycle hooks) |
+| Tier 3 | `crates/` | `openagent-protocol`, `openagent-theme`, `openagent-runtime` |
+| Tier 1 | `plugins/` | Offline 11-category `catalog.json` and 6 gap-fill Agent Skills (`SKILL.md`) |
 
 ## Documentation
 
 Start at [`docs/README.md`](docs/README.md) for reading paths across the full system.
 
 - [`AGENTS.md`](AGENTS.md) covers contributor rules, guardrails, and quick routing.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) explains the four-tier DAG, complete file inventory, execution flows, and security boundaries.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) explains the four-tier DAG, complete file inventory (41 `.rs` files, 34,398 lines), execution flows, and security boundaries.
 - [`FEATURES.md`](FEATURES.md) catalogs implemented user-facing features and keyboard shortcuts.
-- [`docs/runtime/agent-loop.md`](docs/runtime/agent-loop.md) documents the active SSE streaming agent loop, guardrails, and inline subagents.
-- [`docs/runtime/freehand.md`](docs/runtime/freehand.md) documents the direct host FREEHAND harness (`HostShellExecutor`, editable `transcript.json`, and budgets).
-- [`docs/runtime/tools-and-permissions.md`](docs/runtime/tools-and-permissions.md) documents the 12 built-in tools, path containment, and permission engine.
+- [`docs/extensions/plugins-and-openai-marketplace.md`](docs/extensions/plugins-and-openai-marketplace.md) documents unified plugins, `plugins/catalog.json`, and the `OpenAI Plugins` section (`openai/plugins`).
+- [`docs/extensions/mcp.md`](docs/extensions/mcp.md) documents the stdio and Streamable HTTP MCP client.
+- [`docs/extensions/skills-hooks-memory.md`](docs/extensions/skills-hooks-memory.md) documents Agent Skills discovery, dynamic `load_skill`, timed lifecycle hooks, and `AGENTS.md` memory.
+- [`docs/runtime/freehand.md`](docs/runtime/freehand.md) documents the active direct host Freehand harness.
+- [`docs/runtime/agent-loop.md`](docs/runtime/agent-loop.md) documents shared HTTP/SSE helpers, model discovery, `AgentEvent`, and hooks in `agent.rs`.
+- [`docs/runtime/tools-and-permissions.md`](docs/runtime/tools-and-permissions.md) documents the 3 core built-in tools, extension tool routing, path containment, and permission evaluation.
 - [`docs/runtime/persistence-and-security.md`](docs/runtime/persistence-and-security.md) documents `store.json`, DPAPI secrets, context compaction, and git helpers.
-- [`docs/extensions/mcp.md`](docs/extensions/mcp.md) documents the pooled stdio MCP client.
-- [`docs/extensions/skills-hooks-memory.md`](docs/extensions/skills-hooks-memory.md) documents `SKILL.md` discovery, lifecycle hooks, and `AGENTS.md` memory.
 - [`docs/protocol-and-theme.md`](docs/protocol-and-theme.md) documents `openagent-protocol` and `openagent-theme`.
-- [`docs/desktop/shell-and-wiring.md`](docs/desktop/shell-and-wiring.md) documents `OpenAgentShell`, event pumping, and the command palette.
+- [`docs/desktop/shell-and-wiring.md`](docs/desktop/shell-and-wiring.md) documents `OpenAgentShell`, event pumping, extensions wiring, and the command palette.
 - [`docs/desktop/feature-crates.md`](docs/desktop/feature-crates.md) documents the four Tier 2 feature crates.
-- [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md) documents lints, structural checks, and all 37 tests.
+- [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md) documents lints, structural checks, and all 97 tests.
 - [`docs/known-gaps.md`](docs/known-gaps.md) lists verified discrepancies, unwired features, and risks.

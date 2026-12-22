@@ -34,12 +34,10 @@ pub struct AttachedFile {
 impl AttachedFile {
     /// Creates an attachment entry from a local filesystem path.
     pub fn from_path(path: PathBuf) -> Self {
-        let name = path
-            .file_name()
-            .map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let size_bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
         Self {
             path,
@@ -153,21 +151,22 @@ impl ChatWorkspaceView {
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
         });
-        let subscription =
-            cx.subscribe_in(&composer_input, window, |this, state, event, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        this.draft_text = state.read(cx).value().to_string();
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { secondary, shift } => {
-                        if *secondary || (this.send_on_enter && !*shift) {
-                            this.submit_draft(window, cx);
-                        }
-                    }
-                    InputEvent::Focus | InputEvent::Blur => {}
+        let subscription = cx.subscribe_in(
+            &composer_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.draft_text = state.read(cx).value().to_string();
+                    cx.notify();
                 }
-            });
+                InputEvent::PressEnter { secondary, shift } => {
+                    if *secondary || (this.send_on_enter && !*shift) {
+                        this.submit_draft(window, cx);
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
 
         Self {
             composer_input,
@@ -306,10 +305,7 @@ impl ChatWorkspaceView {
     }
 
     /// Registers model picker selection callback.
-    pub fn set_on_select_model(
-        &mut self,
-        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) {
+    pub fn set_on_select_model(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
         self.on_select_model = Some(Rc::new(handler));
     }
 
@@ -514,73 +510,61 @@ impl ChatWorkspaceView {
                     .bg(bg)
                     .shadow(subtle_shadow())
                     .when(!self.attached_files.is_empty(), |col| {
-                        col.child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap_1p5()
-                                .px_4()
-                                .pt_3()
-                                .children(self.attached_files.iter().map(|att| {
-                                    let remove_path = att.path.clone();
-                                    let size_label = format_bytes(att.size_bytes);
-                                    h_flex()
-                                        .id(ElementId::from(format!(
-                                            "att-chip-{}",
-                                            att.path.display()
-                                        )))
-                                        .gap_1p5()
-                                        .items_center()
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(muted)
-                                        .text_size(px(12.))
-                                        .text_color(fg)
-                                        .child(Icon::new(IconName::File).size(px(13.)))
-                                        .child(
-                                            div()
-                                                .max_w(px(160.))
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .child(att.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(muted_fg)
-                                                .child(size_label),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(ElementId::from(format!(
-                                                    "att-remove-{}",
-                                                    att.path.display()
-                                                )))
-                                                .cursor(CursorStyle::PointingHand)
-                                                .text_color(muted_fg)
-                                                .hover(move |s| s.text_color(fg))
-                                                .child(Icon::new(IconName::X).size(px(12.)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.attached_files
-                                                        .retain(|f| f.path != remove_path);
-                                                    cx.notify();
-                                                })),
-                                        )
-                                })),
-                        )
+                        col.child(h_flex().flex_wrap().gap_1p5().px_4().pt_3().children(
+                            self.attached_files.iter().map(|att| {
+                                let remove_path = att.path.clone();
+                                let size_label = format_bytes(att.size_bytes);
+                                h_flex()
+                                    .id(ElementId::from(format!("att-chip-{}", att.path.display())))
+                                    .gap_1p5()
+                                    .items_center()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(muted)
+                                    .text_size(px(12.))
+                                    .text_color(fg)
+                                    .child(Icon::new(IconName::File).size(px(13.)))
+                                    .child(
+                                        div()
+                                            .max_w(px(160.))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(att.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(muted_fg)
+                                            .child(size_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(ElementId::from(format!(
+                                                "att-remove-{}",
+                                                att.path.display()
+                                            )))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.text_color(fg))
+                                            .child(Icon::new(IconName::X).size(px(12.)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.attached_files
+                                                    .retain(|f| f.path != remove_path);
+                                                cx.notify();
+                                            })),
+                                    )
+                            }),
+                        ))
                     })
                     .child(
-                        div()
-                            .px_5()
-                            .pt_3p5()
-                            .pb_2()
-                            .child(
-                                Textarea::new(&self.composer_input)
-                                    .appearance(false)
-                                    .w_full(),
-                            ),
+                        div().px_5().pt_3p5().pb_2().child(
+                            Textarea::new(&self.composer_input)
+                                .appearance(false)
+                                .w_full(),
+                        ),
                     )
                     .child(
                         h_flex()
@@ -673,7 +657,7 @@ impl ChatWorkspaceView {
                                                 };
                                                 cx.notify();
                                             }))
-                                            .when(is_freehand, |el| el.hidden()),
+                                            .when(is_freehand, gpui_kit::Styled::hidden),
                                     ),
                             )
                             .child(
@@ -965,7 +949,7 @@ impl ChatWorkspaceView {
                                     .child(Icon::new(IconName::FolderOpen).size(px(12.)))
                                     .child(self.workspace_label.clone()),
                             )
-                            .when(!is_freehand && !self.active_skill_names.is_empty(), |row| {
+                            .when(!self.active_skill_names.is_empty(), |row| {
                                 row.child(
                                     h_flex()
                                         .gap_1()
@@ -978,7 +962,7 @@ impl ChatWorkspaceView {
                                         .text_color(fg)
                                         .child(Icon::new(IconName::Sparkles).size(px(10.)))
                                         .child(format!(
-                                            "{} skill(s) active",
+                                            "{} skill(s) ready",
                                             self.active_skill_names.len()
                                         )),
                                 )
@@ -1051,7 +1035,11 @@ impl ChatWorkspaceView {
                 format_tokens(limit)
             )
         } else {
-            format!("{} / {} ({pct}%)", format_tokens(used), format_tokens(limit))
+            format!(
+                "{} / {} ({pct}%)",
+                format_tokens(used),
+                format_tokens(limit)
+            )
         };
         let breakdown_tooltip: SharedString = if limit_known {
             format!(
@@ -1112,7 +1100,11 @@ impl ChatWorkspaceView {
                             ),
                     )
                     .when(is_emergency, |row| {
-                        row.child(Icon::new(IconName::ShieldAlert).size(px(11.)).text_color(danger))
+                        row.child(
+                            Icon::new(IconName::ShieldAlert)
+                                .size(px(11.))
+                                .text_color(danger),
+                        )
                     })
                     .child(
                         div()

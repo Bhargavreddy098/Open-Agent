@@ -1,0 +1,10 @@
+{
+  "features/chat/src/chat_view.rs": {
+    "std::fs": 1
+  },
+  "features/inspector/src/inspector_view.rs": {
+    "std::fs": 3,
+    "std::process": 1,
+    "Command::new": 2
+  }
+}
