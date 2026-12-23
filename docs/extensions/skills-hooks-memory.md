@@ -1,6 +1,6 @@
 # Skills, lifecycle hooks, and memory
 
-Reference for Agent Skills (`crates/openagent-runtime/src/skills.rs`, 616 lines), lifecycle shell hooks (`agent.rs` and `freehand.rs`), and persistent memory (`store.json` plus `<workspace>/AGENTS.md`).
+Reference for Agent Skills (`crates/openagent-runtime/src/skills.rs`), lifecycle shell hooks (`agent.rs` and `freehand.rs`), and persistent memory (`store.json` plus `<workspace>/AGENTS.md`).
 
 For plugin manifests, catalog entries, and the OpenAI marketplace, see [`plugins-and-openai-marketplace.md`](plugins-and-openai-marketplace.md). For MCP transports, see [`mcp.md`](mcp.md).
 

@@ -1,6 +1,7 @@
 //! Atomic local JSON persistence for workspaces, sessions, messages, settings,
 //! masked provider entries, discovered models, allow rules, and usage stats.
 
+use openagent_protocol::policy::WorkspaceTrust;
 use openagent_protocol::{
     AgentExecutionState, AppSettings, AutomationTask, ChatMessage, HookConfig, InstalledPlugin,
     McpServerConfig, ModelConfig, PluginPermissionPolicy, ProviderConnection, Session,
@@ -270,6 +271,12 @@ pub struct PersistedData {
     /// Persistent permission allow patterns (e.g. `bash:cargo*`).
     #[serde(default)]
     pub allow_rules: Vec<String>,
+    /// Persistent permission deny patterns (e.g. `bash:rm*`).
+    ///
+    /// Explicit deny rules always win over allow rules, session grants, and
+    /// Bypass mode in the policy resolver.
+    #[serde(default)]
+    pub deny_rules: Vec<String>,
     /// Aggregate usage counters.
     #[serde(default)]
     pub usage: UsageSummary,
@@ -297,6 +304,21 @@ pub struct PersistedData {
     /// Saved workspace automation tasks.
     #[serde(default)]
     pub automations: Vec<AutomationTask>,
+    /// Workspace trust records keyed by normalized absolute workspace path.
+    ///
+    /// Managed through [`crate::trust`]; a missing key means untrusted (fail
+    /// closed). Records carry only level, grant time, and an optional note —
+    /// never secrets.
+    #[serde(default)]
+    pub workspace_trust: BTreeMap<String, WorkspaceTrust>,
+    /// Trusted instruction bundles keyed by session ID string, current bundle
+    /// plus bounded version history.
+    ///
+    /// Managed through [`crate::instructions`]. A stored bundle is hash
+    /// verified on deserialization, so a tampered entry fails the store load
+    /// closed with a startup warning instead of being used.
+    #[serde(default)]
+    pub instruction_bundles: BTreeMap<String, crate::instructions::SessionBundles>,
 }
 
 /// Atomic file-backed local database for the standalone GPUI desktop app.
@@ -503,7 +525,7 @@ impl LocalStore {
         else {
             return Ok(false);
         };
-        session.title = trimmed.to_owned();
+        trimmed.clone_into(&mut session.title);
         session.updated_at = now_ms();
         self.save()?;
         Ok(true)
@@ -798,6 +820,9 @@ mod tests {
         }
     }
 
+    // `atomic_write_file` always emits lowercase `.tmp` suffixes, so the
+    // case-sensitive suffix check below is intentional.
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     #[test]
     fn atomic_write_file_writes_valid_json_without_leftover_tmp() -> Result<(), String> {
         let dir = TempDirGuard::new("atomic")?;
@@ -1085,6 +1110,9 @@ mod tests {
         Ok(())
     }
 
+    // The corrupt-store backup writer always emits lowercase `.json`
+    // suffixes, so the case-sensitive suffix check below is intentional.
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     #[test]
     fn open_backs_up_corrupt_store_and_records_warning() -> Result<(), String> {
         let root = TempDirGuard::new("corrupt")?;
@@ -1136,6 +1164,82 @@ mod tests {
         assert_eq!(sess.title, "Renamed");
         assert!(sess.pinned);
         assert!(sess.archived);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_trust_round_trips_through_local_store() -> Result<(), String> {
+        let root = TempDirGuard::new("trust_roundtrip")?;
+        let data_dir = root.path().to_path_buf();
+        let mut store = LocalStore::open(data_dir.clone());
+        let path = std::env::temp_dir()
+            .join("openagent_trust_store_test")
+            .join(format!("ws_{}", std::process::id()));
+        let workspace_root = openagent_protocol::policy::WorkspaceRoot::new(&path)?;
+        let key = workspace_root.as_str().to_owned();
+        store.data_mut().workspace_trust.insert(
+            key.clone(),
+            WorkspaceTrust::trusted_with_note(1234, "manual grant"),
+        );
+        store.save()?;
+
+        let saved =
+            std::fs::read_to_string(root.path().join(STORE_FILE)).map_err(|e| e.to_string())?;
+        assert!(
+            saved.contains("\"workspaceTrust\""),
+            "expected camelCase workspaceTrust field on disk"
+        );
+
+        let reopened = LocalStore::open(data_dir);
+        assert_eq!(reopened.startup_warnings(), [] as [std::string::String; 0]);
+        let record = reopened
+            .data()
+            .workspace_trust
+            .get(&key)
+            .ok_or_else(|| "missing trust record after reopen".to_owned())?;
+        assert!(record.is_trusted());
+        match record {
+            WorkspaceTrust::Trusted {
+                granted_at_ms,
+                note,
+            } => {
+                assert_eq!(*granted_at_ms, 1234);
+                assert_eq!(note.as_deref(), Some("manual grant"));
+            }
+            WorkspaceTrust::Untrusted => return Err("expected a trusted record".to_owned()),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_store_without_workspace_trust_loads_empty() -> Result<(), String> {
+        let legacy = r#"{"allowRules": ["bash:cargo*"], "sessions": []}"#;
+        let parsed: PersistedData = serde_json::from_str(legacy).map_err(|e| e.to_string())?;
+        assert!(parsed.workspace_trust.is_empty());
+
+        let root = TempDirGuard::new("legacy_trust")?;
+        std::fs::write(root.path().join(STORE_FILE), legacy).map_err(|e| e.to_string())?;
+        let store = LocalStore::open(root.path().to_path_buf());
+        assert_eq!(store.startup_warnings(), [] as [std::string::String; 0]);
+        assert!(store.data().workspace_trust.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_workspace_trust_entry_fails_closed() -> Result<(), String> {
+        let root = TempDirGuard::new("corrupt_trust")?;
+        let corrupt = r#"{"workspaceTrust": {"C:\\repo": {"level": "not-a-level"}}}"#;
+        std::fs::write(root.path().join(STORE_FILE), corrupt).map_err(|e| e.to_string())?;
+
+        let store = LocalStore::open(root.path().to_path_buf());
+        assert!(
+            !store.startup_warnings().is_empty(),
+            "corrupt trust entry must record a startup warning"
+        );
+        assert!(
+            store.data().workspace_trust.is_empty(),
+            "corrupt trust entries must not load any record"
+        );
         Ok(())
     }
 }

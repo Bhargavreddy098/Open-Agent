@@ -1,6 +1,6 @@
 # Persistence, secrets, context, and git (`openagent-runtime`)
 
-Reference for four supporting modules inside `crates/openagent-runtime/src/`: `store.rs` (1,109 lines), `secrets.rs` (609 lines), `context.rs` (1,363 lines), and `git.rs` (311 lines).
+Reference for five supporting modules inside `crates/openagent-runtime/src/`: `store.rs`, `trust.rs`, `secrets.rs`, `context.rs`, and `git.rs`.
 
 ## Local store (`store.rs`)
 
@@ -10,7 +10,7 @@ Reference for four supporting modules inside `crates/openagent-runtime/src/`: `s
 
 All fields use `#[serde(default)]`. Raw API keys and plugin tokens are never stored here.
 
-`settings`, `workspaces`, `sessions`, `messages`, `providers` (masked metadata only), `models`, `allowRules`, `usage`, `mcpServers`, `disabledSkills`, `activeSkills`, `hooks`, `installedPlugins`, `pluginPermissions`, `checkpoints`, and `automations`.
+`settings`, `workspaces`, `sessions`, `messages`, `providers` (masked metadata only), `models`, `allowRules`, `usage`, `mcpServers`, `disabledSkills`, `activeSkills`, `hooks`, `installedPlugins`, `pluginPermissions`, `checkpoints`, `automations`, and `workspaceTrust` (normalized absolute workspace path → trust record).
 
 ### Integrity and recovery
 
@@ -21,6 +21,29 @@ All fields use `#[serde(default)]`. Raw API keys and plugin tokens are never sto
 - `delete_session()` / `delete_session_with_files()` deletes the session, messages, checkpoints, and contained `<data_dir>/freehand/<session_id>/` directory.
 - `add_checkpoint()` retains at most **25** checkpoints per session.
 - `reconcile_on_startup()` transitions active sessions to `Interrupted`, cancels active subagents, syncs legacy token/cost fields, and reports orphaned Freehand directories without deleting them.
+
+## Workspace trust store (`trust.rs`)
+
+Trust records persist inside `store.json` as `workspaceTrust`, a map from the normalized absolute workspace path to a `WorkspaceTrust` record (`level`, `grantedAtMs`, optional `note`; never secrets). The module knows nothing about sandboxes: the pure policy resolver maps a record to an effective ceiling, and `LocalStore::save()` is the only way mutations reach disk.
+
+### Keys and matching
+
+- Every path is validated through `WorkspaceRoot::new()`: relative paths, `..` components, and bare filesystem roots (`C:\`, `/`) are rejected with an error.
+- Records are stored under the normalized absolute path string; intermediate `.` components are removed.
+- On Windows (`std::env::consts::OS == "windows"`) keys match ASCII case-insensitively, because the Windows filesystem is case-insensitive; elsewhere matching is exact.
+- A missing record means untrusted; lookups never invent trust. Corrupted entries fail closed: a value that fails to deserialize fails the whole store parse (backup + empty state via `LocalStore::open()`), and unaddressable keys can never be matched by the validating API.
+
+### API (free functions over `PersistedData`, no IO)
+
+- `normalize_key(path)` → the normalized key string.
+- `lookup(data, path)` → `Option<&WorkspaceTrust>`; `None` means never recorded.
+- `trust_level(data, path)` → `TrustLevel`, defaulting to `Untrusted`.
+- `set_trusted(data, path, note)` → records trust at `now_ms()`; an existing record is updated in place (Windows: matched case-insensitively) without duplicating the key.
+- `set_untrusted(data, path)` → stores an explicit untrusted record.
+- `clear(data, path)` → removes the record (Windows: matched case-insensitively) and returns it; later lookups fall back to `Untrusted`.
+- `records(data)` → all stored records keyed by normalized path.
+
+All operations error on invalid paths instead of guessing. Callers own persistence: after a mutation, call `LocalStore::save()`.
 
 ## Secret storage and redaction (`secrets.rs`)
 
@@ -54,7 +77,10 @@ All 12 public functions shell out to `git` via `std::process::Command::new("git"
 
 ## Automated tests
 
-- `store.rs`: 7 tests (including `legacy_store_without_extension_fields_deserializes_and_roundtrips`).
-- `secrets.rs`: 5 tests (redacted `Debug`, short-prefix scan, multi-vendor/Bearer patterns, 64 KiB exact-value perf, scoped DPAPI atomic round-trip).
-- `context.rs`: 6 tests.
+- `store.rs`: covers legacy store compatibility (`legacy_store_without_extension_fields_deserializes_and_roundtrips`, `legacy_store_without_workspace_trust_loads_empty`), atomic writes, corrupt-store backup (`corrupt_workspace_trust_entry_fails_closed`), path validation, workspace-trust round-trips through `save()`/`open()` (`workspace_trust_round_trips_through_local_store`), and startup reconciliation.
+- `trust.rs`: covers key normalization rejections (relative, `..`, bare roots), trusted/untrusted/clear semantics with `now_ms` recording, corrupted-entry fail-closed behavior, and Windows case-insensitive key matching (`windows_keys_match_case_insensitively`, skipped with a notice on non-Windows hosts).
+- `instructions.rs`: covers bundle assembly determinism, persistence in `PersistedData::instruction_bundles` (round-trip, legacy empty load, tampered stored bundle fails closed with a startup warning), memory changes creating a new bundle version without touching the transcript, v1 -> v2 migration extracting trusted system entries and recording tampered ones, request compilation after transcript tampering, untrusted workspace guidance labeling, and conversation role validation.
+- `workspace_fs.rs`: covers relative-path hazard rejection (empty, NUL, absolute, UNC, drive prefix, `.`/`..`, Windows-invalid names, reserved device names), symlink and junction escapes, hard-link write behavior, case variants and path injection, atomic version-checked writes leaving no temp files, and a swap-after-check race; platform-dependent fixtures skip with an explicit notice instead of a fake pass.
+- `secrets.rs`: covers redacted `Debug`, short-prefix scanning, multi-vendor/Bearer patterns, exact-value scrubbing, and scoped DPAPI atomic round-trips.
+- `context.rs`: covers compaction, tool-pair preservation, Freehand metrics, and the 11-section summary.
 - `git.rs`: no inline unit tests.

@@ -62,6 +62,9 @@ impl AttachedFile {
     }
 }
 
+// Display-only formatting to one decimal place; u64 -> f64 precision loss is
+// irrelevant for realistic file sizes.
+#[allow(clippy::cast_precision_loss)]
 fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_048_576 {
         format!("{:.1} MB", bytes as f64 / 1_048_576.0)
@@ -102,6 +105,7 @@ const QUICK_PROMPTS: &[(&str, &str)] = &[
 
 type SendCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type ActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+type PermissionCallback = Rc<dyn Fn(PermissionDecision, &mut Window, &mut App)>;
 
 /// Retained chat surface supporting both the welcome prompt screen and active transcripts.
 pub struct ChatWorkspaceView {
@@ -137,8 +141,10 @@ pub struct ChatWorkspaceView {
     on_attach_files: Option<ActionCallback>,
     on_open_providers: Option<ActionCallback>,
     on_open_folder: Option<ActionCallback>,
-    on_resolve_permission: Option<Rc<dyn Fn(PermissionDecision, &mut Window, &mut App)>>,
+    on_trust_workspace: Option<ActionCallback>,
+    on_resolve_permission: Option<PermissionCallback>,
     on_select_model: Option<SendCallback>,
+    workspace_untrusted: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,8 +207,10 @@ impl ChatWorkspaceView {
             on_attach_files: None,
             on_open_providers: None,
             on_open_folder: None,
+            on_trust_workspace: None,
             on_resolve_permission: None,
             on_select_model: None,
+            workspace_untrusted: false,
             _subscriptions: vec![subscription],
         }
     }
@@ -291,7 +299,11 @@ impl ChatWorkspaceView {
         self.permission_mode
     }
 
-    /// Returns the currently selected reasoning effort level.
+    /// Returns the reasoning effort level recorded when creating new sessions.
+    ///
+    /// The composer effort pill is inert until a persistence callback lands the
+    /// selection into `AppSettings.default_effort`, so this stays at the default
+    /// level for now.
     pub const fn effort(&self) -> EffortLevel {
         self.effort
     }
@@ -377,6 +389,19 @@ impl ChatWorkspaceView {
         self.on_open_folder = Some(Rc::new(handler));
     }
 
+    /// Registers the trust-workspace confirmation callback.
+    pub fn set_on_trust_workspace(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_trust_workspace = Some(Rc::new(handler));
+    }
+
+    /// Updates whether the active workspace is untrusted, showing the trust banner.
+    pub fn set_workspace_untrusted(&mut self, untrusted: bool, cx: &mut Context<Self>) {
+        if self.workspace_untrusted != untrusted {
+            self.workspace_untrusted = untrusted;
+            cx.notify();
+        }
+    }
+
     fn submit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let trimmed = self.draft_text.trim().to_owned();
         if trimmed.is_empty() && self.attached_files.is_empty() {
@@ -407,6 +432,74 @@ impl ChatWorkspaceView {
             });
         }
         cx.notify();
+    }
+
+    fn render_trust_banner(&self, cx: &Context<Self>) -> impl IntoElement {
+        let on_trust = self.on_trust_workspace.clone();
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted;
+        let border = cx.theme().border;
+        let hover_bg = cx.theme().list_hover;
+
+        h_flex()
+            .w_full()
+            .px_4()
+            .py_2p5()
+            .gap_3()
+            .justify_between()
+            .items_center()
+            .rounded(px(6.))
+            .bg(muted)
+            .border_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Icon::new(IconName::CirclePlus).size(px(16.)).text_color(fg))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .text_size(px(13.))
+                            .text_color(fg)
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("This workspace is untrusted."),
+                            )
+                            .child(
+                                "The agent cannot run commands or tools here until you trust it.",
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .id("trust-workspace")
+                    .gap_1p5()
+                    .items_center()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .child("Trust workspace")
+                    .child(Icon::new(IconName::ArrowRight).size(px(14.)))
+                    .on_click(move |_, window, cx| {
+                        if let Some(cb) = &on_trust {
+                            cb(window, cx);
+                        }
+                    }),
+            )
     }
 
     fn render_onboarding_banner(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -485,6 +578,7 @@ impl ChatWorkspaceView {
         let on_stop = self.on_stop.clone();
         let on_attach = self.on_attach_files.clone();
         let is_freehand = self.harness_mode == HarnessMode::Freehand;
+        let effort_tooltip = "Reasoning effort is not wired yet — the default level is used.";
         let can_send =
             !self.draft_text.trim().is_empty() || !self.attached_files.is_empty() || self.streaming;
         let fg = cx.theme().foreground;
@@ -632,6 +726,10 @@ impl ChatWorkspaceView {
                                             })),
                                     )
                                     .child(
+                                        // Deliberately inert: no callback persists a selection into
+                                        // `AppSettings.default_effort` yet, so the pill must not
+                                        // promise a change the runtime never observes. Re-enable
+                                        // the click cycle once a persistence callback is wired.
                                         h_flex()
                                             .id("composer-effort")
                                             .px_2p5()
@@ -639,9 +737,10 @@ impl ChatWorkspaceView {
                                             .gap_1p5()
                                             .items_center()
                                             .rounded_full()
-                                            .cursor(CursorStyle::PointingHand)
                                             .text_color(muted_fg)
-                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(effort_tooltip).build(window, cx)
+                                            })
                                             .child(Icon::new(IconName::Sparkles).size(px(14.)))
                                             .child(
                                                 div()
@@ -649,14 +748,6 @@ impl ChatWorkspaceView {
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .child(self.effort.label()),
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.effort = match this.effort {
-                                                    EffortLevel::Low => EffortLevel::Medium,
-                                                    EffortLevel::Medium => EffortLevel::High,
-                                                    EffortLevel::High | _ => EffortLevel::Low,
-                                                };
-                                                cx.notify();
-                                            }))
                                             .when(is_freehand, gpui_kit::Styled::hidden),
                                     ),
                             )
@@ -1689,6 +1780,9 @@ impl Render for ChatWorkspaceView {
             .min_h_0()
             .h_full()
             .bg(cx.theme().background)
+            .when(self.workspace_untrusted, |col| {
+                col.child(div().px_4().pt_3().child(self.render_trust_banner(cx)))
+            })
             .when(!self.provider_configured, |col| {
                 col.child(div().px_4().pt_3().child(self.render_onboarding_banner(cx)))
             })

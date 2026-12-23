@@ -1,6 +1,6 @@
 # MCP runtime (`mcp.rs`)
 
-`crates/openagent-runtime/src/mcp.rs` (1,522 lines) implements probing and persistent pooled tool execution for Model Context Protocol (MCP) servers over **stdio** and **Streamable HTTP** JSON-RPC 2.0. It is managed alongside plugins in **Settings -> Plugins & MCP** and inside **Settings -> OpenAI Plugins** for marketplace installs.
+`crates/openagent-runtime/src/mcp.rs` implements probing and persistent pooled tool execution for Model Context Protocol (MCP) servers over **stdio** and **Streamable HTTP** JSON-RPC 2.0. It is managed alongside plugins in **Settings -> Plugins & MCP** and inside **Settings -> OpenAI Plugins** for marketplace installs.
 
 For plugin manifests, catalog entries, and lifecycle management, see [`plugins-and-openai-marketplace.md`](plugins-and-openai-marketplace.md).
 

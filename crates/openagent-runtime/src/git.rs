@@ -4,23 +4,83 @@ use openagent_protocol::{
     GitCommitInfo, GitFileStatus, GitInspectorSnapshot, GitStatusInfo, GitWorktreeInfo,
 };
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-/// Reads a rich git repository status snapshot including numstat, commits, and worktrees.
-pub fn read_git_status_full(root: &Path) -> GitStatusInfo {
-    let Ok(out) = Command::new("git")
-        .args(["status", "--short", "--branch"])
+/// Wall-clock budget for a single `git` invocation before it is killed.
+const GIT_TIMEOUT_SECS: u64 = 120;
+
+/// Why a `git` invocation could not produce a successful result.
+enum GitRunError {
+    /// The `git` executable could not be spawned or waited on.
+    Spawn(String),
+    /// The process exceeded [`GIT_TIMEOUT_SECS`] and was killed.
+    Timeout,
+    /// The process ran and exited non-zero; holds the display message.
+    NonZero(String),
+}
+
+/// Runs `git` with `args` inside `root`, enforcing a wall-clock timeout and
+/// draining both pipes on helper threads so large outputs cannot deadlock.
+/// Returns lossy stdout on success; stderr is folded into [`GitRunError::NonZero`].
+fn run_git(root: &Path, args: &[&str]) -> Result<String, GitRunError> {
+    let mut child = Command::new("git")
+        .args(args)
         .current_dir(root)
-        .output()
-    else {
-        return GitStatusInfo::default();
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| GitRunError::Spawn(err.to_string()))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || read_pipe(stdout_pipe));
+    let err_reader = std::thread::spawn(move || read_pipe(stderr_pipe));
+    let deadline = Instant::now() + Duration::from_secs(GIT_TIMEOUT_SECS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(GitRunError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => break Err(GitRunError::Spawn(err.to_string())),
+        }
     };
-    if !out.status.success() {
-        return GitStatusInfo::default();
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    match status {
+        Ok(status) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+        Ok(_) => {
+            let detail = String::from_utf8_lossy(&stderr);
+            let detail = detail.trim();
+            Err(GitRunError::NonZero(if detail.is_empty() {
+                format!("git {} failed", args.join(" "))
+            } else {
+                detail.to_owned()
+            }))
+        }
+        Err(err) => Err(err),
     }
+}
 
-    let text = String::from_utf8_lossy(&out.stdout);
+/// Drains a piped child stream to EOF, yielding an empty buffer when absent.
+fn read_pipe<R: Read>(pipe: Option<R>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = pipe.read_to_end(&mut buf);
+    }
+    buf
+}
+
+/// Parses `git status --short --branch` text into branch, tracking counts, and
+/// changed-file rows with zeroed numstat placeholders.
+fn parse_status_text(text: &str) -> (String, u32, u32, Vec<GitFileStatus>) {
     let mut branch = String::new();
     let mut ahead = 0u32;
     let mut behind = 0u32;
@@ -29,12 +89,12 @@ pub fn read_git_status_full(root: &Path) -> GitStatusInfo {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("## ") {
             let (b_part, tracking) = rest.split_once(" [").unwrap_or((rest, ""));
-            branch = b_part
+            b_part
                 .split("...")
                 .next()
                 .unwrap_or(b_part)
                 .trim()
-                .to_owned();
+                .clone_into(&mut branch);
             let track = tracking.trim_end_matches(']');
             for segment in track.split(',') {
                 let s = segment.trim();
@@ -57,7 +117,12 @@ pub fn read_git_status_full(root: &Path) -> GitStatusInfo {
             }
         }
     }
+    (branch, ahead, behind, files)
+}
 
+/// Enriches parsed status rows with numstat, HEAD, worktrees, and recent commits.
+fn build_status_info(root: &Path, status_text: &str) -> GitStatusInfo {
+    let (branch, ahead, behind, mut files) = parse_status_text(status_text);
     let stats = read_numstat(root);
     for file in &mut files {
         if let Some((add, del)) = stats.get(&file.path) {
@@ -65,7 +130,6 @@ pub fn read_git_status_full(root: &Path) -> GitStatusInfo {
             file.deletions = *del;
         }
     }
-
     GitStatusInfo {
         is_repo: true,
         branch,
@@ -78,25 +142,41 @@ pub fn read_git_status_full(root: &Path) -> GitStatusInfo {
     }
 }
 
-/// Reads the full inspector git snapshot, preserving repository error messages.
-pub fn read_git_inspector_snapshot(root: &Path) -> GitInspectorSnapshot {
-    let Ok(out) = Command::new("git")
-        .args(["status", "--short", "--branch"])
-        .current_dir(root)
-        .output()
-    else {
-        return GitInspectorSnapshot {
-            error: Some("Git executable not available.".to_owned()),
-            ..GitInspectorSnapshot::default()
-        };
-    };
-    if !out.status.success() {
-        return GitInspectorSnapshot {
-            error: Some("Selected folder is not a git repository.".to_owned()),
-            ..GitInspectorSnapshot::default()
-        };
+/// Reads a rich git repository status snapshot including numstat, commits, and worktrees.
+pub fn read_git_status_full(root: &Path) -> GitStatusInfo {
+    match run_git(root, &["status", "--short", "--branch"]) {
+        Ok(stdout) => build_status_info(root, &stdout),
+        Err(_) => GitStatusInfo::default(),
     }
-    let mut status = read_git_status_full(root);
+}
+
+/// Reads the full inspector git snapshot, preserving repository error messages.
+///
+/// Runs `git status` exactly once and shares the parsed result with the full
+/// status builder; repository problems surface as `error` text.
+pub fn read_git_inspector_snapshot(root: &Path) -> GitInspectorSnapshot {
+    let status_text = match run_git(root, &["status", "--short", "--branch"]) {
+        Ok(stdout) => stdout,
+        Err(GitRunError::Spawn(_)) => {
+            return GitInspectorSnapshot {
+                error: Some("Git executable not available.".to_owned()),
+                ..GitInspectorSnapshot::default()
+            };
+        }
+        Err(GitRunError::Timeout) => {
+            return GitInspectorSnapshot {
+                error: Some(format!("Git status timed out after {GIT_TIMEOUT_SECS} s.")),
+                ..GitInspectorSnapshot::default()
+            };
+        }
+        Err(GitRunError::NonZero(_)) => {
+            return GitInspectorSnapshot {
+                error: Some("Selected folder is not a git repository.".to_owned()),
+                ..GitInspectorSnapshot::default()
+            };
+        }
+    };
+    let mut status = build_status_info(root, &status_text);
     status.commits.truncate(12);
     let diff = read_git_diff(root, false);
     GitInspectorSnapshot {
@@ -108,15 +188,10 @@ pub fn read_git_inspector_snapshot(root: &Path) -> GitInspectorSnapshot {
 
 /// Returns the short HEAD commit SHA if inside a git repository.
 pub fn head_short_sha(root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let sha = run_git(root, &["rev-parse", "--short", "HEAD"])
+        .ok()?
+        .trim()
+        .to_owned();
     (!sha.is_empty()).then_some(sha)
 }
 
@@ -127,14 +202,7 @@ pub fn read_git_diff(root: &Path, staged: bool) -> String {
     } else {
         &["diff", "--no-color"]
     };
-    Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    run_git(root, args).unwrap_or_default()
 }
 
 /// Stages a single path relative to `root`.
@@ -163,21 +231,13 @@ pub fn commit_changes(root: &Path, message: &str) -> Result<String, String> {
 
 /// Lists all git worktrees linked to `root`.
 pub fn list_worktrees(root: &Path) -> Vec<GitWorktreeInfo> {
-    let Ok(out) = Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(root)
-        .output()
-    else {
+    let Ok(text) = run_git(root, &["worktree", "list", "--porcelain"]) else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
     let canon_root = root
         .canonicalize()
         .ok()
         .map(|p| p.display().to_string().to_lowercase());
-    let text = String::from_utf8_lossy(&out.stdout);
     let mut items = Vec::new();
     let mut current_path = String::new();
     let mut current_head = String::new();
@@ -196,17 +256,16 @@ pub fn list_worktrees(root: &Path) -> Vec<GitWorktreeInfo> {
                     is_current,
                 });
             }
-            current_path = p.trim().to_owned();
+            p.trim().clone_into(&mut current_path);
         } else if let Some(h) = line.strip_prefix("HEAD ") {
             current_head = h.trim().chars().take(8).collect();
         } else if let Some(b) = line.strip_prefix("branch ") {
-            current_branch = b
-                .trim()
+            b.trim()
                 .strip_prefix("refs/heads/")
                 .unwrap_or(b.trim())
-                .to_owned();
+                .clone_into(&mut current_branch);
         } else if line.trim() == "detached" {
-            current_branch = "detached".to_owned();
+            "detached".clone_into(&mut current_branch);
         }
     }
     if !current_path.is_empty() {
@@ -241,17 +300,13 @@ pub fn remove_worktree(root: &Path, target_path: &str) -> Result<String, String>
 /// Lists recent commits on HEAD.
 pub fn recent_commits(root: &Path, limit: usize) -> Vec<GitCommitInfo> {
     let limit_arg = format!("-n{limit}");
-    let Ok(out) = Command::new("git")
-        .args(["log", &limit_arg, "--pretty=format:%h\t%s\t%an\t%cr"])
-        .current_dir(root)
-        .output()
-    else {
+    let Ok(stdout) = run_git(
+        root,
+        &["log", &limit_arg, "--pretty=format:%h\t%s\t%an\t%cr"],
+    ) else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
+    stdout
         .lines()
         .filter_map(|line| {
             let mut parts = line.splitn(4, '\t');
@@ -269,19 +324,13 @@ pub fn recent_commits(root: &Path, limit: usize) -> Vec<GitCommitInfo> {
         .collect()
 }
 
+/// Reads per-file insertion/deletion counts for the working tree diff.
 fn read_numstat(root: &Path) -> BTreeMap<String, (u32, u32)> {
     let mut map = BTreeMap::new();
-    let Ok(out) = Command::new("git")
-        .args(["diff", "--numstat"])
-        .current_dir(root)
-        .output()
-    else {
+    let Ok(stdout) = run_git(root, &["diff", "--numstat"]) else {
         return map;
     };
-    if !out.status.success() {
-        return map;
-    }
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         let mut parts = line.splitn(3, '\t');
         let (Some(a), Some(d), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
@@ -293,19 +342,46 @@ fn read_numstat(root: &Path) -> BTreeMap<String, (u32, u32)> {
     map
 }
 
+/// Runs a mutating `git` command, returning trimmed stdout or a display error.
 fn run_git_ok(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("Failed to invoke git: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(if err.is_empty() {
-            format!("git {} failed", args.join(" "))
-        } else {
-            err
-        });
+    match run_git(root, args) {
+        Ok(stdout) => Ok(stdout.trim().to_owned()),
+        Err(GitRunError::Spawn(err)) => Err(format!("Failed to invoke git: {err}")),
+        Err(GitRunError::Timeout) => Err(format!(
+            "git {} timed out after {GIT_TIMEOUT_SECS} s",
+            args.join(" ")
+        )),
+        Err(GitRunError::NonZero(msg)) => Err(msg),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_branch_tracking_and_file_rows() {
+        let text = "## main...origin/main [ahead 2, behind 1]\n M src/lib.rs\n?? notes.txt\n";
+        let (branch, ahead, behind, files) = parse_status_text(text);
+        assert_eq!(branch, "main");
+        assert_eq!(ahead, 2);
+        assert_eq!(behind, 1);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].status, "M");
+        assert_eq!(files[0].path, "src/lib.rs");
+        assert_eq!(files[1].status, "??");
+        assert_eq!(files[1].path, "notes.txt");
+    }
+
+    #[test]
+    fn branch_line_without_tracking_counts_parse_clean() {
+        let text = "## HEAD (no branch)\nA  kept.rs\n";
+        let (branch, ahead, behind, files) = parse_status_text(text);
+        assert_eq!(branch, "HEAD (no branch)");
+        assert_eq!(ahead, 0);
+        assert_eq!(behind, 0);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].status, "A");
+        assert_eq!(files[0].path, "kept.rs");
+    }
 }

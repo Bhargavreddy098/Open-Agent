@@ -169,9 +169,9 @@ impl OpenAgentShell {
 
         let w = weak.clone();
         view.set_on_add_mcp_http(move |name, url, token, _, cx| {
-            let (n, u, t) = (name.to_owned(), url.to_owned(), token.to_owned());
+            let (n, u) = (name.to_owned(), url.to_owned());
             if let Some(shell) = w.upgrade() {
-                shell.update(cx, |this, cx| this.add_mcp_http_server(n, u, t, cx));
+                shell.update(cx, |this, cx| this.add_mcp_http_server(n, u, token, cx));
             }
         });
 
@@ -500,7 +500,7 @@ impl OpenAgentShell {
         &mut self,
         name: String,
         url: String,
-        token: String,
+        token: &str,
         cx: &mut Context<Self>,
     ) {
         let id = new_id("mcp");

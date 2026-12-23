@@ -67,7 +67,7 @@ fn status_error(
     config: &McpServerConfig,
     status: &str,
     latency_ms: Option<u64>,
-    error: String,
+    error: &str,
     secret_values: &[String],
 ) -> McpServerStatus {
     let refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
@@ -81,7 +81,7 @@ fn status_error(
         protocol_version: None,
         plugin_id: config.plugin_id.clone(),
         tools: Vec::new(),
-        error: Some(redact_with_values(&error, &refs)),
+        error: Some(redact_with_values(error, &refs)),
     }
 }
 
@@ -173,7 +173,7 @@ impl McpStdioSession {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
         {
-            session.protocol_version = proto.to_owned();
+            proto.clone_into(&mut session.protocol_version);
         }
         if let Ok(guard) = framing_cell.lock() {
             session.framing = *guard;
@@ -188,7 +188,7 @@ impl McpStdioSession {
             .roundtrip(
                 id,
                 "initialize",
-                json!({
+                &json!({
                     "protocolVersion": PREFERRED_PROTOCOL_VERSION,
                     "capabilities": {},
                     "clientInfo": { "name": "openagent", "version": "2.0.0" }
@@ -217,7 +217,7 @@ impl McpStdioSession {
         &mut self,
         id: u64,
         method: &str,
-        params: Value,
+        params: &Value,
         timeout: Duration,
     ) -> Result<Value, McpRpcError> {
         let req = json!({
@@ -272,7 +272,7 @@ impl McpStdioSession {
         self.roundtrip(
             id,
             "tools/call",
-            json!({
+            &json!({
                 "name": tool_name,
                 "arguments": arguments,
             }),
@@ -677,7 +677,7 @@ fn probe_stdio_server(
             config,
             "Missing command",
             None,
-            "Configure an executable command for this stdio MCP server.".to_owned(),
+            "Configure an executable command for this stdio MCP server.",
             &secret_values,
         );
     }
@@ -687,12 +687,12 @@ fn probe_stdio_server(
     let mut session = match McpStdioSession::spawn(config, secrets) {
         Ok(s) => s,
         Err(err) => {
-            return status_error(config, "Launch failed", None, err, &secret_values);
+            return status_error(config, "Launch failed", None, &err, &secret_values);
         }
     };
     let protocol_version = Some(session.protocol_version.clone());
 
-    let tools_res = session.roundtrip(session.next_id, "tools/list", json!({}), timeout);
+    let tools_res = session.roundtrip(session.next_id, "tools/list", &json!({}), timeout);
     session.next_id = session.next_id.saturating_add(1);
     session.shutdown();
     let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -748,7 +748,7 @@ fn probe_http_server(
             config,
             "Invalid URL",
             None,
-            "HTTP MCP endpoint URL must start with http:// or https://.".to_owned(),
+            "HTTP MCP endpoint URL must start with http:// or https://.",
             &secret_values,
         );
     }
@@ -757,7 +757,7 @@ fn probe_http_server(
     let timeout = effective_timeout(config.timeout_ms);
     let client = match build_http_client(timeout) {
         Ok(c) => c,
-        Err(err) => return status_error(config, "HTTP error", None, err, &secret_values),
+        Err(err) => return status_error(config, "HTTP error", None, &err, &secret_values),
     };
     let headers = resolve_http_headers(config, secrets);
 
@@ -769,7 +769,7 @@ fn probe_http_server(
                 config,
                 "Handshake failed",
                 Some(latency_ms),
-                err,
+                &err,
                 &secret_values,
             );
         }
@@ -1127,9 +1127,10 @@ fn extract_tool_result_text(payload: &Value) -> String {
             return parts.join("\n");
         }
     }
-    payload
-        .get("result")
-        .map_or_else(|| "(empty result)".to_owned(), std::string::ToString::to_string)
+    payload.get("result").map_or_else(
+        || "(empty result)".to_owned(),
+        std::string::ToString::to_string,
+    )
 }
 
 #[cfg(test)]

@@ -367,7 +367,7 @@ fn render_expanded_body(
                             .bg(cx.theme().background)
                             .py_1()
                             .children(diff_text.lines().take(80).map(|line| {
-                                let (line_bg, line_fg) = if line.starts_with('+')
+                                let (line_bg, line_text) = if line.starts_with('+')
                                     && !line.starts_with("+++")
                                 {
                                     (success.opacity(0.11), success)
@@ -384,7 +384,7 @@ fn render_expanded_body(
                                     .bg(line_bg)
                                     .font_family(mono.clone())
                                     .text_size(px(11.))
-                                    .text_color(line_fg)
+                                    .text_color(line_text)
                                     .child(if line.is_empty() {
                                         " ".to_owned()
                                     } else {
@@ -496,6 +496,9 @@ pub fn render_plan_timeline(
         .filter(|s| matches!(s.status, PlanStatus::Completed))
         .count();
     let total = steps.len().max(1);
+    // Display-only progress percentage clamped to 0..=100; f32 precision is
+    // ample, so the usize -> f32 precision loss is moot.
+    #[allow(clippy::cast_precision_loss)]
     let pct = (done_count as f32 / total as f32 * 100.0).clamp(0.0, 100.0);
 
     v_flex()
@@ -687,7 +690,8 @@ fn format_tool_subtitle(record: &ToolCallRecord) -> Option<String> {
 }
 
 fn format_args_compact(record: &ToolCallRecord) -> String {
-    serde_json::to_string_pretty(&record.args).map_or_else(|_| "{}".to_owned(), |s| truncate_preview(&s, 800))
+    serde_json::to_string_pretty(&record.args)
+        .map_or_else(|_| "{}".to_owned(), |s| truncate_preview(&s, 800))
 }
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {

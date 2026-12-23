@@ -84,4 +84,4 @@ Bound globally in `apps/desktop/src/lib.rs`:
 
 ## 7. Automated tests
 
-The workspace contains **97 `#[test]` functions** across 15 files. See [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md) for the complete breakdown.
+The workspace carries unit tests across the protocol, runtime, and feature crates. See [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md) for coverage and the commands that reproduce current counts on demand.

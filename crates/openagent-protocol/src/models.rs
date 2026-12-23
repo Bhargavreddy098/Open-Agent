@@ -631,6 +631,7 @@ impl ProviderSaveRequest {
     }
 
     /// Attaches an API key that will be redacted in [`fmt::Debug`].
+    #[must_use]
     pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
         let value = key.into();
         if !value.trim().is_empty() {
@@ -1116,6 +1117,9 @@ impl ContextMetrics {
     }
 
     /// Returns clamped utilization fraction in `0.0..=1.0`.
+    // Display-only ratio clamped to 0.0..=1.0; f32 mantissa precision is
+    // ample for a progress bar, so the u64 -> f32 precision loss is moot.
+    #[allow(clippy::cast_precision_loss)]
     pub fn utilization(&self) -> f32 {
         let limit = self.limit_tokens.max(1);
         let ratio = self.total_tokens() as f32 / limit as f32;
@@ -1582,9 +1586,9 @@ mod tests {
             assert_eq!(s.total_tokens, 120);
             assert!(approx_eq(s.total_cost_usd, 0.02));
             assert_eq!(s.usage, SessionUsage::default());
-            assert!(s.runs.is_empty());
-            assert!(s.applied_run_ids.is_empty());
-            assert!(s.subagents.is_empty());
+            assert_eq!(s.runs, Vec::new());
+            assert_eq!(s.applied_run_ids, Vec::<String>::new());
+            assert_eq!(s.subagents, Vec::new());
         }
 
         let legacy_checkpoint = r#"{

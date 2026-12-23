@@ -31,6 +31,7 @@ pub enum ExtensionsTab {
 }
 
 pub(crate) type StrCb = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type WindowCb = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type PluginPolicyCb = Rc<dyn Fn(&str, ToolApprovalDefault, &mut Window, &mut App)>;
 pub(crate) type PluginSecretCb = Rc<dyn Fn(&str, &str, &str, &mut Window, &mut App)>;
 pub(crate) type McpHttpAddCb = Rc<dyn Fn(&str, &str, &str, &mut Window, &mut App)>;
@@ -69,7 +70,7 @@ pub(crate) struct ExtensionsState {
     pub on_install_catalog: Option<StrCb>,
     pub on_install_local: Option<StrCb>,
     pub on_install_git: Option<StrCb>,
-    pub on_sync_openai: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_sync_openai: Option<WindowCb>,
     pub on_install_openai: Option<StrCb>,
     pub on_toggle_plugin: Option<StrCb>,
     pub on_update_plugin: Option<StrCb>,
@@ -1182,11 +1183,12 @@ impl SettingsView {
                                                             return;
                                                         }
                                                         let pid = pid_sec.clone();
-                                                        this.extensions
-                                                            .secret_val_input
-                                                            .update(cx, |i, cx| {
+                                                        this.extensions.secret_val_input.update(
+                                                            cx,
+                                                            |i, cx| {
                                                                 i.set_value("", window, cx);
-                                                            });
+                                                            },
+                                                        );
                                                         if let Some(cb) = cb_sec.clone() {
                                                             window.defer(cx, move |window, cx| {
                                                                 cb(&pid, &env, &val, window, cx);
@@ -1495,7 +1497,7 @@ impl SettingsView {
                                     .cursor(CursorStyle::PointingHand)
                                     .child(label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.extensions.skills_scope = sc_owned.clone();
+                                        this.extensions.skills_scope.clone_from(&sc_owned);
                                         cx.notify();
                                     }))
                             }),

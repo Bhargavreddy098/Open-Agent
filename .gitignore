@@ -6,3 +6,4 @@ target/
 .audit-shots/
 .audit-tools/
 .test-shots/
+spikes/*/target/

@@ -63,6 +63,7 @@ impl TitleBarProps {
     }
 
     /// Sets the active git branch and modified file count.
+    #[must_use]
     pub fn with_git(mut self, branch: impl Into<SharedString>, changed_files: usize) -> Self {
         self.branch_name = Some(branch.into());
         self.changed_files = changed_files;
@@ -70,30 +71,35 @@ impl TitleBarProps {
     }
 
     /// Sets whether dark mode is currently active.
+    #[must_use]
     pub const fn dark_mode(mut self, enabled: bool) -> Self {
         self.dark_mode = enabled;
         self
     }
 
     /// Sets whether at least one provider and model are configured.
+    #[must_use]
     pub const fn provider_configured(mut self, configured: bool) -> Self {
         self.provider_configured = configured;
         self
     }
 
     /// Sets whether the right inspector panel is open.
+    #[must_use]
     pub const fn inspector_open(mut self, open: bool) -> Self {
         self.inspector_open = open;
         self
     }
 
     /// Sets whether the Settings screen is currently active.
+    #[must_use]
     pub const fn settings_open(mut self, open: bool) -> Self {
         self.settings_open = open;
         self
     }
 
     /// Sets the active agent execution state displayed in the title bar.
+    #[must_use]
     pub const fn agent_state(mut self, state: AgentExecutionState) -> Self {
         self.agent_state = state;
         self
@@ -133,42 +139,49 @@ impl TitleBar {
     }
 
     /// Registers the sidebar collapse toggle handler.
+    #[must_use]
     pub fn on_toggle_sidebar(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_toggle_sidebar = Some(Rc::new(handler));
         self
     }
 
     /// Registers the brand wordmark click handler.
+    #[must_use]
     pub fn on_home(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_home = Some(Rc::new(handler));
         self
     }
 
     /// Registers the open folder handler.
+    #[must_use]
     pub fn on_open_folder(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_open_folder = Some(Rc::new(handler));
         self
     }
 
     /// Registers the command palette trigger handler.
+    #[must_use]
     pub fn on_open_palette(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_open_palette = Some(Rc::new(handler));
         self
     }
 
     /// Registers the light/dark theme toggle handler.
+    #[must_use]
     pub fn on_toggle_theme(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_toggle_theme = Some(Rc::new(handler));
         self
     }
 
     /// Registers the settings button handler.
+    #[must_use]
     pub fn on_open_settings(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_open_settings = Some(Rc::new(handler));
         self
     }
 
     /// Registers the right inspector toggle handler.
+    #[must_use]
     pub fn on_toggle_inspector(
         mut self,
         handler: impl Fn(&mut Window, &mut App) + 'static,
@@ -178,6 +191,7 @@ impl TitleBar {
     }
 
     /// Registers the primary `Add provider` button handler.
+    #[must_use]
     pub fn on_add_provider(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_add_provider = Some(Rc::new(handler));
         self

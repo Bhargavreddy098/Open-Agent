@@ -8,25 +8,25 @@ For host wiring and event flow, see [`shell-and-wiring.md`](shell-and-wiring.md)
 
 Exports `SidebarView`, `TitleBar`, and `TitleBarProps`. No unit tests.
 
-- **`src/title_bar.rs` (564 lines):** Stateless `56px` frameless title bar. Interactive buttons keep `window.prevent_default()` and `cx.stop_propagation()`; only `drag_spacer` divs call `window.start_window_move()`.
-- **`src/sidebar.rs` (1,207 lines):** `268px` retained sidebar with live session search, collapsible `WORKSPACES`, `Active`/`Archived` session toggle, and provider/settings footer.
+- **`src/title_bar.rs`:** Stateless `56px` frameless title bar. Interactive buttons keep `window.prevent_default()` and `cx.stop_propagation()`; only `drag_spacer` divs call `window.start_window_move()`.
+- **`src/sidebar.rs`:** `268px` retained sidebar with live session search, collapsible `WORKSPACES`, `Active`/`Archived` session toggle, and provider/settings footer.
 
 ## `openagent-feature-chat` (`features/chat/`)
 
 Exports `ChatWorkspaceView`. No unit tests.
 
-- **`src/chat_view.rs` (1,709 lines):** Welcome view, composer (`TextareaState`, file attachments, permission/effort cycle pills, inline model picker capped at 40 models), transcript, inline permission approval card (including scoped MCP rules), and context footer. The enabled skill readiness badge now displays in Freehand mode (the old `!is_freehand` gate was removed).
-- **`src/tool_cards.rs` (714 lines):** `render_tool_card()` and `render_plan_timeline()` with category badges (`Mcp`, `Skill`, `Verification`, `Subagent`, `Planning`, etc.), MCP pulsing dot, diff preview, output preview, and retry button.
+- **`src/chat_view.rs`:** Welcome view, composer (`TextareaState`, file attachments, permission/effort cycle pills, inline model picker capped at 40 models), transcript, inline permission approval card (including scoped MCP rules), and context footer. The enabled skill readiness badge now displays in Freehand mode (the old `!is_freehand` gate was removed).
+- **`src/tool_cards.rs`:** `render_tool_card()` and `render_plan_timeline()` with category badges (`Mcp`, `Skill`, `Verification`, `Subagent`, `Planning`, etc.), MCP pulsing dot, diff preview, output preview, and retry button.
 
 ## `openagent-feature-inspector` (`features/inspector/`)
 
-Exports `InspectorViewPanel` and `SubagentEntry` (`src/inspector_view.rs`, 2,869 lines, 2 unit tests: `detects_local_and_https_urls`, `splits_cwd_sentinel_from_stdout`).
+Exports `InspectorViewPanel` and `SubagentEntry` (`src/inspector_view.rs`; unit tests `detects_local_and_https_urls`, `splits_cwd_sentinel_from_stdout`).
 
 Hosts 11 views (`Overview`, `Changes`, `Review`, `Worktrees`, `Checkpoints`, `Automations`, `Files`, `Editor`, `Terminal`, `Preview`, `SideQuestion`). Note: `Editor` still uses direct `std::fs` read/write and `Terminal` still spawns `powershell.exe` / `sh` directly rather than routing through `openagent-runtime`.
 
 ## `openagent-feature-settings` (`features/settings/`)
 
-Exports `SettingsView` and `ExtensionsTab` across two cohesive modules (`src/settings_view.rs`, 2,217 lines; `src/extensions_view.rs`, 2,074 lines). No unit tests.
+Exports `SettingsView` and `ExtensionsTab` across two cohesive modules (`src/settings_view.rs`, `src/extensions_view.rs`). No unit tests.
 
 | Section | Variant | Primary module | Capabilities |
 | --- | --- | --- | --- |

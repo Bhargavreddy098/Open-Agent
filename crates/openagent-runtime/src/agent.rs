@@ -43,6 +43,21 @@ pub(crate) fn build_client(timeout_secs: u64) -> Result<Client, String> {
         .map_err(|e| format!("HTTP client error: {e}"))
 }
 
+/// Builds the HTTP client used for streaming provider responses.
+///
+/// Unlike [`build_client`], this sets only a connect timeout and deliberately
+/// omits a total request timeout: a total timeout would cut off any streamed
+/// response that runs longer than the budget, even while deltas keep arriving.
+/// Streaming liveness is instead enforced by the harness stall watchdog in
+/// `freehand.rs`, which aborts a stream when no SSE data arrives for the
+/// configured stall limit.
+pub(crate) fn build_stream_client() -> Result<Client, String> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))
+}
+
 pub(crate) fn retry_delay(attempt: u32) -> Duration {
     Duration::from_millis(600 * u64::from(attempt))
 }

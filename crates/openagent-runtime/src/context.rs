@@ -76,29 +76,31 @@ pub fn compute_freehand_context_metrics(
     let tools_overhead = estimate_tokens(tool_schemas_json);
     let memory_tokens = estimate_tokens(memory_and_skills);
 
-    let (system_tokens, message_tokens, tool_tokens) = if let Some(raw) = transcript_json { match serde_json::from_str::<Value>(raw)
-        .ok()
-        .and_then(|value| value.as_array().cloned())
-    {
-        Some(items) => {
-            let (mut sys_tokens, msg_tokens, tool_tokens, sys_text) =
-                estimate_transcript_tokens(&items);
-            let trimmed_mem = memory_and_skills.trim();
-            if !trimmed_mem.is_empty() && sys_text.contains(trimmed_mem) {
-                sys_tokens = sys_tokens.saturating_sub(memory_tokens);
+    let (system_tokens, message_tokens, tool_tokens) = if let Some(raw) = transcript_json {
+        match serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+        {
+            Some(items) => {
+                let (mut sys_tokens, msg_tokens, tool_tokens, sys_text) =
+                    estimate_transcript_tokens(&items);
+                let trimmed_mem = memory_and_skills.trim();
+                if !trimmed_mem.is_empty() && sys_text.contains(trimmed_mem) {
+                    sys_tokens = sys_tokens.saturating_sub(memory_tokens);
+                }
+                (
+                    sys_tokens.saturating_add(tools_overhead),
+                    msg_tokens,
+                    tool_tokens,
+                )
             }
-            (
-                sys_tokens.saturating_add(tools_overhead),
-                msg_tokens,
-                tool_tokens,
-            )
+            None => (
+                estimate_tokens(system_prompt).saturating_add(tools_overhead),
+                estimate_tokens(raw),
+                0,
+            ),
         }
-        None => (
-            estimate_tokens(system_prompt).saturating_add(tools_overhead),
-            estimate_tokens(raw),
-            0,
-        ),
-    } } else {
+    } else {
         let (msg_tokens, tool_tokens) = estimate_chat_messages_tokens(messages);
         (
             estimate_tokens(system_prompt).saturating_add(tools_overhead),
@@ -155,8 +157,7 @@ fn estimate_transcript_tokens(messages: &[Value]) -> (u64, u64, u64, String) {
     let mut sys_text = String::new();
 
     for message in messages {
-        let serialized_tokens = serde_json::to_string(message)
-            .map_or(0, |s| estimate_tokens(&s));
+        let serialized_tokens = serde_json::to_string(message).map_or(0, |s| estimate_tokens(&s));
         match msg_role(message) {
             Some("system") => {
                 sys_tokens = sys_tokens.saturating_add(serialized_tokens);

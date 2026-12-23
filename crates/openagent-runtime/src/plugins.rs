@@ -115,7 +115,7 @@ pub fn load_plugin_manifest(plugin_dir: &Path) -> Result<PluginManifest, String>
         manifest.name.clone_from(&manifest.id);
     }
     if manifest.version.trim().is_empty() {
-        manifest.version = "0.1.0".to_owned();
+        "0.1.0".clone_into(&mut manifest.version);
     }
     Ok(manifest)
 }
@@ -143,7 +143,8 @@ fn parse_manifest_json(raw: &str, plugin_dir: &Path) -> Result<PluginManifest, S
     let id = val
         .get("id")
         .or_else(|| val.get("name"))
-        .and_then(Value::as_str).map_or_else(|| sanitize_plugin_id(&name), sanitize_plugin_id);
+        .and_then(Value::as_str)
+        .map_or_else(|| sanitize_plugin_id(&name), sanitize_plugin_id);
     let author = match val.get("author") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Object(map)) => map
@@ -368,7 +369,7 @@ pub fn install_plugin_from_local(
             .display()
             .to_string(),
     };
-    install_staged_from_dir(store, source_dir, manifest, source)
+    install_staged_from_dir(store, source_dir, &manifest, source)
 }
 
 /// Installs a plugin by cloning a Git repository into a temporary staging dir and validating it.
@@ -424,7 +425,7 @@ pub fn install_plugin_from_git(
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
     };
-    let installed = install_staged_from_dir(store, &stage, manifest, source);
+    let installed = install_staged_from_dir(store, &stage, &manifest, source);
     let _ = std::fs::remove_dir_all(&stage);
     installed
 }
@@ -610,7 +611,7 @@ pub fn remove_plugin(
 pub(crate) fn install_staged_from_dir(
     store: &mut LocalStore,
     source_dir: &Path,
-    manifest: PluginManifest,
+    manifest: &PluginManifest,
     source: PluginSource,
 ) -> Result<InstalledPlugin, String> {
     validate_plugin_id(&manifest.id)?;
@@ -642,7 +643,7 @@ pub(crate) fn install_staged_from_dir(
 
     let skill_rel = manifest.skills_dir.as_deref().unwrap_or("skills");
     let skill_ids = list_skill_folders(&target.join(skill_rel));
-    register_plugin_in_store(store, &manifest, source, &target, skill_ids)
+    register_plugin_in_store(store, manifest, source, &target, skill_ids)
 }
 
 fn register_plugin_in_store(
@@ -898,7 +899,10 @@ mod tests {
         // Disable cascades to MCP server and hides plugin skill root.
         assert!(set_plugin_enabled(&mut store, &pool, "demo-plugin", false)?);
         assert!(!store.data().mcp_servers[0].enabled);
-        assert_eq!(enabled_plugin_skill_roots(&store), [] as [(std::string::String, std::path::PathBuf); 0]);
+        assert_eq!(
+            enabled_plugin_skill_roots(&store),
+            [] as [(std::string::String, std::path::PathBuf); 0]
+        );
 
         // Update swaps version atomically.
         std::fs::write(
@@ -921,8 +925,14 @@ mod tests {
 
         // Remove cleans store records and directory.
         assert!(remove_plugin(&mut store, &pool, "demo-plugin")?);
-        assert_eq!(store.data().installed_plugins, [] as [openagent_protocol::InstalledPlugin; 0]);
-        assert_eq!(store.data().mcp_servers, [] as [openagent_protocol::McpServerConfig; 0]);
+        assert_eq!(
+            store.data().installed_plugins,
+            [] as [openagent_protocol::InstalledPlugin; 0]
+        );
+        assert_eq!(
+            store.data().mcp_servers,
+            [] as [openagent_protocol::McpServerConfig; 0]
+        );
         assert!(!Path::new(&updated.install_path).exists());
 
         let _ = std::fs::remove_dir_all(&base);

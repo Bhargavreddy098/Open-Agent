@@ -26,6 +26,9 @@ use openagent_protocol::{
     SessionUsage, SettingsSection, SkillInfo, SubagentRecord, ThemeAppearance, ToolCallRecord,
     ToolStatus, Workspace, WorkspaceId,
 };
+use openagent_runtime::shell_exec::{
+    list_workspace_files, read_text_file_in, run_terminal_command, write_text_file_in,
+};
 use openagent_runtime::{
     AgentEvent, FREEHAND_SYSTEM_PROMPT, FreehandTurnConfig, HostShellExecutor, LocalStore,
     MAX_SKILLS_CATALOG_CHARS, McpConnectionPool, SecretStore, add_worktree, atomic_write_file,
@@ -38,6 +41,7 @@ use openagent_runtime::{
 };
 use openagent_theme::{agent_state_pill, apply_appearance, format_tokens, is_dark, pulse_dot};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -267,8 +271,8 @@ impl OpenAgentShell {
             let w = weak.clone();
             view.set_on_open_folder(move |_, cx| {
                 if let Some(shell) = w.upgrade() {
-                    shell.update(cx, |this, cx| {
-                        this.pick_workspace_folder(cx);
+                    shell.update(cx, |_, cx| {
+                        Self::pick_workspace_folder(cx);
                     });
                 }
             });
@@ -334,8 +338,17 @@ impl OpenAgentShell {
             let w = weak.clone();
             view.set_on_open_folder(move |_, cx| {
                 if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |_, cx| {
+                        Self::pick_workspace_folder(cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_trust_workspace(move |_, cx| {
+                if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
-                        this.pick_workspace_folder(cx);
+                        this.trust_active_workspace(cx);
                     });
                 }
             });
@@ -407,8 +420,8 @@ impl OpenAgentShell {
             let w = weak.clone();
             panel.set_on_open_folder(move |_, cx| {
                 if let Some(shell) = w.upgrade() {
-                    shell.update(cx, |this, cx| {
-                        this.pick_workspace_folder(cx);
+                    shell.update(cx, |_, cx| {
+                        Self::pick_workspace_folder(cx);
                     });
                 }
             });
@@ -498,6 +511,34 @@ impl OpenAgentShell {
                     });
                 }
             });
+
+            panel.set_on_read_file(read_text_file_in);
+            panel.set_on_write_file(write_text_file_in);
+
+            let w = weak.clone();
+            panel.set_on_list_files(move |root, limit, cx| {
+                let p = root.to_path_buf();
+                let w = w.clone();
+                cx.defer(move |cx| {
+                    if let Some(shell) = w.upgrade() {
+                        shell.update(cx, |_, cx| {
+                            Self::refresh_inspector_files(p, limit, cx);
+                        });
+                    }
+                });
+            });
+
+            let w = weak.clone();
+            panel.set_on_terminal_run(move |command, cwd, cx| {
+                let w = w.clone();
+                cx.defer(move |cx| {
+                    if let Some(shell) = w.upgrade() {
+                        shell.update(cx, |_, cx| {
+                            Self::run_inspector_terminal(command, cwd, cx);
+                        });
+                    }
+                });
+            });
         });
 
         settings_view.update(cx, |view, _| {
@@ -525,12 +566,9 @@ impl OpenAgentShell {
 
             let w = weak.clone();
             view.set_on_save_provider(move |name, base_url, api_key, window, cx| {
-                let n = name.to_owned();
-                let u = base_url.to_owned();
-                let k = api_key.to_owned();
                 if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
-                        this.save_provider_and_fetch(n, u, k, window, cx);
+                        this.save_provider_and_fetch(name, base_url, api_key, window, cx);
                     });
                 }
             });
@@ -587,11 +625,23 @@ impl OpenAgentShell {
             });
 
             let w = weak.clone();
-            view.set_on_add_mcp(move |name, cmd, args, _, cx| {
-                let (n, c, a) = (name.to_owned(), cmd.to_owned(), args.to_owned());
+            view.set_on_remove_deny_rule(move |rule, _, cx| {
+                let r = rule.to_owned();
                 if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
-                        this.add_mcp_server(n, c, a, cx);
+                        this.store.data_mut().deny_rules.retain(|item| item != &r);
+                        this.save_store(cx);
+                        this.sync_views(cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_add_mcp(move |name, cmd, args, _, cx| {
+                let (n, c) = (name.to_owned(), cmd.to_owned());
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.add_mcp_server(n, c, args, cx);
                     });
                 }
             });
@@ -885,6 +935,25 @@ impl OpenAgentShell {
         cx.notify();
     }
 
+    /// Records the active workspace as trusted in the persisted trust store.
+    ///
+    /// The trust ceiling in the policy resolver reads this record on the next
+    /// run; the chat banner clears through `sync_views`.
+    fn trust_active_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.active_workspace_dir() else {
+            return;
+        };
+        match openagent_runtime::trust::set_trusted(self.store.data_mut(), &root, None) {
+            Ok(_) => {
+                if self.save_store(cx) {
+                    self.report_notice(format!("Trusted workspace {}", root.display()), cx);
+                }
+            }
+            Err(err) => self.report_notice(format!("Could not trust workspace: {err}"), cx),
+        }
+        self.sync_views(cx);
+    }
+
     pub(super) fn save_store(&mut self, cx: &mut Context<Self>) -> bool {
         if let Err(err) = self.store.save() {
             self.report_store_error(format!("Failed to save local store: {err}"), cx);
@@ -1045,6 +1114,7 @@ impl OpenAgentShell {
         let sessions = self.store.data().sessions.clone();
         let models = self.store.data().models.clone();
         let allow_rules = self.store.data().allow_rules.clone();
+        let deny_rules = self.store.data().deny_rules.clone();
         let settings = self.store.data().settings.clone();
         let send_on_enter = settings.send_on_enter;
         let auto_scroll = settings.auto_scroll;
@@ -1102,8 +1172,15 @@ impl OpenAgentShell {
                 cx,
             );
         });
+        let workspace_untrusted = self.active_workspace_dir().is_some_and(|root| {
+            !matches!(
+                openagent_runtime::trust::trust_level(self.store.data(), &root).unwrap_or_default(),
+                openagent_protocol::policy::TrustLevel::Trusted
+            )
+        });
         self.chat.update(cx, |chat, cx| {
             chat.set_provider_configured(configured, cx);
+            chat.set_workspace_untrusted(workspace_untrusted, cx);
             chat.set_workspace_label(ws_label, cx);
             chat.set_model_label(model_label, cx);
             chat.set_available_models(models.clone(), cx);
@@ -1131,6 +1208,7 @@ impl OpenAgentShell {
             view.set_data(settings, providers, usage, "2.0.0".to_owned(), db_path, cx);
             view.set_models(models, cx);
             view.set_allow_rules(allow_rules, cx);
+            view.set_deny_rules(deny_rules, cx);
             view.set_environment_tools(
                 builtin_tools(),
                 self.shell_label.clone(),
@@ -1485,11 +1563,12 @@ impl OpenAgentShell {
                 }
                 Ok(_) => match std::fs::read_to_string(&path) {
                     Ok(text) => {
-                        enriched_prompt.push_str(&format!(
+                        let _ = write!(
+                            enriched_prompt,
                             "\n\n--- File: {} ---\n{}\n--- End File ---",
                             path.display(),
                             text
-                        ));
+                        );
                     }
                     Err(_) => {
                         skipped_notes.push(format!(
@@ -1568,7 +1647,20 @@ impl OpenAgentShell {
         let auth_mode = provider.auth_header_mode;
         let workspace_path = self.active_workspace_dir();
         let max_retries = self.store.data().settings.gateway.max_retries;
-        let freehand_config = self.store.data().settings.freehand.clone();
+        let mut freehand_config = self.store.data().settings.freehand.clone();
+        {
+            // AppSettings owns the user-facing safety caps; FreehandConfig is the
+            // runtime mirror consumed by run_freehand_turn. Copy so stored
+            // settings always win over the mirror defaults. `reasoning_effort`
+            // is deliberately not mapped: no UI writer exists yet (the effort
+            // pill is inert), so the request omits the field.
+            let settings = &self.store.data().settings;
+            freehand_config.max_agent_turns = settings.max_agent_turns;
+            freehand_config.max_consecutive_tool_failures = settings.max_consecutive_tool_failures;
+            freehand_config.max_repeated_tool_calls = settings.max_repeated_tool_calls;
+            freehand_config.max_turn_tokens = settings.max_turn_tokens;
+            freehand_config.turn_timeout_secs = settings.turn_timeout_secs;
+        }
         let Some(ws_root) = workspace_path else {
             self.push_transcript_error(
                 &session_id,
@@ -1627,6 +1719,14 @@ impl OpenAgentShell {
             ws_root.clone(),
             session_dir.clone(),
         );
+        // Fail closed: an unrecorded workspace resolves to `Untrusted`, which
+        // the policy resolver treats as no host execution until the user grants
+        // trust from the chat banner.
+        let workspace_trust = openagent_runtime::trust::lookup(self.store.data(), &ws_root)
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
         let config = FreehandTurnConfig {
             session_id: session_id.clone(),
             workspace_root: ws_root,
@@ -1638,7 +1738,9 @@ impl OpenAgentShell {
             permission_mode,
             bypass_enabled,
             persistent_rules: self.store.data().allow_rules.clone(),
+            deny_rules: self.store.data().deny_rules.clone(),
             session_allowed: self.session_allowed_tools.clone(),
+            workspace_trust,
             freehand: freehand_config,
             session_dir: Some(session_dir),
             user_prompt: enriched_prompt,
@@ -1651,7 +1753,7 @@ impl OpenAgentShell {
             extensions: Some(self.build_freehand_extensions()),
         };
         std::thread::spawn(move || {
-            run_freehand_turn(config, &executor, &event_tx, &perm_rx, &cancel_worker);
+            run_freehand_turn(&config, &executor, &event_tx, &perm_rx, &cancel_worker);
         });
 
         let weak = cx.entity().downgrade();
@@ -1827,7 +1929,7 @@ impl OpenAgentShell {
             }
             AgentEvent::PlanUpdate(plan) => {
                 if is_active {
-                    self.active_plan = plan.clone();
+                    self.active_plan.clone_from(&plan);
                 }
                 let mut found = false;
                 if let Some(sess) = self
@@ -2015,9 +2117,9 @@ impl OpenAgentShell {
 
     fn save_provider_and_fetch(
         &mut self,
-        name: String,
-        base_url: String,
-        api_key: String,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2036,7 +2138,7 @@ impl OpenAgentShell {
         };
 
         if !api_key.trim().is_empty()
-            && let Err(err) = self.secrets.set_key(pid.as_str(), &api_key)
+            && let Err(err) = self.secrets.set_key(pid.as_str(), api_key)
         {
             self.settings_view.update(cx, |v, cx| {
                 v.set_provider_status(Some(format!("Key encryption warning: {err}")), false, cx);
@@ -2045,12 +2147,12 @@ impl OpenAgentShell {
 
         let conn = ProviderConnection {
             id: pid.clone(),
-            name: name.clone(),
-            base_url: base_url.clone(),
+            name: name.to_owned(),
+            base_url: base_url.to_owned(),
             auth_header_mode: auth_mode,
             enabled: true,
-            has_api_key: self.secrets.has_key(pid.as_str(), &base_url),
-            masked_api_key: self.secrets.masked_key(pid.as_str(), &base_url),
+            has_api_key: self.secrets.has_key(pid.as_str(), base_url),
+            masked_api_key: self.secrets.masked_key(pid.as_str(), base_url),
         };
         self.store.data_mut().providers.retain(|p| p.id != pid);
         self.store.data_mut().providers.insert(0, conn);
@@ -2098,7 +2200,12 @@ impl OpenAgentShell {
                         if this.store.data().settings.gateway.default_model.is_empty()
                             && let Some(first) = models.first()
                         {
-                            this.store.data_mut().settings.gateway.default_model = first.id.clone();
+                            this.store
+                                .data_mut()
+                                .settings
+                                .gateway
+                                .default_model
+                                .clone_from(&first.id);
                         }
                         this.store.data_mut().models = models;
                         this.save_store(cx);
@@ -2137,7 +2244,7 @@ impl OpenAgentShell {
     }
 
     fn select_default_model(&mut self, model_id: &str, cx: &mut Context<Self>) {
-        self.store.data_mut().settings.gateway.default_model = model_id.to_owned();
+        model_id.clone_into(&mut self.store.data_mut().settings.gateway.default_model);
         if let Some(sid) = self.active_session_id.clone()
             && let Some(sess) = self
                 .store
@@ -2146,7 +2253,7 @@ impl OpenAgentShell {
                 .iter_mut()
                 .find(|s| s.id == sid)
         {
-            sess.model = model_id.to_owned();
+            model_id.clone_into(&mut sess.model);
         }
         self.save_store(cx);
         self.sync_views(cx);
@@ -2184,7 +2291,7 @@ impl OpenAgentShell {
         .detach();
     }
 
-    fn pick_workspace_folder(&mut self, cx: &mut Context<Self>) {
+    fn pick_workspace_folder(cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -2354,11 +2461,48 @@ impl OpenAgentShell {
         .detach();
     }
 
+    fn refresh_inspector_files(root: PathBuf, limit: usize, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move { list_workspace_files(&root, limit) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.inspector.update(cx, |panel, cx| {
+                    panel.set_workspace_files(files, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn run_inspector_terminal(command: String, cwd: PathBuf, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { run_terminal_command(&command, &cwd) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.inspector.update(cx, |panel, cx| {
+                    panel.push_terminal_result(
+                        &result.stdout,
+                        &result.stderr,
+                        result.exit_code,
+                        cx,
+                    );
+                });
+            });
+        })
+        .detach();
+    }
+
     fn add_mcp_server(
         &mut self,
         name: String,
         command: String,
-        args_raw: String,
+        args_raw: &str,
         cx: &mut Context<Self>,
     ) {
         let args: Vec<String> = args_raw.split_whitespace().map(str::to_owned).collect();
@@ -3172,8 +3316,8 @@ impl Render for OpenAgentShell {
                     })
                     .on_open_folder(move |_, cx| {
                         if let Some(shell) = weak_folder.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.pick_workspace_folder(cx);
+                            shell.update(cx, |_, cx| {
+                                Self::pick_workspace_folder(cx);
                             });
                         }
                     })

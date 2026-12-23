@@ -1,6 +1,6 @@
 # Shared runtime helpers and hooks (`agent.rs`)
 
-`crates/openagent-runtime/src/agent.rs` (495 lines) no longer contains a separate agent turn loop (`run_agent_turn` and `AgentTurnConfig` were removed when Freehand became the sole active runtime). It provides shared HTTP/SSE helpers, model discovery, the `AgentEvent` enum, and timed lifecycle hook execution used by `freehand.rs` and `apps/desktop`.
+`crates/openagent-runtime/src/agent.rs` no longer contains a separate agent turn loop (`run_agent_turn` and `AgentTurnConfig` were removed when Freehand became the sole active runtime). It provides shared HTTP/SSE helpers, model discovery, the `AgentEvent` enum, and timed lifecycle hook execution used by `freehand.rs` and `apps/desktop`.
 
 For the active execution loop, see [`freehand.md`](freehand.md). For tool schemas and permissions, see [`tools-and-permissions.md`](tools-and-permissions.md).
 

@@ -8,6 +8,7 @@ description = "Self-contained local persistence, DPAPI secret store, agentic too
 
 [dependencies]
 openagent-protocol.workspace = true
+cap-std.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

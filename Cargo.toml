@@ -35,6 +35,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 tracing-appender = "0.2"
 sha2 = "0.10"
 
+# Capability-handle filesystem containment (refactor-plan Phase 0.3 GO decision)
+cap-std = "4.0.3"
+
 # Internal workspace crates (strict DAG: crates/* -> features/* -> apps/*)
 openagent-protocol = { path = "crates/openagent-protocol" }
 openagent-theme = { path = "crates/openagent-theme" }
@@ -58,3 +61,13 @@ module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
+# Structural lints suppressed workspace-wide (Wave 2 cleanup tranche):
+# too_many_lines — giant legacy UI/runtime modules (freehand.rs, app.rs,
+# inspector_view.rs, settings_view.rs, chat_view.rs, …) are monitored by
+# scripts/guardrails/file-size.mjs instead; splitting them is out of scope
+# for a lint cleanup and risks behavior changes.
+too_many_lines = "allow"
+# struct_excessive_bools — config/settings/UI-state structs carry many
+# boolean flags by design (feature toggles, view flags); converting them to
+# enums is a refactor, not a lint fix.
+struct_excessive_bools = "allow"

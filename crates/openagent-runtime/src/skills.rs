@@ -3,6 +3,7 @@
 use crate::tools::resolve_contained_path;
 use openagent_protocol::{SkillInfo, SkillMode};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Maximum characters injected per pinned skill body.
@@ -260,7 +261,7 @@ pub fn build_skills_catalog_prompt(skills: &[SkillInfo], max_chars: usize) -> St
         out.push_str(&line);
     }
     if omitted > 0 {
-        out.push_str(&format!("... and {omitted} more enabled skill(s).\n"));
+        let _ = writeln!(out, "... and {omitted} more enabled skill(s).");
     }
     out.push_str("</available_skills>");
     out
@@ -356,11 +357,6 @@ pub fn parse_frontmatter(raw: &str) -> (Option<String>, String) {
 
 /// Parses full Agent Skills YAML frontmatter fields safely without external YAML dependencies.
 pub fn parse_skill_frontmatter(raw: &str) -> ParsedSkillFrontmatter {
-    let mut parsed = ParsedSkillFrontmatter::default();
-    let Some(fm) = extract_frontmatter_slice(raw) else {
-        return parsed;
-    };
-
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Section {
         None,
@@ -368,6 +364,12 @@ pub fn parse_skill_frontmatter(raw: &str) -> ParsedSkillFrontmatter {
         Metadata,
         AllowedTools,
     }
+
+    let mut parsed = ParsedSkillFrontmatter::default();
+    let Some(fm) = extract_frontmatter_slice(raw) else {
+        return parsed;
+    };
+
     let mut section = Section::None;
 
     for line in fm.lines() {
@@ -415,7 +417,7 @@ pub fn parse_skill_frontmatter(raw: &str) -> ParsedSkillFrontmatter {
             if cleaned == ">" || cleaned == "|" || cleaned.is_empty() {
                 section = Section::Description;
             } else {
-                parsed.description = cleaned.to_owned();
+                cleaned.clone_into(&mut parsed.description);
             }
         } else if let Some(val) = trimmed.strip_prefix("license:") {
             let cleaned = unquote(val.trim());

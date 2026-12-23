@@ -1,6 +1,6 @@
 # Plugins, catalog, and OpenAI marketplace
 
-Reference for unified plugin management in `crates/openagent-runtime/src/plugins.rs` (929 lines), `plugin_catalog.rs` (204 lines), `openai_plugins.rs` (351 lines), and `plugins/catalog.json`.
+Reference for unified plugin management in `crates/openagent-runtime/src/plugins.rs`, `plugin_catalog.rs`, `openai_plugins.rs`, and `plugins/catalog.json`.
 
 For MCP transports and tool dispatch, see [`mcp.md`](mcp.md). For `SKILL.md` discovery and `load_skill`, see [`skills-hooks-memory.md`](skills-hooks-memory.md).
 

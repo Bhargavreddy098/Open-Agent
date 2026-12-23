@@ -95,7 +95,7 @@ impl<'de> Deserialize<'de> for WorkspaceRoot {
         D: Deserializer<'de>,
     {
         let raw = String::deserialize(deserializer)?;
-        Self::new(raw).map_err(|err| <D::Error as serde::de::Error>::custom(err))
+        Self::new(raw).map_err(<D::Error as serde::de::Error>::custom)
     }
 }
 
@@ -370,6 +370,7 @@ impl PolicyGeneration {
     }
 
     /// Returns the next generation, saturating at [`u64::MAX`].
+    #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
@@ -818,8 +819,14 @@ mod tests {
     use serde_json::Value;
     use std::path::PathBuf;
 
-    fn json_err(err: serde_json::Error) -> String {
-        err.to_string()
+    trait JsonExt<T> {
+        fn json_err(self) -> Result<T, String>;
+    }
+
+    impl<T> JsonExt<T> for Result<T, serde_json::Error> {
+        fn json_err(self) -> Result<T, String> {
+            self.map_err(|err| err.to_string())
+        }
     }
 
     fn temp_root() -> Result<WorkspaceRoot, String> {
@@ -857,7 +864,7 @@ mod tests {
         let temp = std::env::temp_dir();
         let root = WorkspaceRoot::new(&temp)?;
         assert_eq!(root.as_path(), temp.as_path());
-        assert!(!root.as_str().is_empty());
+        assert_ne!(root.as_str(), "");
         assert_eq!(root.to_string(), root.as_str());
         let child = WorkspaceRoot::new(temp.join("workspace").join("src"))?;
         assert!(child.as_path().starts_with(temp.as_path()));
@@ -867,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_root_rejects_invalid_paths() -> Result<(), String> {
+    fn workspace_root_rejects_invalid_paths() {
         assert!(WorkspaceRoot::new("").is_err());
         assert!(WorkspaceRoot::new("relative/workspace").is_err());
         assert!(WorkspaceRoot::new("./workspace").is_err());
@@ -881,14 +888,13 @@ mod tests {
             .unwrap_or_default();
         assert!(fs_root.is_absolute());
         assert!(WorkspaceRoot::new(fs_root).is_err());
-        Ok(())
     }
 
     #[test]
     fn workspace_root_serde_validates_on_deserialize() -> Result<(), String> {
         let root = temp_root()?;
-        let encoded = serde_json::to_string(&root).map_err(json_err)?;
-        let decoded: WorkspaceRoot = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&root).json_err()?;
+        let decoded: WorkspaceRoot = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, root);
         assert!(serde_json::from_str::<WorkspaceRoot>("\"relative/path\"").is_err());
         assert!(serde_json::from_str::<WorkspaceRoot>("\"\"").is_err());
@@ -905,13 +911,13 @@ mod tests {
         let trusted = WorkspaceTrust::trusted_with_note(1_700_000_000_000, "reviewed repo");
         assert!(trusted.is_trusted());
         assert_eq!(trusted.level(), TrustLevel::Trusted);
-        let encoded = serde_json::to_string(&trusted).map_err(json_err)?;
-        let decoded: WorkspaceTrust = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&trusted).json_err()?;
+        let decoded: WorkspaceTrust = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, trusted);
 
-        let untrusted_encoded = serde_json::to_string(&WorkspaceTrust::untrusted()).map_err(json_err)?;
+        let untrusted_encoded = serde_json::to_string(&WorkspaceTrust::untrusted()).json_err()?;
         let untrusted_decoded: WorkspaceTrust =
-            serde_json::from_str(&untrusted_encoded).map_err(json_err)?;
+            serde_json::from_str(&untrusted_encoded).json_err()?;
         assert_eq!(untrusted_decoded, WorkspaceTrust::untrusted());
 
         assert_eq!(TrustLevel::Trusted.label(), "trusted");
@@ -941,8 +947,8 @@ mod tests {
         assert!(sandboxed.supports(SandboxCapability::NetworkControl));
         assert!(sandboxed.supports(SandboxCapability::FsReadConfinement));
 
-        let encoded = serde_json::to_string(&sandboxed).map_err(json_err)?;
-        let decoded: CapabilitySet = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&sandboxed).json_err()?;
+        let decoded: CapabilitySet = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, sandboxed);
         Ok(())
     }
@@ -969,8 +975,8 @@ mod tests {
         assert!(!NetworkPolicy::AllowDomains(BTreeSet::new()).permits_host("crates.io"));
 
         for policy in [&deny, &allow_all, &scoped] {
-            let encoded = serde_json::to_string(policy).map_err(json_err)?;
-            let decoded: NetworkPolicy = serde_json::from_str(&encoded).map_err(json_err)?;
+            let encoded = serde_json::to_string(policy).json_err()?;
+            let decoded: NetworkPolicy = serde_json::from_str(&encoded).json_err()?;
             assert_eq!(&decoded, policy);
         }
         Ok(())
@@ -992,8 +998,8 @@ mod tests {
         let case_variant = policy.allows("path");
         assert_eq!(case_variant, cfg!(windows));
 
-        let encoded = serde_json::to_string(&policy).map_err(json_err)?;
-        let decoded: EnvPolicy = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&policy).json_err()?;
+        let decoded: EnvPolicy = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, policy);
         Ok(())
     }
@@ -1008,9 +1014,9 @@ mod tests {
         assert_eq!(next.value(), 2);
         assert!(next > initial);
         assert_eq!(PolicyGeneration::new(u64::MAX).next().value(), u64::MAX);
-        let encoded = serde_json::to_string(&next).map_err(json_err)?;
+        let encoded = serde_json::to_string(&next).json_err()?;
         assert_eq!(encoded, "2");
-        let decoded: PolicyGeneration = serde_json::from_str(&encoded).map_err(json_err)?;
+        let decoded: PolicyGeneration = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, next);
         Ok(())
     }
@@ -1034,11 +1040,13 @@ mod tests {
             host_execution: HostExecution::Forbidden,
             sandbox_required: SandboxRequirement::Required,
         };
-        let encoded = serde_json::to_string(&policy).map_err(json_err)?;
-        let decoded: EffectivePolicy = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&policy).json_err()?;
+        let decoded: EffectivePolicy = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, policy);
 
-        let bumped = policy.clone().with_generation(PolicyGeneration::initial().next());
+        let bumped = policy
+            .clone()
+            .with_generation(PolicyGeneration::initial().next());
         assert_eq!(bumped.generation.value(), 2);
         assert!(bumped.has_same_content(&policy));
 
@@ -1053,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn instruction_bundle_hash_is_deterministic() -> Result<(), String> {
+    fn instruction_bundle_hash_is_deterministic() {
         let skills_a = vec![
             PinnedSkill::new("rust-pro", "aaaa"),
             PinnedSkill::new("alpha", "bbbb"),
@@ -1081,15 +1089,14 @@ mod tests {
         assert_eq!(bundle.policy_summary(), "Sandbox required; network denied.");
         assert_eq!(bundle.workspace_instructions().len(), 1);
         assert_eq!(bundle.pinned_skills()[0].name, "alpha");
-        Ok(())
     }
 
     #[test]
-    fn instruction_bundle_hash_changes_with_any_field() -> Result<(), String> {
-        let skills = vec![PinnedSkill::new("rust-pro", "aaaa")];
-        let base = sample_bundle("System prompt.", TrustLevel::Trusted, skills.clone());
-        let other_prompt = sample_bundle("System prompt!", TrustLevel::Trusted, skills.clone());
-        let other_trust = sample_bundle("System prompt.", TrustLevel::Untrusted, skills.clone());
+    fn instruction_bundle_hash_changes_with_any_field() {
+        let skills = || vec![PinnedSkill::new("rust-pro", "aaaa")];
+        let base = sample_bundle("System prompt.", TrustLevel::Trusted, skills());
+        let other_prompt = sample_bundle("System prompt!", TrustLevel::Trusted, skills());
+        let other_trust = sample_bundle("System prompt.", TrustLevel::Untrusted, skills());
         let other_skill = sample_bundle(
             "System prompt.",
             TrustLevel::Trusted,
@@ -1101,7 +1108,7 @@ mod tests {
             "System prompt.",
             "Global memory.",
             vec![sample_instruction(TrustLevel::Trusted)],
-            skills,
+            skills(),
             "Sandbox required; network denied.",
         );
         let other_id = InstructionBundle::new(
@@ -1110,7 +1117,7 @@ mod tests {
             "System prompt.",
             "Global memory.",
             vec![sample_instruction(TrustLevel::Trusted)],
-            Vec::new(),
+            skills(),
             "Sandbox required; network denied.",
         );
         let other_summary = InstructionBundle::new(
@@ -1119,7 +1126,7 @@ mod tests {
             "System prompt.",
             "Global memory.",
             vec![sample_instruction(TrustLevel::Trusted)],
-            Vec::new(),
+            skills(),
             "Host execution allowed.",
         );
         let other_memory = InstructionBundle::new(
@@ -1128,7 +1135,16 @@ mod tests {
             "System prompt.",
             "Other memory.",
             vec![sample_instruction(TrustLevel::Trusted)],
+            skills(),
+            "Sandbox required; network denied.",
+        );
+        let other_instructions = InstructionBundle::new(
+            "bundle-1",
+            3,
+            "System prompt.",
+            "Global memory.",
             Vec::new(),
+            skills(),
             "Sandbox required; network denied.",
         );
         for other in [
@@ -1139,10 +1155,10 @@ mod tests {
             &other_id,
             &other_summary,
             &other_memory,
+            &other_instructions,
         ] {
             assert_ne!(base.content_hash(), other.content_hash());
         }
-        Ok(())
     }
 
     #[test]
@@ -1164,18 +1180,18 @@ mod tests {
             "trusted workspace instructions"
         );
 
-        let encoded = serde_json::to_string(&bundle).map_err(json_err)?;
-        let decoded: InstructionBundle = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&bundle).json_err()?;
+        let decoded: InstructionBundle = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, bundle);
 
-        let mut tampered: Value = serde_json::from_str(&encoded).map_err(json_err)?;
+        let mut tampered: Value = serde_json::from_str(&encoded).json_err()?;
         tampered["systemPrompt"] = Value::String("Injected system prompt.".to_owned());
-        let tampered_text = serde_json::to_string(&tampered).map_err(json_err)?;
+        let tampered_text = serde_json::to_string(&tampered).json_err()?;
         assert!(serde_json::from_str::<InstructionBundle>(&tampered_text).is_err());
 
-        let mut wrong_hash: Value = serde_json::from_str(&encoded).map_err(json_err)?;
+        let mut wrong_hash: Value = serde_json::from_str(&encoded).json_err()?;
         wrong_hash["contentHash"] = Value::String("0".repeat(64));
-        let wrong_hash_text = serde_json::to_string(&wrong_hash).map_err(json_err)?;
+        let wrong_hash_text = serde_json::to_string(&wrong_hash).json_err()?;
         assert!(serde_json::from_str::<InstructionBundle>(&wrong_hash_text).is_err());
         Ok(())
     }
@@ -1187,8 +1203,8 @@ mod tests {
         assert_eq!(instruction.trust(), TrustLevel::Untrusted);
         assert_eq!(instruction.origin().label(), "fileContent");
         assert!(!instruction.is_trusted_authority());
-        let encoded = serde_json::to_string(&instruction).map_err(json_err)?;
-        let decoded: WorkspaceInstructions = serde_json::from_str(&encoded).map_err(json_err)?;
+        let encoded = serde_json::to_string(&instruction).json_err()?;
+        let decoded: WorkspaceInstructions = serde_json::from_str(&encoded).json_err()?;
         assert_eq!(decoded, instruction);
         Ok(())
     }
@@ -1234,8 +1250,8 @@ mod tests {
             assert_eq!(origin.is_trusted_authority(), *trusted);
             assert_eq!(origin.label(), *label);
             assert!(origin.canonical_label().starts_with(*label));
-            let encoded = serde_json::to_string(origin).map_err(json_err)?;
-            let decoded: ContentOrigin = serde_json::from_str(&encoded).map_err(json_err)?;
+            let encoded = serde_json::to_string(origin).json_err()?;
+            let decoded: ContentOrigin = serde_json::from_str(&encoded).json_err()?;
             assert_eq!(&decoded, origin);
         }
         assert_ne!(

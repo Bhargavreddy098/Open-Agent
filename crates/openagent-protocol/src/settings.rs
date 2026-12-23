@@ -18,6 +18,7 @@ pub enum ThemeAppearance {
 
 impl ThemeAppearance {
     /// Returns the toggled counterpart between light and dark.
+    #[must_use]
     pub const fn toggled(self) -> Self {
         match self {
             Self::Dark => Self::Light,
@@ -293,6 +294,45 @@ pub struct FreehandConfig {
     /// Context-window compaction threshold settings.
     #[serde(default)]
     pub context_management: ContextManagementConfig,
+    /// Maximum characters of one bash or MCP tool result sent into the model
+    /// transcript. Head and tail are kept around an explicit truncation marker.
+    /// `0` disables the cap. The UI preview path is unaffected.
+    #[serde(default = "default_max_tool_result_chars")]
+    pub max_tool_result_chars: usize,
+    /// Safety cap for autonomous agent loop iterations within one run,
+    /// mirroring the `AppSettings::max_agent_turns` guard of the same name.
+    /// `0` disables the guard.
+    #[serde(default = "default_max_turns")]
+    pub max_agent_turns: u16,
+    /// Maximum consecutive failed tool calls tolerated in one run before the
+    /// loop aborts, mirroring `AppSettings::max_consecutive_tool_failures`.
+    /// `0` disables the guard.
+    #[serde(default = "default_max_consecutive_tool_failures")]
+    pub max_consecutive_tool_failures: u32,
+    /// Maximum consecutive identical tool calls tolerated in one run before the
+    /// loop aborts, mirroring `AppSettings::max_repeated_tool_calls`. The guard
+    /// stops the loop when the count exceeds this value, so the configured
+    /// number of identical calls in a row is still allowed. `0` disables it.
+    #[serde(default = "default_max_repeated_tool_calls")]
+    pub max_repeated_tool_calls: u32,
+    /// Maximum cumulative prompt plus completion tokens for one agent turn,
+    /// mirroring `AppSettings::max_turn_tokens`. `0` disables the guard.
+    #[serde(default = "default_max_turn_tokens")]
+    pub max_turn_tokens: u64,
+    /// Optional wall-clock timebox for one agent turn in seconds, mirroring
+    /// `AppSettings::turn_timeout_secs`. `None` disables the guard.
+    #[serde(default = "default_turn_timeout_secs")]
+    pub turn_timeout_secs: Option<u64>,
+    /// Stream stall watchdog: abort a streaming provider response when no SSE
+    /// data arrives for this many seconds. Replaces the removed total request
+    /// timeout so long responses are not cut off mid-stream.
+    #[serde(default = "default_stream_stall_timeout_secs")]
+    pub stream_stall_timeout_secs: u64,
+    /// Optional reasoning effort hint sent to the provider as `reasoning_effort`.
+    /// When `None` the field is omitted entirely so providers that reject it
+    /// keep working.
+    #[serde(default)]
+    pub reasoning_effort: Option<EffortLevel>,
 }
 
 const fn default_freehand_timeout() -> u64 {
@@ -307,6 +347,14 @@ const fn default_max_output_bytes() -> usize {
     512 * 1024
 }
 
+const fn default_max_tool_result_chars() -> usize {
+    16_000
+}
+
+const fn default_stream_stall_timeout_secs() -> u64 {
+    180
+}
+
 impl Default for FreehandConfig {
     fn default() -> Self {
         Self {
@@ -318,6 +366,14 @@ impl Default for FreehandConfig {
             output_usd_per_mtok: 0.0,
             max_output_bytes: default_max_output_bytes(),
             context_management: ContextManagementConfig::default(),
+            max_tool_result_chars: default_max_tool_result_chars(),
+            max_agent_turns: default_max_turns(),
+            max_consecutive_tool_failures: default_max_consecutive_tool_failures(),
+            max_repeated_tool_calls: default_max_repeated_tool_calls(),
+            max_turn_tokens: default_max_turn_tokens(),
+            turn_timeout_secs: default_turn_timeout_secs(),
+            stream_stall_timeout_secs: default_stream_stall_timeout_secs(),
+            reasoning_effort: None,
         }
     }
 }

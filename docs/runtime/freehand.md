@@ -1,12 +1,12 @@
 # Foundational Freehand harness (`freehand.rs`)
 
-`crates/openagent-runtime/src/freehand.rs` (6,183 lines, 38 unit tests) is the sole active execution loop in `openagent-desktop`. It combines a minimal prompt and native host `bash` execution with editable transcript memory, host budgets, and optional extension dispatch.
+`crates/openagent-runtime/src/freehand.rs` is the sole active execution loop in `openagent-desktop`. It combines a minimal prompt and native host `bash` execution with editable transcript memory, host budgets, and optional extension dispatch.
 
 ## Core architecture
 
 1. Minimal descriptive system prompt (`FREEHAND_SYSTEM_PROMPT`) without mandatory task-solving workflows.
 2. Native host `bash(command, timeout_s?)` execution with model-controlled timeouts (`1..=86400`, default `120`).
-3. Model-editable, provider-native JSON conversation transcript at `$FREEHAND_SESSION/transcript.json` with validation, `.bak` snapshots, and automatic revert on malformed edits or HTTP 400/422 rejection.
+3. Model-editable, provider-native JSON conversation transcript at `$FREEHAND_SESSION/transcript.json` with validation, `.bak` snapshots, and automatic revert on malformed edits or HTTP 400/422 rejection. Model edits that add, remove, modify, or relocate `system` messages are not trusted: `repair_untrusted_system_messages()` restores the leading trusted system region from the harness snapshot after each bash round, keeps every other model edit, and flags the attempt both as a UI harness notice and as a model-visible note on the tool result.
 4. Informational `[harness]` telemetry footer reporting turn, context tokens, cumulative input/output/cached tokens, cost, and elapsed minutes.
 
 Two optional, model-controlled core extensions are registered alongside `bash` in `crates/openagent-runtime/src/tools.rs::tool_definitions_json()`:
@@ -44,11 +44,30 @@ When `extensions` contains discovered MCP tools or enabled skills, `run_freehand
 ## Permission checks and timed hooks
 
 - `bash` calls check `evaluate_permission(..., "bash", ...)` and `classify_tool_risk("bash", ...)` (emits `bash:{first}*` rules and honors legacy `run_command` rules).
+- Session grants are scoped: "Allow session"/"Allow always" insert the exact `bash:<command>` rule, never the bare tool name, and `session_grant_covers()` (matching `tools.rs::match_rule` semantics) upgrades a later `Ask` to `Allow` only when the scoped grant covers the command. A `tool:*` rule can never degrade to tool-wide. The same scoped-grant check applies inside `run_subagent_bash()`.
 - MCP calls check `evaluate_mcp_permission()` and `classify_mcp_tool_risk()` (emits scoped `mcp__<server_id>:<tool_name>` rules).
 - `load_skill` runs read-only against enabled skills with strict directory containment.
 - When `extensions.hooks` is non-empty, `execute_hooks_with_timeout()` (30 s cap) runs `PreToolUse` and `PostToolUse` around `bash` and MCP calls and `OnTurnEnd` when a turn finishes without tool calls, emitting `AgentEvent::HookExecuted`.
 - Bounded subagent guardrails: max 10 turns, max 50,000 tokens (capped by host budget), 90 s timeout, stall guard (2 identical calls), failure streak guard (3 consecutive failures), and no recursion.
 
-## Automated tests (38)
+## Main-loop guardrails and context caps
 
-Tests in `freehand.rs` cover the 3-tool prompt contract, timeout clamping, cancellation, editable transcript edits and auto-revert, multimodal pass-through, status footers, budgets, `Ask`/deny and `AllowAlways` rules, `update_plan`, `read_only` and `write` subagent isolation, `freehand_dispatches_load_skill_and_blocks_traversal`, and `freehand_dispatches_mcp_tool_with_permissions_and_hooks`.
+`run_freehand_turn()` enforces the safety caps carried by `FreehandConfig` (`apps/desktop/src/app.rs` copies the user-facing `AppSettings` guard fields into the config at run start; serde defaults keep old stores loadable). Each violated guard stops the loop with a visible failure reason and finalizes the pending tool batch consistently:
+
+| Guard | `FreehandConfig` field | Default |
+| --- | --- | --- |
+| Agent turn cap | `max_agent_turns` | 20 |
+| Consecutive tool failures | `max_consecutive_tool_failures` | 3 |
+| Repeated identical calls | `max_repeated_tool_calls` | 2 |
+| Per-turn prompt + completion tokens | `max_turn_tokens` | 200,000 |
+| Per-turn wall-clock timebox | `turn_timeout_secs` | 300 |
+
+Context and streaming caps:
+
+- `max_tool_result_chars` (default 16,000, `0` disables) caps bash and MCP results entering the transcript: `cap_tool_result_content()` keeps head plus tail around an explicit `[harness] tool output truncated: ...` marker, so the stored result is provably within the cap. The UI preview path (`preview_with_footer()`, 2,400 chars) is separate and unchanged.
+- The streaming client uses a connect timeout only (no total timeout); a stall watchdog based on time since the last chunk (`stream_stall_timeout_secs`, default 180) aborts a stalled stream while polling the cancel flag.
+- `reasoning_effort: Option<EffortLevel>` is sent as `"reasoning_effort"` only when `Some`; when `None` the field is omitted so providers that reject it keep working. No UI writer sets it yet (the composer effort pill is inert; see [`../known-gaps.md`](../known-gaps.md)).
+
+## Automated tests
+
+Tests in `freehand.rs` cover the 3-tool prompt contract, timeout clamping, cancellation, editable transcript edits and auto-revert, untrusted system-message repair, multimodal pass-through, status footers, budgets, `Ask`/deny and scoped `AllowSession`/`AllowAlways` grants, the five main-loop guards, tool-result capping, stream completion and stall abort, `reasoning_effort` request inclusion/omission, `update_plan`, `read_only` and `write` subagent isolation, `freehand_dispatches_load_skill_and_blocks_traversal`, and `freehand_dispatches_mcp_tool_with_permissions_and_hooks`.

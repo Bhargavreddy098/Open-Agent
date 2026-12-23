@@ -93,7 +93,7 @@ pub fn parse_openai_marketplace_json(
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                 {
-                    display_name = dn.to_owned();
+                    dn.clone_into(&mut display_name);
                 }
                 if let Some(desc) = m_val
                     .pointer("/interface/shortDescription")
@@ -101,7 +101,7 @@ pub fn parse_openai_marketplace_json(
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                 {
-                    description = desc.to_owned();
+                    desc.clone_into(&mut description);
                 }
             }
         }
@@ -251,7 +251,7 @@ pub fn install_openai_plugin(
         repo_url: OPENAI_PLUGINS_REPO_URL.to_owned(),
         plugin_name: trimmed.to_owned(),
     };
-    install_staged_from_dir(store, &plugin_dir, manifest, source)
+    install_staged_from_dir(store, &plugin_dir, &manifest, source)
 }
 
 fn humanize_slug(slug: &str) -> String {

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
+use tracing_subscriber::prelude::*;
 
 /// Name of the directory under the data directory that holds rolling log files.
 pub const LOG_DIR_NAME: &str = "logs";
@@ -103,7 +104,7 @@ impl TelemetryConfig {
         if let Some(raw) = level {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                config.level = trimmed.to_owned();
+                trimmed.clone_into(&mut config.level);
             }
         }
         config
@@ -204,7 +205,6 @@ pub fn flush_telemetry() {
 /// Enters an `app_startup` span on the calling thread.
 ///
 /// Keep the returned guard alive for the startup work that should be timed.
-#[must_use]
 pub fn startup_span(app_version: &str) -> tracing::span::EnteredSpan {
     tracing::info_span!("app_startup", version = %app_version).entered()
 }
@@ -727,7 +727,6 @@ fn current_log_path(data_dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tracing_subscriber::prelude::*;
 
     fn temp_dir(label: &str) -> Result<PathBuf, String> {
         let dir = std::env::temp_dir().join(format!(
@@ -971,7 +970,7 @@ mod tests {
         let copied =
             std::fs::metadata(bundle.join("logs").join(log_name)).map_err(|err| err.to_string())?;
         assert!(copied.len() <= MAX_DIAGNOSTICS_LOG_FILE_BYTES);
-        assert!(!copied.len() == 0);
+        assert!(copied.len() > 0);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

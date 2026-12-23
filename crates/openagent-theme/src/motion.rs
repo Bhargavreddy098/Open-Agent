@@ -155,6 +155,9 @@ pub fn fade_reveal(id: impl Into<ElementId>, content: impl IntoElement) -> impl 
 }
 
 /// Formats a duration in milliseconds as a concise developer metric (`42ms`, `1.8s`, `2m 04s`).
+// Display-only formatting to one decimal place; u64 -> f64 precision loss is
+// irrelevant for realistic millisecond durations.
+#[allow(clippy::cast_precision_loss)]
 pub fn format_duration_ms(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms}ms")
@@ -167,6 +170,9 @@ pub fn format_duration_ms(ms: u64) -> String {
 }
 
 /// Formats a token count concisely (`840`, `12.4k`, `128k`).
+// Display-only formatting to at most one decimal place; u64 -> f64 precision
+// loss is irrelevant for realistic token counts.
+#[allow(clippy::cast_precision_loss)]
 pub fn format_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         format!("{:.1}M", tokens as f64 / 1_000_000.0)

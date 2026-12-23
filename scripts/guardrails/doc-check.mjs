@@ -23,10 +23,10 @@ const staleCountPhrases = [
   "41 `.rs` files",
   "reports 13 files",
 ];
-// Files outside this tranche's ownership that still carry stale counts. This list only shrinks:
-// an entry with no remaining stale phrase is an error. Owned docs (AGENTS.md, ARCHITECTURE.md,
-// docs/development/guardrails-and-testing.md) and everything else under docs/ fail immediately.
-const pendingCountCleanup = new Set(["README.md", "FEATURES.md"]);
+// Files that still carry stale counts outside the current cleanup scope. This list only
+// shrinks: an entry with no remaining stale phrase is an error. Every other markdown file fails
+// immediately on a stale phrase.
+const pendingCountCleanup = new Set();
 
 const skipDir = (name) =>
   name === "target" ||

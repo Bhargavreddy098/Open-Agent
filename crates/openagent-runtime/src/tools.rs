@@ -839,6 +839,17 @@ pub fn classify_mcp_tool_risk(server_id: &str, server_name: &str, tool_name: &st
 }
 
 /// Evaluates permission for a resolved MCP tool call with server and plugin scopes.
+///
+/// Legacy ad-hoc matcher, kept exported for compatibility and direct tests.
+/// The Freehand harness decides MCP calls through the pure policy resolver
+/// (`crate::policy::resolve_tool_permission`), which mirrors this ordering:
+/// plugin `denied_tools` and `Deny` defaults become explicit deny rules,
+/// `allowed_tools` and `Allow` defaults become allow rules, and server-scoped
+/// session/persistent entries match natively because the resolver action uses
+/// the `mcp__<server_id>` tool name with the original MCP tool name as target.
+/// The one deliberate delta is bare slug-form entries (`mcp__<id>__<tool>`),
+/// which the frozen rule grammar does not express; see
+/// `docs/development/policy.md`.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_mcp_permission(
     mode: PermissionMode,
@@ -920,6 +931,16 @@ fn match_mcp_pattern(pattern: &str, tool_name: &str) -> bool {
 }
 
 /// Evaluates whether a tool call can execute automatically, needs approval, or is denied.
+///
+/// Legacy ad-hoc matcher, kept exported for compatibility and direct tests.
+/// The Freehand harness decides tool calls through the pure policy resolver
+/// (`crate::policy::resolve_tool_permission`), which mirrors this ordering and
+/// this rule grammar (see `match_rule` and `crate::policy` rule matching):
+/// read-only auto-allow, Plan denial, the Bypass gate, session allowances,
+/// persistent allow rules (including legacy `run_command` aliases), and the
+/// Auto safe-command heuristic. The harness keeps the Auto heuristic live via
+/// [`is_safe_auto_bash_command`], which gates the resolver's `Auto` mode
+/// default; see `docs/development/policy.md`.
 pub fn evaluate_permission(
     mode: PermissionMode,
     bypass_enabled: bool,
@@ -946,30 +967,46 @@ pub fn evaluate_permission(
     {
         return ToolPolicy::Allow;
     }
-    if matches!(mode, PermissionMode::Auto) && tool_name == "bash" {
-        let cmd = arg_str(args, "command").unwrap_or("").trim().to_lowercase();
-        let has_shell_chain = cmd
-            .chars()
-            .any(|c| matches!(c, ';' | '|' | '&' | '>' | '<' | '`' | '\n' | '\r'))
-            || cmd.contains("$(");
-        let safe = !has_shell_chain
-            && [
-                "git status",
-                "git diff",
-                "git log",
-                "cargo check",
-                "cargo test",
-                "npm test",
-                "ls",
-                "dir",
-            ]
-            .iter()
-            .any(|prefix| cmd.starts_with(prefix));
-        if safe {
-            return ToolPolicy::Allow;
-        }
+    if matches!(mode, PermissionMode::Auto)
+        && tool_name == "bash"
+        && is_safe_auto_bash_command(arg_str(args, "command").unwrap_or(""))
+    {
+        return ToolPolicy::Allow;
     }
     ToolPolicy::Ask
+}
+
+/// Returns `true` when an Auto-mode bash command is a safe, non-chained
+/// inspection prefix (`git status`, `git diff`, `git log`, `cargo check`,
+/// `cargo test`, `npm test`, `ls`, `dir`).
+///
+/// Chained commands (containing `;`, `|`, `&`, `<`, `>`, backticks, newlines,
+/// or `$(...)`) are never safe. This single implementation backs both the
+/// legacy [`evaluate_permission`] evaluator and the Freehand resolver-driven
+/// Auto-mode gate in `freehand.rs`: the pure policy resolver's `Auto` mode
+/// default allows execution, so the harness downgrades a mode-default allow
+/// for a non-safe command back to a default ask, preserving pre-wiring
+/// behavior. See `docs/development/policy.md`.
+#[must_use]
+pub fn is_safe_auto_bash_command(command: &str) -> bool {
+    let cmd = command.trim().to_lowercase();
+    let has_shell_chain = cmd
+        .chars()
+        .any(|c| matches!(c, ';' | '|' | '&' | '>' | '<' | '`' | '\n' | '\r'))
+        || cmd.contains("$(");
+    !has_shell_chain
+        && [
+            "git status",
+            "git diff",
+            "git log",
+            "cargo check",
+            "cargo test",
+            "npm test",
+            "ls",
+            "dir",
+        ]
+        .iter()
+        .any(|prefix| cmd.starts_with(prefix))
 }
 
 fn match_rule(rule: &str, tool_name: &str, args: &BTreeMap<String, Value>) -> bool {

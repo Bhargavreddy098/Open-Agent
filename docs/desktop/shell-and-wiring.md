@@ -1,6 +1,6 @@
 # Desktop shell and wiring (`apps/desktop`)
 
-`apps/desktop/` (`openagent-desktop`, 4,345 lines across 8 Rust files) is the Tier 4 host application. Because feature crates cannot depend on `openagent-runtime` or one another, `OpenAgentShell` in `apps/desktop/src/app.rs` (3,411 lines) and `apps/desktop/src/extensions.rs` (553 lines) owns all cross-feature coordination, runtime invocation, persistence, and background event pumping.
+`apps/desktop/` (`openagent-desktop`) is the Tier 4 host application. Because feature crates cannot depend on `openagent-runtime` or one another, `OpenAgentShell` in `apps/desktop/src/app.rs` and `apps/desktop/src/extensions.rs` owns all cross-feature coordination, runtime invocation, persistence, and background event pumping.
 
 For the four feature crates it hosts, see [`feature-crates.md`](feature-crates.md).
 
@@ -52,6 +52,6 @@ For the four feature crates it hosts, see [`feature-crates.md`](feature-crates.m
 - `rescan_skills()` calls `discover_all_skills()` with `enabled_plugin_skill_roots(&self.store)`.
 - `apply_workspace_change()` reloads `<workspace>/AGENTS.md` and calls `rescan_skills(cx)`.
 
-## Command palette (`src/dialogs/palette.rs`, 309 lines)
+## Command palette (`src/dialogs/palette.rs`)
 
 `PaletteCommand` defines 20 variants: `NewSession`, `OpenReview`, `OpenFiles`, `OpenTerminal`, `OpenWorktrees`, `OpenCheckpoints`, `OpenAutomations`, `SaveCheckpoint`, `CompactContext`, `ToggleTheme`, `OpenProviders`, `OpenMcp` (`"Settings: Plugins & MCP"`), `OpenOpenAiPlugins` (`"Settings: OpenAI Plugins"`), `OpenSkills` (`"Settings: Skills"`), `OpenPluginCatalog` (`"Extensions: Browse Plugin Catalog"`), `RescanSkills` (`"Extensions: Rescan Skills"`), `ReconnectMcp` (`"Extensions: Reconnect MCP Servers"`), `OpenHooks`, `OpenMemory`, and `SelectSession(String)`.

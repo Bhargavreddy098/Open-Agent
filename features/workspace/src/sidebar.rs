@@ -36,7 +36,7 @@ fn action_icon_btn(
     color: Hsla,
     hover_color: Hsla,
     hover_bg: Hsla,
-    on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_click: SimpleCallback,
 ) -> impl IntoElement {
     div()
         .id(id)
@@ -307,7 +307,7 @@ impl SidebarView {
     ) {
         self.confirm_delete_session = None;
         self.renaming_session = Some(id.clone());
-        self.rename_original_title = current_title.to_owned();
+        current_title.clone_into(&mut self.rename_original_title);
         self.rename_input.update(cx, |input, cx| {
             input.set_value(current_title, window, cx);
         });
@@ -382,7 +382,7 @@ impl SidebarView {
         colors: SessionRowColors,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let commit_cb: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+        let commit_cb: SimpleCallback = Rc::new({
             let view = cx.entity().downgrade();
             move |window, cx| {
                 if let Some(entity) = view.upgrade() {
@@ -392,7 +392,7 @@ impl SidebarView {
                 }
             }
         });
-        let cancel_cb: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+        let cancel_cb: SimpleCallback = Rc::new({
             let view = cx.entity().downgrade();
             move |_, cx| {
                 if let Some(entity) = view.upgrade() {
@@ -562,7 +562,7 @@ impl SidebarView {
         let sid_rename = session.id.clone();
         let title_rename = session.title.clone();
         let rename_view = cx.entity().downgrade();
-        let on_rename_btn: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+        let on_rename_btn: SimpleCallback = Rc::new(move |window, cx| {
             if let Some(entity) = rename_view.upgrade() {
                 entity.update(cx, |this, cx| {
                     this.start_rename_session(&sid_rename, &title_rename, window, cx);
@@ -572,7 +572,7 @@ impl SidebarView {
 
         let sid_pin = session.id.clone();
         let on_pin = self.on_toggle_pin_session.clone();
-        let on_pin_btn: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+        let on_pin_btn: SimpleCallback = Rc::new(move |window, cx| {
             if let Some(handler) = &on_pin {
                 handler(&sid_pin, window, cx);
             }
@@ -580,7 +580,7 @@ impl SidebarView {
 
         let sid_archive = session.id.clone();
         let on_archive = self.on_toggle_archive_session.clone();
-        let on_archive_btn: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+        let on_archive_btn: SimpleCallback = Rc::new(move |window, cx| {
             if let Some(handler) = &on_archive {
                 handler(&sid_archive, window, cx);
             }
@@ -588,7 +588,7 @@ impl SidebarView {
 
         let sid_delete = session.id.clone();
         let delete_view = cx.entity().downgrade();
-        let on_delete_btn: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
+        let on_delete_btn: SimpleCallback = Rc::new(move |_, cx| {
             if let Some(entity) = delete_view.upgrade() {
                 entity.update(cx, |this, cx| {
                     this.renaming_session = None;

@@ -1,6 +1,6 @@
 # Built-in tools, extension routing, and permissions (`tools.rs`)
 
-`crates/openagent-runtime/src/tools.rs` (1,249 lines) is the single built-in tool registry, dynamic extension tool builder, workspace path containment helper, and permission classifier for OpenAgent's Freehand harness.
+`crates/openagent-runtime/src/tools.rs` is the single built-in tool registry, dynamic extension tool builder, workspace path containment helper, and permission classifier for OpenAgent's Freehand harness.
 
 ## Core built-in tools (3)
 
@@ -40,6 +40,8 @@ Rules run top to bottom:
 5. `persistent_rules` matching via `match_rule` -> `Allow` (legacy `run_command` rules continue to match `bash`).
 6. `PermissionMode::Auto` and safe non-chained `bash` prefix -> `Allow`.
 7. Otherwise -> `Ask`.
+
+Session grants are scoped by the Freehand loop: "Allow session"/"Allow always" insert the exact `bash:<command>` rule rather than the bare tool name, and `freehand.rs::session_grant_covers()` (mirroring `match_rule` semantics, scoped `tool:arg` form only) upgrades a later `Ask` to `Allow` when a grant covers the command. Because entries are no longer bare tool names, step 4's exact `contains(tool_name)` never matches a scoped entry on its own; the same scoped-grant check also applies inside `run_bounded_subagent()`'s bash path.
 
 ### MCP tools (`evaluate_mcp_permission`)
 

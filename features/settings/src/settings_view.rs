@@ -34,6 +34,7 @@ type ThemeCallback = Rc<dyn Fn(ThemeAppearance, &mut Window, &mut App)>;
 type SaveProviderCallback = Rc<dyn Fn(&str, &str, &str, &mut Window, &mut App)>;
 type StrCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type SettingsCallback = Rc<dyn Fn(AppSettings, &mut Window, &mut App)>;
+type MemorySaveCallback = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 
 fn section_icon(section: SettingsSection) -> IconName {
     match section {
@@ -118,6 +119,7 @@ pub struct SettingsView {
     providers: Vec<ProviderConnection>,
     models: Vec<ModelConfig>,
     allow_rules: Vec<String>,
+    deny_rules: Vec<String>,
     tools: Vec<BuiltinToolInfo>,
     pub(crate) mcp_servers: Vec<McpServerConfig>,
     pub(crate) mcp_statuses: Vec<McpServerStatus>,
@@ -164,6 +166,7 @@ pub struct SettingsView {
     on_select_model: Option<StrCallback>,
     on_settings_change: Option<SettingsCallback>,
     on_remove_allow_rule: Option<StrCallback>,
+    on_remove_deny_rule: Option<StrCallback>,
     pub(crate) on_add_mcp: Option<SaveProviderCallback>,
     pub(crate) on_probe_mcp: Option<StrCallback>,
     pub(crate) on_toggle_mcp: Option<StrCallback>,
@@ -174,7 +177,7 @@ pub struct SettingsView {
     on_add_hook: Option<SaveProviderCallback>,
     on_toggle_hook: Option<StrCallback>,
     on_delete_hook: Option<StrCallback>,
-    on_save_memory: Option<Rc<dyn Fn(&str, &str, &mut Window, &mut App)>>,
+    on_save_memory: Option<MemorySaveCallback>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -381,6 +384,7 @@ impl SettingsView {
             providers: Vec::new(),
             models: Vec::new(),
             allow_rules: Vec::new(),
+            deny_rules: Vec::new(),
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             mcp_statuses: Vec::new(),
@@ -427,6 +431,7 @@ impl SettingsView {
             on_select_model: None,
             on_settings_change: None,
             on_remove_allow_rule: None,
+            on_remove_deny_rule: None,
             on_add_mcp: None,
             on_probe_mcp: None,
             on_toggle_mcp: None,
@@ -530,6 +535,12 @@ impl SettingsView {
     /// Updates the persistent permission allow rules shown in Permissions.
     pub fn set_allow_rules(&mut self, rules: Vec<String>, cx: &mut Context<Self>) {
         self.allow_rules = rules;
+        cx.notify();
+    }
+
+    /// Updates the persistent permission deny rules shown in Permissions.
+    pub fn set_deny_rules(&mut self, rules: Vec<String>, cx: &mut Context<Self>) {
+        self.deny_rules = rules;
         cx.notify();
     }
 
@@ -651,7 +662,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workspace_agents_md = project.to_owned();
+        project.clone_into(&mut self.workspace_agents_md);
         self.project_memory_dirty = false;
         self.global_memory_input.update(cx, |t, cx| {
             t.set_value(global, window, cx);
@@ -666,7 +677,7 @@ impl SettingsView {
     ///
     /// The updated text is flushed into the project memory textarea on the next render.
     pub fn set_workspace_memory(&mut self, project: &str, cx: &mut Context<Self>) {
-        self.workspace_agents_md = project.to_owned();
+        project.clone_into(&mut self.workspace_agents_md);
         self.project_memory_dirty = true;
         self.memory_status_msg = None;
         cx.notify();
@@ -751,6 +762,14 @@ impl SettingsView {
         handler: impl Fn(&str, &mut Window, &mut App) + 'static,
     ) {
         self.on_remove_allow_rule = Some(Rc::new(handler));
+    }
+
+    /// Registers callback invoked when removing a persistent permission deny rule.
+    pub fn set_on_remove_deny_rule(
+        &mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_remove_deny_rule = Some(Rc::new(handler));
     }
 
     fn emit_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1475,6 +1494,7 @@ impl SettingsView {
             }
             SettingsSection::Permissions => {
                 let on_remove = self.on_remove_allow_rule.clone();
+                let on_remove_deny = self.on_remove_deny_rule.clone();
                 v_flex()
                     .gap_5()
                     .child(Self::section_header(
@@ -1576,6 +1596,55 @@ impl SettingsView {
                                     .child(
                                         div()
                                             .id(ElementId::from(format!("rm-rule-{rule}")))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.text_color(fg))
+                                            .child(Icon::new(IconName::X).size(px(12.)))
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(handler) = &cb {
+                                                    handler(&pat, window, cx);
+                                                }
+                                            }),
+                                    )
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .p_4()
+                            .gap_2()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child(format!("Saved Deny Rules ({})", self.deny_rules.len())),
+                            )
+                            .when(self.deny_rules.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(muted_fg)
+                                        .child("No permanent deny rules yet."),
+                                )
+                            })
+                            .children(self.deny_rules.iter().map(|rule| {
+                                let pat = rule.clone();
+                                let cb = on_remove_deny.clone();
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(px(6.))
+                                    .bg(muted)
+                                    .child(div().text_size(px(12.)).text_color(fg).child(rule.clone()))
+                                    .child(
+                                        div()
+                                            .id(ElementId::from(format!("rm-deny-rule-{rule}")))
                                             .cursor(CursorStyle::PointingHand)
                                             .text_color(muted_fg)
                                             .hover(move |s| s.text_color(fg))

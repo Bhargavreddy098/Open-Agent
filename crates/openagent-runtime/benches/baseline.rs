@@ -1,13 +1,11 @@
 //! Deterministic benchmark baselines for the Phase 0.4 harness.
 //!
-//! Run with `cargo bench -p openagent-runtime --bench baseline`. The harness
-//! prints one JSON document with per-case sample statistics so CI can compare a
-//! run against the recorded baseline without inventing latency targets.
-//!
-//! Fixtures come from fixed constants and a fixed-seed LCG (no wall clock, OS
-//! randomness, network, or host state). Timing uses `std::time::Instant` only;
-//! no benchmark crates. Output goes to `<workspace>/target/bench/baseline.json`
-//! (override with `OPENAGENT_BENCH_OUT`) and is echoed once to stdout.
+//! Run with `cargo bench -p openagent-runtime --bench baseline`. Prints one JSON
+//! document of per-case sample statistics so CI can compare a run against the
+//! recorded baseline without inventing latency targets. Fixtures come from fixed
+//! constants and a fixed-seed LCG (no wall clock, OS randomness, or network);
+//! timing uses `std::time::Instant` only. Output goes to
+//! `<workspace>/target/bench/baseline.json` (override `OPENAGENT_BENCH_OUT`).
 
 #![allow(clippy::cast_precision_loss)] // millisecond statistics are reported as f64
 
@@ -26,9 +24,10 @@ use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const SAMPLES: usize = 21; // timed samples per case
+const SAMPLES: usize = 31; // timed samples per case
 const WARMUP: usize = 2; // untimed repetitions before sampling
 const SAMPLE_TARGET: Duration = Duration::from_millis(5); // iterations calibrated to this
+const MIN_ITERATIONS: u64 = 3; // floor so each sample averages at least a few calls
 const MAX_ITERATIONS: u64 = 20_000; // cap so a sub-microsecond case cannot spin forever
 const MESSAGE_COUNT: usize = 1_000; // messages in the transcript fixtures
 const KEEP_RECENT: usize = 200; // recent messages preserved by compaction
@@ -47,11 +46,6 @@ struct Lcg {
 }
 
 impl Lcg {
-    /// Creates a generator from a fixed seed.
-    const fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
     /// Advances the generator and returns the next value.
     fn next_u64(&mut self) -> u64 {
         self.state = self
@@ -77,7 +71,6 @@ struct CaseResult {
     iterations: u64,
     samples_ms: Vec<f64>,
     median_ms: f64,
-    mean_ms: f64,
     min_ms: f64,
     max_ms: f64,
     stddev_ms: f64,
@@ -126,21 +119,17 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Resolves the output path: `OPENAGENT_BENCH_OUT` when set, else the workspace
-/// `target/bench/baseline.json` (independent of the process working directory).
+/// Output path: `OPENAGENT_BENCH_OUT` when set, else the workspace `target/bench/baseline.json`.
 fn output_path() -> PathBuf {
     if let Ok(custom) = std::env::var("OPENAGENT_BENCH_OUT") {
         if !custom.trim().is_empty() {
             return PathBuf::from(custom);
         }
     }
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop();
-    path.pop();
-    path.push("target");
-    path.push("bench");
-    path.push("baseline.json");
-    path
+    let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root.pop();
+    root.pop();
+    root.join("target").join("bench").join("baseline.json")
 }
 
 /// Runs one case: calibrate iterations, warm up, collect `SAMPLES` timed samples.
@@ -167,17 +156,15 @@ fn measure(
     }
 
     let median_ms = median(&samples_ms);
-    let mean_ms = mean(&samples_ms);
     Ok(CaseResult {
         name,
         fixture,
         iterations,
         min_ms: min(&samples_ms),
         max_ms: max(&samples_ms),
-        stddev_ms: stddev(&samples_ms, mean_ms),
+        stddev_ms: stddev(&samples_ms, mean(&samples_ms)),
         samples_ms,
         median_ms,
-        mean_ms,
     })
 }
 
@@ -204,7 +191,7 @@ fn calibrate_iterations(op: &mut impl FnMut() -> Result<u64, String>) -> Result<
         return Ok(1);
     }
     let wanted = (SAMPLE_TARGET.as_secs_f64() / per_iteration).ceil();
-    let bounded = wanted.clamp(1.0, MAX_ITERATIONS as f64);
+    let bounded = wanted.clamp(MIN_ITERATIONS as f64, MAX_ITERATIONS as f64);
     Ok(bounded as u64)
 }
 
@@ -216,7 +203,7 @@ fn median(values: &[f64]) -> f64 {
     sorted.sort_by(f64::total_cmp);
     let mid = sorted.len() / 2;
     if sorted.len() % 2 == 0 {
-        (sorted[mid - 1] + sorted[mid]) / 2.0
+        f64::midpoint(sorted[mid - 1], sorted[mid])
     } else {
         sorted[mid]
     }
@@ -258,13 +245,13 @@ fn render_json(cases: &[CaseResult]) -> Result<String, String> {
     let document = json!({
         "schema": 1,
         "note": "Timings are machine-dependent and this bench asserts no absolute latency \
-                 threshold. Each case reports per-iteration milliseconds over 21 timed samples \
-                 after 2 warm-up passes; iterations are auto-calibrated to a ~5 ms sample target. \
-                 Compare runs with scripts/bench/gate.mjs, which flags a case for review only when \
-                 the current median exceeds the recorded baseline median by more than k combined \
-                 standard deviations (k = 3). diff_hunk_apply currently measures a bench-local \
-                 reference hunk applier because no public hunk-apply API exists in the workspace \
-                 yet (Phase 7 deliverable); see docs/development/benchmarks.md.",
+                 threshold. Each case reports per-iteration milliseconds over 31 timed samples \
+                 after 2 warm-up passes; iterations are auto-calibrated to a ~5 ms sample target \
+                 (at least 3 per sample). Compare runs with scripts/bench/gate.mjs: it flags a \
+                 case for review only when the current median exceeds the baseline median by more \
+                 than k combined standard deviations (k = 3). diff_hunk_apply measures a bench-local \
+                 reference hunk applier because no public hunk-apply API exists in the workspace yet \
+                 (Phase 7 deliverable); see docs/development/benchmarks.md.",
         "machine": {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -286,7 +273,6 @@ fn case_json(case: &CaseResult) -> Value {
         "samples": case.samples_ms.len(),
         "samples_ms": case.samples_ms.iter().copied().map(round_ms).collect::<Vec<f64>>(),
         "median_ms": round_ms(case.median_ms),
-        "mean_ms": round_ms(case.mean_ms),
         "min_ms": round_ms(case.min_ms),
         "max_ms": round_ms(case.max_ms),
         "stddev_ms": round_ms(case.stddev_ms),
@@ -420,7 +406,9 @@ impl Drop for TempDir {
 }
 
 fn build_fixtures() -> Result<Fixtures, String> {
-    let mut lcg = Lcg::new(0x5EED_0BAD_C0FF_EE01);
+    let mut lcg = Lcg {
+        state: 0x5EED_0BAD_C0FF_EE01,
+    };
     let session_id = SessionId::new("bench-session-0001");
     let transcript_value = build_transcript(&mut lcg);
     let chat_messages = build_chat_messages(&mut lcg, &session_id);
@@ -497,8 +485,7 @@ fn build_transcript(lcg: &mut Lcg) -> Vec<Value> {
     let mut messages = Vec::with_capacity(MESSAGE_COUNT);
     messages.push(json!({"role": "system", "content": system_prompt()}));
 
-    let mut call_index = 0_u64;
-    for _ in 0..199 {
+    for call_index in 0..199_u64 {
         push_text(&mut messages, "user", lcg, 24);
         push_text(&mut messages, "assistant", lcg, 40);
         push_text(&mut messages, "user", lcg, 24);
@@ -508,7 +495,6 @@ fn build_transcript(lcg: &mut Lcg) -> Vec<Value> {
             "tool_call_id": format!("call-{call_index:04}"),
             "content": format!("exit 0: {} checks passed", 10 + (call_index % 7)),
         }));
-        call_index += 1;
     }
 
     push_text(&mut messages, "user", lcg, 24);
@@ -715,7 +701,7 @@ fn parse_patch(patch: &str) -> Result<Vec<Hunk>, String> {
                 lines: Vec::new(),
             });
         } else if line.starts_with("--- ") || line.starts_with("+++ ") {
-            continue;
+            // Diff header lines are not hunk content; skip them.
         } else if let Some(hunk) = current.as_mut() {
             let mut chars = line.chars();
             let tag = chars.next().unwrap_or(' ');
@@ -746,7 +732,10 @@ fn parse_hunk_old_start(rest: &str) -> Result<usize, String> {
     let old = spec
         .strip_prefix('-')
         .ok_or_else(|| format!("hunk header missing old range: `{spec}`"))?;
-    let start = old.split(',').next().ok_or("hunk header missing old start")?;
+    let start = old
+        .split(',')
+        .next()
+        .ok_or("hunk header missing old start")?;
     start
         .parse::<usize>()
         .map_err(|err| format!("invalid hunk old start `{start}`: {err}"))

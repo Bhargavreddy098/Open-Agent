@@ -32,19 +32,19 @@ impl FileIconTone {
     pub fn color(self, cx: &App) -> Hsla {
         let colors = &cx.theme().colors;
         match self {
-            Self::Neutral => colors.muted_foreground,
-            Self::Systems => colors.warning,
+            Self::Neutral | Self::Config => colors.muted_foreground,
+            Self::Systems | Self::Git => colors.warning,
             Self::Script => colors.info,
-            Self::Config => colors.muted_foreground,
             Self::Docs => colors.accent_foreground,
-            Self::Shell => colors.success,
-            Self::Test => colors.success,
-            Self::Git => colors.warning,
+            Self::Shell | Self::Test => colors.success,
         }
     }
 }
 
 /// Resolves a crisp icon and subtle semantic tone for a workspace file path.
+// `filename` is derived from `path.to_lowercase()`, so the `.key`/`.pem`
+// suffix checks below are intentionally case-insensitive already.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 pub fn file_icon_for(path: &str) -> (IconName, FileIconTone) {
     let lower = path.to_lowercase();
     let filename = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
@@ -124,10 +124,10 @@ pub const fn tool_status_icon(status: ToolStatus) -> IconName {
     match status {
         ToolStatus::PendingApproval => IconName::ShieldAlert,
         ToolStatus::Running => IconName::LoaderCircle,
-        ToolStatus::Completed => IconName::CircleCheck,
         ToolStatus::Denied => IconName::Lock,
         ToolStatus::Error => IconName::CircleX,
         ToolStatus::Cancelled => IconName::CircleMinus,
+        // Completed (and any future variant) resolves to the check icon.
         _ => IconName::CircleCheck,
     }
 }
@@ -140,7 +140,7 @@ pub fn tool_status_color(status: ToolStatus, cx: &App) -> Hsla {
         ToolStatus::Running => colors.info,
         ToolStatus::Completed => colors.success,
         ToolStatus::Denied | ToolStatus::Error => colors.danger,
-        ToolStatus::Cancelled => colors.muted_foreground,
+        // Cancelled (and any future variant) resolves to muted.
         _ => colors.muted_foreground,
     }
 }
@@ -151,7 +151,6 @@ pub const fn agent_state_icon(state: AgentExecutionState) -> IconName {
         AgentExecutionState::Idle => IconName::CircleDot,
         AgentExecutionState::Preparing => IconName::LoaderCircle,
         AgentExecutionState::Thinking => IconName::BrainCircuit,
-        AgentExecutionState::Streaming => IconName::Activity,
         AgentExecutionState::ToolPendingApproval => IconName::ShieldAlert,
         AgentExecutionState::ToolExecuting => IconName::Zap,
         AgentExecutionState::Verifying => IconName::ShieldCheck,
@@ -160,6 +159,7 @@ pub const fn agent_state_icon(state: AgentExecutionState) -> IconName {
         AgentExecutionState::Completed => IconName::CircleCheck,
         AgentExecutionState::Cancelled => IconName::CircleMinus,
         AgentExecutionState::Error => IconName::CircleX,
+        // Streaming (and any future variant) resolves to the activity pulse.
         _ => IconName::Activity,
     }
 }
@@ -168,7 +168,6 @@ pub const fn agent_state_icon(state: AgentExecutionState) -> IconName {
 pub fn agent_state_color(state: AgentExecutionState, cx: &App) -> Hsla {
     let colors = &cx.theme().colors;
     match state {
-        AgentExecutionState::Idle | AgentExecutionState::Cancelled => colors.muted_foreground,
         AgentExecutionState::Preparing
         | AgentExecutionState::Thinking
         | AgentExecutionState::Streaming
@@ -179,6 +178,7 @@ pub fn agent_state_color(state: AgentExecutionState, cx: &App) -> Hsla {
         }
         AgentExecutionState::Verifying | AgentExecutionState::Completed => colors.success,
         AgentExecutionState::Error => colors.danger,
+        // Idle, Cancelled (and any future variant) resolve to muted.
         _ => colors.muted_foreground,
     }
 }

@@ -1,5 +1,7 @@
 //! Right-side inspector panel matching Electron's `RightInspector.tsx` with
 //! working local views for Review/Git Diff, Files/Editor, Terminal, Browser, and Side Questions.
+//! All filesystem and shell work is delegated to host callback ports wired by the
+//! desktop shell into `openagent-runtime`; this crate performs no direct I/O.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
@@ -18,19 +20,7 @@ use openagent_protocol::{
 };
 use openagent_theme::{file_icon_for, format_duration_ms, pulse_dot};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
-
-const SKIP_DIRS: &[&str] = &[
-    ".git",
-    "node_modules",
-    "target",
-    "dist",
-    "dist-electron",
-    "release",
-    ".next",
-    "__pycache__",
-];
 
 const MAX_FILES: usize = 250;
 
@@ -105,6 +95,10 @@ type GitRefreshCallback = Rc<dyn Fn(&str, &mut App)>;
 type GitStageAllCallback = Rc<dyn Fn(&str, &mut App)>;
 type GitCommitCallback = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 type GitWorktreeAddCallback = Rc<dyn Fn(&str, &str, &str, &mut Window, &mut App)>;
+type FileReadCallback = Rc<dyn Fn(&Path, &Path) -> Result<String, String>>;
+type FileWriteCallback = Rc<dyn Fn(&Path, &Path, &str) -> Result<(), String>>;
+type FileListCallback = Rc<dyn Fn(&Path, usize, &mut App)>;
+type TerminalRunCallback = Rc<dyn Fn(String, PathBuf, &mut App)>;
 
 /// Stateful right-side inspector panel owning the overview hub and live sub-views.
 pub struct InspectorViewPanel {
@@ -157,6 +151,10 @@ pub struct InspectorViewPanel {
     on_git_stage_all: Option<GitStageAllCallback>,
     on_git_commit: Option<GitCommitCallback>,
     on_git_add_worktree: Option<GitWorktreeAddCallback>,
+    on_read_file: Option<FileReadCallback>,
+    on_write_file: Option<FileWriteCallback>,
+    on_list_files: Option<FileListCallback>,
+    on_terminal_run: Option<TerminalRunCallback>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -312,6 +310,10 @@ impl InspectorViewPanel {
             on_git_stage_all: None,
             on_git_commit: None,
             on_git_add_worktree: None,
+            on_read_file: None,
+            on_write_file: None,
+            on_list_files: None,
+            on_terminal_run: None,
             _subscriptions: vec![search_sub, side_sub, term_sub, browser_sub],
         };
         if let Ok(cwd) = std::env::current_dir() {
@@ -439,6 +441,54 @@ impl InspectorViewPanel {
         cx.notify();
     }
 
+    /// Replaces the Files view listing with a freshly enumerated workspace snapshot.
+    pub fn set_workspace_files(&mut self, files: Vec<(String, PathBuf)>, cx: &mut Context<Self>) {
+        self.workspace_files = files
+            .into_iter()
+            .map(|(rel_path, full_path)| WorkspaceFileEntry {
+                rel_path,
+                full_path,
+            })
+            .collect();
+        cx.notify();
+    }
+
+    /// Applies a finished terminal command to the history, tracks the new cwd,
+    /// and refreshes git state. Uses the prompt/command captured when the
+    /// command started; stale results without an active command are ignored.
+    pub fn push_terminal_result(
+        &mut self,
+        raw_stdout: &str,
+        raw_stderr: &str,
+        exit_code: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_running = false;
+        let Some((prompt_label, command)) = self.terminal_active_cmd.take() else {
+            cx.notify();
+            return;
+        };
+        let (stdout, next_cwd) = split_cwd_sentinel(raw_stdout);
+        let stderr = raw_stderr.trim_end();
+        let output = match (stdout.trim().is_empty(), raw_stderr.trim().is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => stdout,
+            (true, false) => stderr.to_owned(),
+            (false, false) => format!("{stdout}\n{stderr}"),
+        };
+        if let Some(dir) = next_cwd {
+            self.terminal_cwd = dir;
+        }
+        self.terminal_history.push(TerminalEntry {
+            cwd: prompt_label,
+            command,
+            output,
+            exit_code,
+        });
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
     /// Updates parallel subagent entries.
     pub fn set_subagents(&mut self, subagents: Vec<SubagentEntry>, cx: &mut Context<Self>) {
         self.subagents = subagents;
@@ -527,6 +577,32 @@ impl InspectorViewPanel {
         self.on_git_add_worktree = Some(Rc::new(handler));
     }
 
+    /// Registers callback invoked to read a workspace file into the editor.
+    pub fn set_on_read_file(
+        &mut self,
+        handler: impl Fn(&Path, &Path) -> Result<String, String> + 'static,
+    ) {
+        self.on_read_file = Some(Rc::new(handler));
+    }
+
+    /// Registers callback invoked to persist editor content back to disk.
+    pub fn set_on_write_file(
+        &mut self,
+        handler: impl Fn(&Path, &Path, &str) -> Result<(), String> + 'static,
+    ) {
+        self.on_write_file = Some(Rc::new(handler));
+    }
+
+    /// Registers callback invoked to enumerate workspace files for the Files view.
+    pub fn set_on_list_files(&mut self, handler: impl Fn(&Path, usize, &mut App) + 'static) {
+        self.on_list_files = Some(Rc::new(handler));
+    }
+
+    /// Registers callback invoked to run a terminal command in the host shell.
+    pub fn set_on_terminal_run(&mut self, handler: impl Fn(String, PathBuf, &mut App) + 'static) {
+        self.on_terminal_run = Some(Rc::new(handler));
+    }
+
     /// Registers callback invoked when clicking `Plugins`.
     pub fn set_on_open_plugins(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
         self.on_open_plugins = Some(Rc::new(handler));
@@ -560,18 +636,10 @@ impl InspectorViewPanel {
             self.workspace_files.clear();
             return;
         };
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let files = cx
-                .background_executor()
-                .spawn(async move { collect_workspace_files(&root, MAX_FILES) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.workspace_files = files;
-                cx.notify();
-            });
-        })
-        .detach();
+        let Some(handler) = self.on_list_files.clone() else {
+            return;
+        };
+        handler(&root, MAX_FILES, cx);
     }
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
@@ -593,7 +661,12 @@ impl InspectorViewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match std::fs::read_to_string(&full_path) {
+        let workspace_root = self.workspace_path.clone().unwrap_or_default();
+        let read_result = match &self.on_read_file {
+            Some(handler) => handler(&workspace_root, &full_path),
+            None => Err("File reading is unavailable.".to_owned()),
+        };
+        match read_result {
             Ok(content) => {
                 self.open_file_path = Some(full_path);
                 self.open_file_label = label.into();
@@ -618,7 +691,12 @@ impl InspectorViewPanel {
             return;
         };
         let content = self.editor_state.read(cx).value().to_string();
-        match std::fs::write(&path, content) {
+        let workspace_root = self.workspace_path.clone().unwrap_or_default();
+        let write_result = match &self.on_write_file {
+            Some(handler) => handler(&workspace_root, &path, &content),
+            None => Err("File writing is unavailable.".to_owned()),
+        };
+        match write_result {
             Ok(()) => {
                 self.editor_status = Some("Saved".to_owned());
                 self.refresh_git(cx);
@@ -644,28 +722,14 @@ impl InspectorViewPanel {
             cx.notify();
             return;
         }
+        let Some(handler) = self.on_terminal_run.clone() else {
+            return;
+        };
         let cwd = self.terminal_cwd.clone();
         let prompt_label = format_prompt(&cwd);
         self.terminal_active_cmd = Some((prompt_label, cmd.clone()));
         self.terminal_running = true;
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let (entry, next_cwd) = cx
-                .background_executor()
-                .spawn(async move { execute_shell_command(&cmd, &cwd) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.terminal_running = false;
-                this.terminal_active_cmd = None;
-                if let Some(dir) = next_cwd {
-                    this.terminal_cwd = dir;
-                }
-                this.terminal_history.push(entry);
-                this.refresh_git(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        handler(cmd, cwd, cx);
         cx.notify();
     }
 
@@ -2685,46 +2749,8 @@ fn normalize_url(raw: &str) -> String {
     }
 }
 
-fn collect_workspace_files(root: &Path, limit: usize) -> Vec<WorkspaceFileEntry> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if out.len() >= limit {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-        children.sort();
-        for path in children {
-            if out.len() >= limit {
-                break;
-            }
-            if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                && SKIP_DIRS.contains(&name)
-            {
-                continue;
-            }
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.is_file() {
-                let rel_path = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.push(WorkspaceFileEntry {
-                    rel_path,
-                    full_path: path,
-                });
-            }
-        }
-    }
-    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    out
-}
-
+/// Sentinel line emitted by the runtime terminal wrapper; must match the
+/// `openagent-runtime` `shell_exec` sentinel so `cd` can be tracked.
 const CWD_SENTINEL: &str = "__OPENAGENT_CWD__";
 
 fn format_prompt(cwd: &Path) -> String {
@@ -2754,72 +2780,6 @@ fn split_cwd_sentinel(stdout: &str) -> (String, Option<PathBuf>) {
         }
     }
     (lines.join("\n").trim_end().to_owned(), next_cwd)
-}
-
-fn execute_shell_command(cmd: &str, cwd: &Path) -> (TerminalEntry, Option<PathBuf>) {
-    let prompt_label = format_prompt(cwd);
-
-    #[cfg(target_os = "windows")]
-    let result = {
-        let wrapped = format!(
-            "$global:LASTEXITCODE = 0\n\
-             {cmd}\n\
-             $__oa_ok = $?\n\
-             $__oa_ec = if ($LASTEXITCODE -ne 0) {{ $LASTEXITCODE }} elseif (-not $__oa_ok) {{ 1 }} else {{ 0 }}\n\
-             Write-Output \"{CWD_SENTINEL}$((Get-Location).Path)\"\n\
-             if ($__oa_ec -ne 0) {{ exit $__oa_ec }}"
-        );
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &wrapped])
-            .current_dir(cwd)
-            .output()
-    };
-
-    #[cfg(not(target_os = "windows"))]
-    let result = {
-        let wrapped = format!(
-            "{cmd}\n\
-             __oa_ec=$?\n\
-             printf '\\n{CWD_SENTINEL}%s\\n' \"$PWD\"\n\
-             exit $__oa_ec"
-        );
-        Command::new("sh")
-            .args(["-c", &wrapped])
-            .current_dir(cwd)
-            .output()
-    };
-
-    match result {
-        Ok(out) => {
-            let raw_stdout = String::from_utf8_lossy(&out.stdout);
-            let (stdout, next_cwd) = split_cwd_sentinel(&raw_stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
-                (true, true) => String::new(),
-                (false, true) => stdout,
-                (true, false) => stderr.trim_end().to_owned(),
-                (false, false) => format!("{stdout}\n{}", stderr.trim_end()),
-            };
-            (
-                TerminalEntry {
-                    cwd: prompt_label,
-                    command: cmd.to_owned(),
-                    output: combined,
-                    exit_code: out.status.code(),
-                },
-                next_cwd,
-            )
-        }
-        Err(err) => (
-            TerminalEntry {
-                cwd: prompt_label,
-                command: cmd.to_owned(),
-                output: format!("Failed to start shell: {err}"),
-                exit_code: None,
-            },
-            None,
-        ),
-    }
 }
 
 fn task_label(task: &ToolCallRecord) -> String {

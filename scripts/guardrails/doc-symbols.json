@@ -38,5 +38,21 @@
   { "doc": "docs/runtime/agent-loop.md", "symbol": "sleep_with_cancel", "source": "crates/openagent-runtime/src/agent.rs" },
   { "doc": "docs/runtime/agent-loop.md", "symbol": "apply_auth", "source": "crates/openagent-runtime/src/agent.rs" },
   { "doc": "docs/runtime/agent-loop.md", "symbol": "retry_delay", "source": "crates/openagent-runtime/src/agent.rs" },
-  { "doc": "docs/runtime/agent-loop.md", "symbol": "OpenAgentShell", "source": "apps/desktop/src/app.rs" }
+  { "doc": "docs/runtime/agent-loop.md", "symbol": "OpenAgentShell", "source": "apps/desktop/src/app.rs" },
+
+  { "doc": "docs/development/observability.md", "symbol": "init_telemetry", "source": "crates/openagent-runtime/src/telemetry.rs" },
+  { "doc": "docs/development/observability.md", "symbol": "TelemetryConfig", "source": "crates/openagent-runtime/src/telemetry.rs" },
+  { "doc": "docs/development/observability.md", "symbol": "redact_for_log", "source": "crates/openagent-runtime/src/telemetry.rs" },
+  { "doc": "docs/development/observability.md", "symbol": "register_redaction_value", "source": "crates/openagent-runtime/src/telemetry.rs" },
+  { "doc": "docs/development/observability.md", "symbol": "install_panic_hook", "source": "crates/openagent-runtime/src/telemetry.rs" },
+  { "doc": "docs/development/observability.md", "symbol": "write_crash_report", "source": "crates/openagent-runtime/src/telemetry.rs" },
+  { "doc": "docs/development/observability.md", "symbol": "export_diagnostics", "source": "crates/openagent-runtime/src/telemetry.rs" },
+
+  { "doc": "docs/development/policy.md", "symbol": "EffectivePolicy", "source": "crates/openagent-protocol/src/policy.rs" },
+  { "doc": "docs/development/policy.md", "symbol": "InstructionBundle", "source": "crates/openagent-protocol/src/policy.rs" },
+  { "doc": "docs/development/policy.md", "symbol": "ContentOrigin", "source": "crates/openagent-protocol/src/policy.rs" },
+  { "doc": "docs/development/policy.md", "symbol": "resolve_policy", "source": "crates/openagent-runtime/src/policy.rs" },
+  { "doc": "docs/development/policy.md", "symbol": "resolve_tool_permission", "source": "crates/openagent-runtime/src/policy.rs" },
+  { "doc": "docs/development/policy.md", "symbol": "PolicyDecision", "source": "crates/openagent-runtime/src/policy.rs" },
+  { "doc": "docs/development/policy.md", "symbol": "Precedence", "source": "crates/openagent-runtime/src/policy.rs" }
 ]

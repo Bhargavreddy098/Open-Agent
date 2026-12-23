@@ -55,11 +55,12 @@ flowchart TD
 
 ### Architectural invariants
 
-1. **`openagent-protocol` is the leaf crate.** It depends only on `serde` and `serde_json`.
+1. **`openagent-protocol` is the leaf crate.** It depends only on `serde`, `serde_json`, and `sha2` (deterministic `InstructionBundle` hashing in `policy.rs`).
 2. **Feature crates have zero cross-feature or runtime dependencies.** `OpenAgentShell` in `apps/desktop/src/app.rs` and `apps/desktop/src/extensions.rs` mediates interactions through `Rc<dyn Fn(...)>` callbacks and `set_*` methods. Enforced by `scripts/guardrails/arch-check.mjs`.
 3. **`openagent-theme` owns raw palette literals.** It configures `gpui_kit::component::Theme` in `apply_appearance()` and exports tokens, icons, and motion helpers.
 4. **Tier 1 extensions require no Rust rebuild.** Skills are read from disk, MCP servers run over stdio or Streamable HTTP JSON-RPC 2.0, plugins install atomically under `<data_dir>/plugins/`, and hooks run via `powershell.exe` (Windows) or `sh` (POSIX) with timeouts.
 5. **No `unsafe` code.** Root `Cargo.toml` sets `unsafe_code = "forbid"`.
+6. **`spikes/` is outside the workspace.** Phase 0 feasibility probes are standalone Cargo workspaces (their own `[workspace]`), never joined to the root `Cargo.toml`, and are deleted once their decisions land in code. `spikes/sandbox-windows` is the only place `unsafe` is permitted, per the Phase 0.3 GO decision.
 
 ## Crate and file inventory
 
@@ -94,6 +95,13 @@ One row per source file. Line counts are intentionally omitted so this table doe
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/plugins.rs` | Manifest parsing (OpenAgent, Codex, Claude, `.mcp.json`, `hooks.json`), atomic install/update/remove, enable/disable cascade | `serde_json` |
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/skills.rs` | Agent Skills discovery, CRLF-safe frontmatter, symlink containment, progressive catalog, `read_skill_resource()` | std `fs` |
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/secrets.rs` | `SecretStore` (redacted `Debug`, atomic DPAPI, scoped credentials), `mask_secret()`, `redact_secrets()`, `redact_with_values()` | `serde`, `serde_json` |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/src/telemetry.rs` | `init_telemetry()` rolling-file subscriber, `redact_for_log()` registry, `install_panic_hook()` crash reports, `export_diagnostics()` | `serde`, `tracing`, `tracing-subscriber`, `tracing-appender` |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/src/policy.rs` | Pure policy resolver: `resolve_policy()`, `resolve_tool_permission()`, seven-level `Precedence` truth tables, called by `run_freehand_turn` for every bash/MCP decision | none |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/src/trust.rs` | IO-free workspace trust store over `PersistedData::workspace_trust`: `normalize_key()`, `lookup()`, `trust_level()`, `set_trusted()`, `set_untrusted()`, `clear()` (missing record = untrusted) | none |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/src/workspace_fs.rs` | `WorkspaceFs` handle-relative containment on `cap-std`: `validate_relative()`, bounded reads, version-checked temp-plus-rename writes, `FileVersion`, `FsError` | `cap-std`, `sha2` |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/src/instructions.rs` | Trusted instruction bundle core: `ExpectedTrustedInputs::assemble()`, `save_bundle()`/`current_bundle()`, transcript v2 helpers (`migrate_transcript_v1()`, `compile_request_messages()`, `validate_conversation_messages()`) | `serde`, `serde_json` |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/src/shell_exec.rs` | Host shell and file callbacks backing the inspector panel | none |
+| 3 | `openagent-runtime` | `crates/openagent-runtime/benches/baseline.rs` | Deterministic benchmark baseline binary (`harness = false`): transcript, token, compaction, SSE, store, and diff-hunk cases | `serde_json` |
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/agent.rs` | Shared HTTP/SSE helpers, `fetch_provider_models()`, `AgentEvent`, `run_session_start_hooks()`, `execute_hooks_with_timeout()` | `reqwest`, `serde_json` |
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/openai_plugins.rs` | Windows-safe sparse sync and install from `https://github.com/openai/plugins.git` | `serde_json` |
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/git.rs` | 12 git helpers including `read_git_inspector_snapshot()`, status, diff, stage, commit, worktrees | std `Command` |
@@ -107,6 +115,7 @@ One row per source file. Line counts are intentionally omitted so this table doe
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/extensions.rs` | `PluginSource`, `PluginManifest`, `InstalledPlugin`, `PluginPermissionPolicy`, `CredentialSpec`, `SkillMode`, `ToolApprovalDefault`, `PluginCatalogEntry`, `OpenAiMarketplaceEntry`, `PrerequisiteStatus` | `serde` |
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/stream.rs` | `AgentExecutionState`, `StreamEventKind`, `StreamEvent`, `parse_sse_line()` | `serde`, `serde_json` |
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/ids.rs` | `define_id!` macro and 10 typed string newtypes | `serde` |
+| 3 | `openagent-protocol` | `crates/openagent-protocol/src/policy.rs` | `WorkspaceRoot`, `WorkspaceTrust`, `CapabilitySet`, `NetworkPolicy`, `EnvPolicy`, `EffectivePolicy`, `PolicyGeneration`, hash-verified `InstructionBundle`, `ContentOrigin` | `serde`, `sha2` |
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/lib.rs` | Re-exports public protocol symbols | none |
 | 1 | `plugins/` | `README.md`, `catalog.json`, `skills/` | Offline 11-category MCP catalog and 6 bundled gap-fill `SKILL.md` skills | none |
 
@@ -158,16 +167,20 @@ sequenceDiagram
 | --- | --- | --- |
 | Local state | Atomic unique temp-file write + `sync_all` + rename (`store.json`), corrupt-file backup, startup reconciliation. No raw API keys or plugin tokens. | `crates/openagent-runtime/src/store.rs` |
 | Secret vault | Windows DPAPI (`ProtectedData`, `CurrentUser`, `CREATE_NO_WINDOW`) via atomic `provider-secrets.json`. In-memory only on non-Windows. Redacted `Debug`. Scoped keys for providers, plugins, and MCP servers. | `crates/openagent-runtime/src/secrets.rs` |
-| Redaction | `BearerToken` and `ProviderSaveRequest` redact `Debug`; `mask_secret()`, `redact_secrets()`, and `redact_with_values()` scrub token prefixes, `Bearer ` tokens, and exact vault values. | `openagent-protocol/src/models.rs`, `openagent-runtime/src/secrets.rs` |
+| Redaction | `BearerToken` and `ProviderSaveRequest` redact `Debug`; `mask_secret()`, `redact_secrets()`, and `redact_with_values()` scrub token prefixes, `Bearer ` tokens, and exact vault values. `telemetry.rs` wraps every log event in `redact_for_log()` (token patterns plus a `SecretStore`-populated exact-value registry) and scrubs crash reports and diagnostics exports. | `openagent-protocol/src/models.rs`, `openagent-runtime/src/secrets.rs`, `openagent-runtime/src/telemetry.rs` |
 | Path and symlink containment | `resolve_contained_path()` blocks `..` escapes, unexpected prefixes, and absolute paths outside root. `skills.rs` canonicalizes skill roots and resources to reject symlink escapes. | `tools.rs`, `skills.rs`, `plugins.rs` |
-| Tool approval | `evaluate_permission()` gates `bash`; `evaluate_mcp_permission()` enforces plugin deny/allow lists, `Plan`, server/plugin `default_policy`, `Bypass`, and scoped `mcp__<id>:<tool>` rules. | `crates/openagent-runtime/src/tools.rs` |
+| Tool approval | The pure policy resolver gates `bash`, subagent bash, and MCP calls (precedence: hard deny, explicit deny from persisted `deny_rules` and plugin policies, trust ceiling, session grants, persistent allow rules, mode default, default ask); `evaluate_permission()` / `evaluate_mcp_permission()` remain exported legacy matchers. | `crates/openagent-runtime/src/policy.rs`, `crates/openagent-runtime/src/freehand.rs` |
+| Workspace policy | Pure resolver maps trust, settings, grants, mode, and capability probes to `EffectivePolicy` with a seven-level precedence table and is called by `run_freehand_turn` for every bash, subagent bash, and MCP decision. The trust ceiling reads the persisted workspace trust record; an untrusted workspace hard-denies host execution while no sandbox backend exists. Sandbox demand is staged at host-process; there is no `SandboxBackend` or capability probe yet. | `openagent-protocol/src/policy.rs`, `openagent-runtime/src/policy.rs`, `openagent-runtime/src/trust.rs` |
+| Workspace trust records | `store.json` `workspaceTrust` map keyed by validated absolute path; missing records fail closed to untrusted. The chat banner's **Trust workspace** button persists a trusted record. No revoke UI yet. | `openagent-runtime/src/trust.rs`, `apps/desktop/src/app.rs`, `features/chat/src/chat_view.rs` |
+| Handle-based containment | `WorkspaceFs` opens the workspace root once as a `cap-std` directory handle and performs validated handle-relative operations with temp-plus-rename writes and hash checks, so symlink, junction, and swap races cannot redirect writes outside the root. Inspector editor reads and writes route through it (`shell_exec::read_text_file_in` / `write_text_file_in`); Freehand tools do not yet. | `openagent-runtime/src/workspace_fs.rs`, `openagent-runtime/src/shell_exec.rs` |
+| Trusted instructions | `InstructionBundle` is immutable and hash-verified on deserialize. The `instructions` module can assemble, persist, migrate format v1 transcripts, and compile requests from a bundle; Freehand does not call it yet and still writes format v1 transcripts. | `openagent-protocol/src/policy.rs`, `openagent-runtime/src/instructions.rs` |
 | Memory safety | `unsafe_code = "forbid"` in workspace lints. | `Cargo.toml` |
 
 ## Verified gaps and caveats
 
 See [`docs/known-gaps.md`](docs/known-gaps.md) for the updated audit. Highlights:
 
-1. `features/inspector/src/inspector_view.rs` still spawns `powershell.exe` / `sh` and performs direct `std::fs` reads/writes, slipping past `arch-check.mjs` (tracked as grandfathered entries by `scripts/guardrails/feature-io-check.mjs` until removed).
+1. Feature-crate direct I/O is nearly gone: the inspector's former `powershell.exe` / `sh` spawn and direct `std::fs` editor IO now route through `openagent-runtime::shell_exec` callbacks wired in `apps/desktop/src/app.rs`. The only remaining grandfathered entry is one `std::fs::metadata` stat for attached-file sizes in `features/chat/src/chat_view.rs`, tracked by `scripts/guardrails/feature-io-check.mjs`.
 2. `ThemeAppearance::System` resolves to `ThemeMode::Light`, and `ExecutionEnv` pills update local UI state only.
 3. Non-Windows secret persistence remains in-memory only.
 4. `openagent-desktop` full parallel `cargo test --workspace` can hit Windows paging file limits (`os error 1455`); use `-j 1` or `-j 2`.

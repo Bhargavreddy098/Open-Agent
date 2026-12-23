@@ -15,8 +15,12 @@ mod skills;
 mod store;
 mod tools;
 
+pub mod instructions;
 pub mod policy;
+pub mod shell_exec;
 pub mod telemetry;
+pub mod trust;
+pub mod workspace_fs;
 
 pub use agent::{
     AgentEvent, execute_hooks_with_timeout, fetch_provider_models, normalize_api_base,

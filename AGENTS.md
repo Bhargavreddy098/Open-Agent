@@ -11,7 +11,7 @@ Concise workspace rulebook for contributors and coding agents working in `d:\cra
 	- Runtime: [`docs/runtime/freehand.md`](docs/runtime/freehand.md), [`docs/runtime/agent-loop.md`](docs/runtime/agent-loop.md), [`docs/runtime/tools-and-permissions.md`](docs/runtime/tools-and-permissions.md), [`docs/runtime/persistence-and-security.md`](docs/runtime/persistence-and-security.md)
 	- Extensions: [`docs/extensions/plugins-and-openai-marketplace.md`](docs/extensions/plugins-and-openai-marketplace.md), [`docs/extensions/mcp.md`](docs/extensions/mcp.md), [`docs/extensions/skills-hooks-memory.md`](docs/extensions/skills-hooks-memory.md)
 	- Protocol, theme, and UI: [`docs/protocol-and-theme.md`](docs/protocol-and-theme.md), [`docs/desktop/shell-and-wiring.md`](docs/desktop/shell-and-wiring.md), [`docs/desktop/feature-crates.md`](docs/desktop/feature-crates.md)
-	- Verification and gaps: [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md), [`docs/known-gaps.md`](docs/known-gaps.md)
+	- Verification and gaps: [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md), [`docs/development/observability.md`](docs/development/observability.md), [`docs/development/policy.md`](docs/development/policy.md), [`docs/development/benchmarks.md`](docs/development/benchmarks.md), [`docs/known-gaps.md`](docs/known-gaps.md)
 
 ## Four-tier workspace layout
 
@@ -33,6 +33,8 @@ cargo run -p openagent-desktop
 cargo test -j 1 --workspace
 cargo clippy -j 1 --workspace --all-targets
 powershell -ExecutionPolicy Bypass -File scripts/guardrails.ps1
+cargo bench -j 1 -p openagent-runtime --bench baseline
+node scripts/bench/gate.mjs
 cargo build -j 1 --release -p openagent-desktop
 ```
 
@@ -44,7 +46,7 @@ cargo build -j 1 --release -p openagent-desktop
 4. **Single UI dependency.** `gpui-kit = "1.0.0"` is the only UI crate in `[workspace.dependencies]`.
 5. **Tokens stay in `openagent-theme`.** Raw hex and RGBA color literals live exclusively in `crates/openagent-theme/src/lib.rs`. Feature and app crates consume `cx.theme()`.
 6. **Zero cross-feature deps.** Crates under `features/*` (`openagent-feature-*`) may depend only on `gpui-kit`, `openagent-protocol`, `openagent-theme`, and `serde_json` (in `openagent-feature-chat`). Wire interactions through `apps/desktop/src/app.rs` and `apps/desktop/src/extensions.rs`. Enforced by `scripts/guardrails/arch-check.mjs`. Direct `std::fs`, `std::process`, and network clients in `features/` are banned; legacy usages are tracked in `scripts/guardrails/feature-io-grandfather.json` by `feature-io-check.mjs` and the list only shrinks.
-7. **Workspace path containment.** Route filesystem paths in `openagent-runtime/src/tools.rs` and `skills.rs` through `resolve_contained_path` and canonical prefix checks.
+7. **Workspace path containment.** Route filesystem paths in `openagent-runtime/src/tools.rs` and `skills.rs` through `resolve_contained_path` and canonical prefix checks. New handle-based file operations belong in `openagent-runtime/src/workspace_fs.rs` (`WorkspaceFs`), never in a canonicalize-then-reopen-by-name pattern.
 8. **Secret hygiene.** Never persist raw API keys or plugin tokens into `store.json` or print them in errors. Wrap tokens in `BearerToken`, encrypt via `SecretStore` (Windows DPAPI, redacted `Debug`, scoped keys `plugin:<id>:<ENV>` / `mcp:<id>:<ENV>`), mask with `mask_secret`, and scrub errors with `redact_secrets` / `redact_with_values`.
 9. **Window button hit-testing.** In `features/workspace/src/title_bar.rs`, keep `window.prevent_default()` and `cx.stop_propagation()` on interactive buttons and `window.start_window_move()` only on `drag_spacer` divs.
 
@@ -66,6 +68,12 @@ cargo build -j 1 --release -p openagent-desktop
 | Welcome view, composer, transcript, tool cards, plan rail | `features/chat/src/` |
 | Right inspector hub, diff, files/editor, terminal, worktrees, checkpoints, automations | `features/inspector/src/inspector_view.rs` |
 | 12 Settings sections, unified **Plugins & MCP**, **OpenAI Plugins**, **Skills**, **Hooks** | `features/settings/src/` (`settings_view.rs`, `extensions_view.rs`) |
+| Tracing, redaction registry, crash reports, diagnostics export | `crates/openagent-runtime/src/telemetry.rs`, startup wiring in `apps/desktop/src/lib.rs` |
+| Pure workspace policy resolver and precedence (called per tool decision by `run_freehand_turn`), trust ceiling inputs | `crates/openagent-protocol/src/policy.rs`, `crates/openagent-runtime/src/policy.rs` |
+| Workspace trust records, trust banner wiring | `crates/openagent-runtime/src/trust.rs`, `apps/desktop/src/app.rs`, `features/chat/src/chat_view.rs` |
+| Handle-based `WorkspaceFs` containment (not yet consumed by tools) | `crates/openagent-runtime/src/workspace_fs.rs` |
+| Trusted instruction bundle core and transcript v2 helpers (not yet wired into Freehand) | `crates/openagent-runtime/src/instructions.rs` |
+| Benchmark baseline harness and regression gate | `crates/openagent-runtime/benches/baseline.rs`, `scripts/bench/gate.mjs` |
 | Library init and global keybindings | `apps/desktop/src/lib.rs` |
 | Host shell, extension wiring, Command Palette, 16 ms `mpsc` pump | `apps/desktop/src/` (`app.rs`, `extensions.rs`, `dialogs/palette.rs`) |
 
@@ -79,4 +87,4 @@ Before claiming a code change is complete:
 4. For UI changes, run `cargo run -p openagent-desktop` and check affected views in light and dark themes.
 5. Update affected docs, `docs/known-gaps.md`, and source comments in the same change. Do not hardcode file, line, or test counts that rot.
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) blocks on Windows with `cargo fmt --all -- --check`, Clippy with `-D warnings`, `cargo test -j 1 --workspace`, the redaction canary test (`cargo test -j 1 -p openagent-runtime telemetry`), and `node scripts/guardrails/run.mjs`. Linux and macOS compile jobs are advisory.
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) blocks on Windows with `cargo fmt --all -- --check`, Clippy with `-D warnings`, `cargo test -j 1 --workspace`, the redaction canary test (`cargo test -j 1 -p openagent-runtime telemetry`), and `node scripts/guardrails/run.mjs`. An advisory benchmark gate (`cargo bench -j 1 -p openagent-runtime --bench baseline` plus `node scripts/bench/gate.mjs`, `continue-on-error`) flags cases that slow beyond 3 combined standard deviations of the recorded baseline. Linux and macOS compile jobs are advisory.

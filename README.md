@@ -24,6 +24,8 @@ Optional environment variable fallbacks live in `.env.example`: `OPENROUTER_API_
 cargo test -j 1 --workspace
 cargo clippy -j 1 --workspace --all-targets
 powershell -ExecutionPolicy Bypass -File scripts/guardrails.ps1
+cargo bench -j 1 -p openagent-runtime --bench baseline
+node scripts/bench/gate.mjs
 cargo build -j 1 --release -p openagent-desktop
 ```
 
@@ -43,7 +45,7 @@ Use `-j 1` (or `-j 2`) on Windows machines with tight paging file limits so mult
 Start at [`docs/README.md`](docs/README.md) for reading paths across the full system.
 
 - [`AGENTS.md`](AGENTS.md) covers contributor rules, guardrails, and quick routing.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) explains the four-tier DAG, complete file inventory (41 `.rs` files, 34,398 lines), execution flows, and security boundaries.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) explains the four-tier DAG, complete file inventory, execution flows, and security boundaries.
 - [`FEATURES.md`](FEATURES.md) catalogs implemented user-facing features and keyboard shortcuts.
 - [`docs/extensions/plugins-and-openai-marketplace.md`](docs/extensions/plugins-and-openai-marketplace.md) documents unified plugins, `plugins/catalog.json`, and the `OpenAI Plugins` section (`openai/plugins`).
 - [`docs/extensions/mcp.md`](docs/extensions/mcp.md) documents the stdio and Streamable HTTP MCP client.
@@ -55,5 +57,8 @@ Start at [`docs/README.md`](docs/README.md) for reading paths across the full sy
 - [`docs/protocol-and-theme.md`](docs/protocol-and-theme.md) documents `openagent-protocol` and `openagent-theme`.
 - [`docs/desktop/shell-and-wiring.md`](docs/desktop/shell-and-wiring.md) documents `OpenAgentShell`, event pumping, extensions wiring, and the command palette.
 - [`docs/desktop/feature-crates.md`](docs/desktop/feature-crates.md) documents the four Tier 2 feature crates.
-- [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md) documents lints, structural checks, and all 97 tests.
-- [`docs/known-gaps.md`](docs/known-gaps.md) lists verified discrepancies, unwired features, and risks.
+- [`docs/development/guardrails-and-testing.md`](docs/development/guardrails-and-testing.md) documents lints, structural checks, CI, and test coverage.
+- [`docs/development/observability.md`](docs/development/observability.md) documents tracing, log redaction, crash reports, and diagnostics export.
+- [`docs/development/policy.md`](docs/development/policy.md) documents the workspace trust, capability, and precedence model and the pure policy resolver (not yet enforced).
+- [`docs/development/benchmarks.md`](docs/development/benchmarks.md) documents the benchmark baseline harness, the variance regression gate, and the `cua-driver` desktop smoke script.
+- [`docs/known-gaps.md`](docs/known-gaps.md) lists verified discrepancies, unwired features, spike outcomes, and risks.
