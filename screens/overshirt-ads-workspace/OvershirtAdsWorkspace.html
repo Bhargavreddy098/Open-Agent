@@ -1,0 +1,545 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kestrel Studio — Ads for the overshirt</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="8aa0207e8b2b4bf5===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'shell-bg': '#F4F4F5',
+        'panel-bg': '#FFFFFF',
+        'subtle-bg': '#EAECEE',
+        'hover-bg': '#F3F4F6',
+        'border-subtle': '#E5E7EB',
+        'brand-blue': '#3B82F6',
+        'success-bg': '#DCFCE7',
+        'success-text': '#15803D',
+        'peach-bg': '#FFEDD5',
+        'peach-icon': '#EA580C',
+        'avatar-bg': '#E8E4F3',
+        'avatar-text': '#4B3F72',
+        'badge-red': '#EF4444',
+        'on-badge-red': '#1C1C1C',
+        'swatch-oat': '#D6CBB9',
+        'swatch-mustard': '#D99B16',
+        'swatch-chalk': '#F2EFE9',
+        'swatch-night': '#18181B',
+        'light-primary': '#111827',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1B1B1E',
+        'light-on-primary-container': '#F3F4F6',
+        'light-secondary': '#5F5E5F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#E5E1E3',
+        'light-on-secondary-container': '#1F2937',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-background': '#F4F4F5',
+        'light-on-background': '#111827',
+        'light-surface': '#FFFFFF',
+        'light-surface-container-low': '#F9FAFB',
+        'light-surface-container': '#F3F4F6',
+        'light-surface-container-high': '#EAECEE',
+        'light-on-surface': '#111827',
+        'light-on-surface-variant': '#5F6673',
+        'light-outline': '#9CA3AF',
+        'light-outline-variant': '#E5E7EB',
+        'dark-primary': '#C8C5CA',
+        'dark-on-primary': '#303033',
+        'dark-primary-container': '#18181B',
+        'dark-on-primary-container': '#E5E7EB',
+        'dark-secondary': '#C9C6C7',
+        'dark-on-secondary': '#313031',
+        'dark-secondary-container': '#474648',
+        'dark-on-secondary-container': '#E5E7EB',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-background': '#141313',
+        'dark-on-background': '#E5E2E1',
+        'dark-surface': '#1C1B1C',
+        'dark-surface-container-low': '#201F20',
+        'dark-surface-container': '#2B2A2A',
+        'dark-surface-container-high': '#353435',
+        'dark-on-surface': '#E5E2E1',
+        'dark-on-surface-variant': '#9CA3AF',
+        'dark-outline': '#919095',
+        'dark-outline-variant': '#47464B',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-2xs': '2px',
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.02em', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.01em', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'toggle-slide': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'toggle-slide': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'toggle-slide': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; } [hidden] { display: none !important; }</style>
+</head>
+<body class="bg-shell-bg text-light-on-surface font-body antialiased">
+  <div class="min-h-screen w-full bg-shell-bg p-gutter-md flex gap-gutter-md">
+    <!-- Persistent Left Sidebar Shell -->
+    <aside class="w-60 shrink-0 flex flex-col justify-between py-gutter-xs px-gutter-xs">
+      <div class="flex flex-col gap-gutter-md">
+        <!-- Workspace Header -->
+        <div class="flex items-center justify-between px-gutter-xs">
+          <button type="button" class="flex items-center gap-gutter-sm rounded-DEFAULT py-gutter-xs px-gutter-xs transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+            <span class="inline-flex h-5 w-5 items-center justify-center rounded-sm bg-light-primary text-light-on-primary font-headline text-label-sm">
+              <span data-design-text-token="label-sm">K</span>
+            </span>
+            <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Kestrel Studio</span>
+            <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">keyboard_arrow_down</span>
+          </button>
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Toggle sidebar" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">dock_to_left</span>
+          </button>
+        </div>
+
+        <!-- Search Input -->
+        <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex items-center gap-gutter-sm rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-sm py-gutter-xs">
+          <span aria-hidden="true" class="material-symbols-outlined text-body-md text-light-outline">search</span>
+          <input type="search" placeholder="Search" class="w-full border-0 bg-transparent p-0 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0">
+          <kbd data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant bg-hover-bg px-gutter-xs py-gutter-2xs rounded-sm">⌘K</kbd>
+        </label>
+
+        <!-- Primary Navigation Links -->
+        <nav aria-label="Workspace navigation" class="flex flex-col gap-gutter-2xs">
+          <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+            <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">add</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm">New chat</span>
+          </a>
+          <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+            <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">folder</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm">Files</span>
+          </a>
+          <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+            <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">apps</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm">Apps</span>
+          </a>
+        </nav>
+
+        <!-- Local / Cloud Segmented Toggle -->
+        <div class="grid grid-cols-2 rounded-DEFAULT bg-subtle-bg p-gutter-2xs">
+          <button type="button" class="flex items-center justify-center gap-gutter-xs rounded-sm bg-panel-bg py-gutter-xs text-light-on-surface shadow-sm">
+            <span class="material-symbols-outlined text-body-sm text-success-text" aria-hidden="true">laptop_mac</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Local</span>
+          </button>
+          <button type="button" class="flex items-center justify-center gap-gutter-xs rounded-sm py-gutter-xs text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:text-light-on-surface">
+            <span class="material-symbols-outlined text-body-sm text-brand-blue" aria-hidden="true">cloud</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Cloud</span>
+          </button>
+        </div>
+
+        <!-- Pinned -->
+        <div class="flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-sm" class="px-gutter-sm font-label text-label-sm text-light-on-surface-variant">Pinned</span>
+          <a href="#" class="flex items-center justify-between gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">Quarterly letter to members</span>
+            <span class="flex items-center gap-gutter-xs shrink-0 text-light-on-surface-variant">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm tabular-nums">40m</span>
+              <span class="material-symbols-outlined text-label-md" aria-hidden="true">push_pin</span>
+            </span>
+          </a>
+        </div>
+
+        <!-- Projects -->
+        <div class="flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-sm" class="px-gutter-sm font-label text-label-sm text-light-on-surface-variant">Projects</span>
+          <div class="flex flex-col gap-gutter-2xs">
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">folder</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Autumn launch</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">2</span>
+            </a>
+            <div class="ml-gutter-lg border-l border-border-subtle pl-gutter-md flex flex-col gap-gutter-2xs">
+              <a href="#" class="rounded-DEFAULT px-gutter-sm py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+                <span data-design-text-token="body-sm">Teaser hooks for week one</span>
+              </a>
+              <a href="#" class="rounded-DEFAULT px-gutter-sm py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+                <span data-design-text-token="body-sm">Split the launch budget</span>
+              </a>
+            </div>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">folder</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Brand kit</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">1</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">folder</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Hiring loop</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">0</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">folder</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Field research</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">1</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Chats -->
+        <div class="flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-sm" class="px-gutter-sm font-label text-label-sm text-light-on-surface-variant">Chats</span>
+          <div class="flex flex-col gap-gutter-2xs">
+            <a href="#" class="flex items-center justify-between gap-gutter-sm rounded-DEFAULT bg-subtle-bg px-gutter-sm py-gutter-xs text-light-on-surface">
+              <span class="flex items-center gap-gutter-sm">
+                <span class="h-1.5 w-1.5 rounded-full bg-light-primary shrink-0" aria-hidden="true"></span>
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Welcome email rewrite</span>
+              </span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">12m</span>
+            </a>
+            <a href="#" class="flex items-center justify-between gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">November content plan</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">3h</span>
+            </a>
+            <a href="#" class="flex items-center justify-between gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Venue shortlist for the offsite</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant tabular-nums">2d</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Status Card & User Profile -->
+      <div class="flex flex-col gap-gutter-md pt-gutter-lg">
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="rounded-md border border-border-subtle bg-panel-bg p-gutter-md shadow-sm flex flex-col gap-gutter-xs">
+          <header class="flex items-center justify-between gap-gutter-xs">
+            <span class="flex items-center gap-gutter-sm">
+              <span class="h-2 w-2 rounded-full bg-brand-blue shrink-0" aria-hidden="true"></span>
+              <h3 data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">3 running · 1 needs you</h3>
+            </span>
+            <button type="button" aria-label="Dismiss run status" class="text-light-on-surface-variant hover:text-light-on-surface">
+              <span class="material-symbols-outlined text-body-sm" aria-hidden="true">close</span>
+            </button>
+          </header>
+          <div>
+            <p data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Agents keep going while you are away.</p>
+          </div>
+          <footer class="pt-gutter-xs">
+            <a href="#" class="inline-flex items-center gap-gutter-2xs font-title text-title-sm text-light-on-surface hover:underline">
+              <span data-design-text-token="title-sm">Open runs</span>
+              <span class="material-symbols-outlined text-body-sm" aria-hidden="true">chevron_right</span>
+            </a>
+          </footer>
+        </article>
+
+        <div class="flex items-center justify-between px-gutter-xs">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="inline-flex h-8 w-8 items-center justify-center rounded-full bg-avatar-bg text-avatar-text font-title text-label-md">
+              <span data-design-text-token="label-md">RV</span>
+            </span>
+            <div class="flex flex-col">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Rowan Vale</span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Pro plan</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-gutter-sm">
+            <button type="button" aria-label="Switch account" class="text-light-on-surface-variant hover:text-light-on-surface">
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">unfold_more</span>
+            </button>
+            <button type="button" aria-label="3 unread notifications" class="relative text-light-on-surface-variant hover:text-light-on-surface">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">notifications</span>
+              <span data-design-text-token="label-sm" class="absolute -top-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-badge-red text-on-badge-red font-label text-label-sm">3</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Conversation Panel -->
+    <main class="flex-1 rounded-lg border border-border-subtle bg-panel-bg shadow-sm flex flex-col justify-between overflow-hidden">
+      <!-- Top Breadcrumb Header -->
+      <header class="border-b border-border-subtle px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-sm">
+          <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">edit</span>
+          <nav aria-label="Breadcrumb" class="flex items-center gap-gutter-xs font-body text-body-sm">
+            <a href="#" class="text-light-on-surface-variant hover:text-light-on-surface">
+              <span data-design-text-token="body-sm">Home</span>
+            </a>
+            <span class="text-light-outline" aria-hidden="true">/</span>
+            <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Ads for the overshirt</span>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="More options" class="inline-flex items-center justify-center w-8 h-8 rounded-DEFAULT border border-border-subtle bg-panel-bg text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">more_horiz</span>
+          </button>
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Toggle right inspector" class="inline-flex items-center justify-center w-8 h-8 rounded-DEFAULT border border-border-subtle bg-hover-bg text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">view_sidebar</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Chat Thread -->
+      <div class="flex-1 px-gutter-xl py-gutter-xl flex flex-col gap-gutter-xl overflow-y-auto">
+        <!-- User Message Bubble -->
+        <div class="flex justify-end">
+          <div class="rounded-lg bg-subtle-bg px-gutter-lg py-gutter-sm font-body text-body-sm text-light-on-surface">
+            <span data-design-text-token="body-sm">Lead with how it feels</span>
+          </div>
+        </div>
+
+        <!-- Assistant Response -->
+        <div class="flex flex-col gap-gutter-md max-w-prose">
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface text-pretty">
+            I&#39;ll pull your top seller first, then line up the ad frames.
+          </p>
+
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">grid_view</span>
+            <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface tabular-nums">Worked for 3m 38s</span>
+          </div>
+
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface text-pretty">
+            Your top seller is the Field Overshirt. It&#39;s the one product in so far while the shop keeps importing, so read that ranking as early.
+          </p>
+
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface text-pretty">
+            Before the ads go out I need one call I can&#39;t make for you, because it shapes every headline: which angle should lead?
+          </p>
+
+          <!-- Agents Working Section -->
+          <div class="pt-gutter-sm flex flex-col gap-gutter-sm">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Agents working</span>
+
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+              <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-xs rounded-full border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-label text-label-md text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span class="material-symbols-outlined text-body-sm text-light-on-surface-variant" aria-hidden="true">campaign</span>
+                <span data-design-text-token="label-md">Launch lead</span>
+              </button>
+              <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-xs rounded-full border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-label text-label-md text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span class="material-symbols-outlined text-body-sm text-light-on-surface-variant" aria-hidden="true">my_location</span>
+                <span data-design-text-token="label-md">Brand scout</span>
+              </button>
+              <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-xs rounded-full border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-label text-label-md text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span class="material-symbols-outlined text-body-sm text-light-on-surface-variant" aria-hidden="true">headset_mic</span>
+                <span data-design-text-token="label-md">Studio</span>
+              </button>
+              <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-xs rounded-full border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-label text-label-md text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span class="material-symbols-outlined text-body-sm text-light-on-surface-variant" aria-hidden="true">group</span>
+                <span data-design-text-token="label-md">Audience desk</span>
+              </button>
+              <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-xs rounded-full border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-label text-label-md text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span class="material-symbols-outlined text-body-sm text-light-on-surface-variant" aria-hidden="true">brush</span>
+                <span data-design-text-token="label-md">Art direction</span>
+              </button>
+            </div>
+
+            <p data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">
+              Launch lead: Keeps the brief and the budget in step · done
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Orchestrator + Composer -->
+      <div class="px-gutter-lg pb-gutter-lg pt-gutter-sm flex flex-col gap-gutter-sm">
+        <div class="flex items-center gap-gutter-sm px-gutter-xs">
+          <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">headset_mic</span>
+          <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Orchestrator</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Routes each request</span>
+        </div>
+
+        <div class="rounded-lg border border-border-subtle bg-panel-bg p-gutter-md flex flex-col gap-gutter-lg">
+          <textarea rows="2" placeholder="Ask anything, or @ a file or app" class="w-full resize-none border-0 bg-transparent p-0 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0"></textarea>
+
+          <div class="flex items-center justify-between gap-gutter-md">
+            <div class="flex items-center gap-gutter-md">
+              <button type="button" aria-label="Attach file" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+                <span class="material-symbols-outlined text-title-md" aria-hidden="true">add</span>
+              </button>
+              <button type="button" class="inline-flex items-center gap-gutter-xs rounded-DEFAULT px-gutter-xs py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">pan_tool</span>
+                <span data-design-text-token="body-sm">Request approval</span>
+              </button>
+            </div>
+
+            <div class="flex items-center gap-gutter-sm">
+              <button type="button" class="inline-flex items-center gap-gutter-xs rounded-DEFAULT px-gutter-sm py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                <span data-design-text-token="body-sm">Auto</span>
+                <span class="material-symbols-outlined text-body-sm text-light-on-surface-variant" aria-hidden="true">keyboard_arrow_down</span>
+              </button>
+              <button type="button" aria-label="Voice input" class="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+                <span class="material-symbols-outlined text-body-md" aria-hidden="true">mic</span>
+              </button>
+              <button type="button" aria-label="Send message" class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-hover-bg text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-subtle-bg hover:text-light-on-surface">
+                <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_upward</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Inspector Panel -->
+    <section aria-label="New tab inspector" class="w-80 shrink-0 rounded-lg border border-border-subtle bg-panel-bg shadow-sm flex flex-col overflow-hidden">
+      <div class="flex flex-col gap-gutter-lg p-gutter-md">
+        <!-- Inspector Tab Header -->
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-xs">
+            <span data-component-id="chip-input" data-component-type="chip" data-component-variant="input" class="inline-flex items-center gap-gutter-sm rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-sm py-gutter-xs font-label text-label-md text-light-on-surface">
+              <span data-design-text-token="label-md">New tab</span>
+              <button type="button" aria-label="Close New tab" class="text-light-on-surface-variant hover:text-light-on-surface">
+                <span class="material-symbols-outlined text-label-md" aria-hidden="true">close</span>
+              </button>
+            </span>
+            <button type="button" aria-label="New inspector tab" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">add</span>
+            </button>
+          </div>
+          <button type="button" aria-label="Close inspector" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">close</span>
+          </button>
+        </div>
+
+        <!-- Address / Search Input -->
+        <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex items-center gap-gutter-sm rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-sm py-gutter-sm">
+          <span aria-hidden="true" class="material-symbols-outlined text-body-md text-brand-blue">language</span>
+          <input type="search" placeholder="Search or type an address" class="w-full border-0 bg-transparent p-0 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0">
+        </label>
+
+        <!-- Tools Section -->
+        <div class="flex flex-col gap-gutter-sm">
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Tools</span>
+          <div class="flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <a href="#" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface hover:underline">
+                <span class="material-symbols-outlined text-body-md text-success-text" aria-hidden="true">terminal</span>
+                <span data-design-text-token="body-sm">Terminal</span>
+              </a>
+              <div class="flex items-center gap-gutter-xs">
+                <kbd data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant bg-hover-bg px-gutter-sm py-gutter-xs rounded-sm">^`</kbd>
+                <button type="button" aria-label="Terminal options" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT border border-border-subtle bg-panel-bg text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">more_horiz</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <a href="#" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface hover:underline">
+                <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">language</span>
+                <span data-design-text-token="body-sm">Browser</span>
+              </a>
+              <div class="flex items-center gap-gutter-xs">
+                <kbd data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant bg-hover-bg px-gutter-sm py-gutter-xs rounded-sm">⌘⇧B</kbd>
+                <button type="button" aria-label="Browser options" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT border border-border-subtle bg-panel-bg text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">more_horiz</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <a href="#" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface hover:underline">
+                <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">description</span>
+                <span data-design-text-token="body-sm">Notes</span>
+              </a>
+              <div class="flex items-center gap-gutter-xs">
+                <kbd data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant bg-hover-bg px-gutter-sm py-gutter-xs rounded-sm">⌘⇧N</kbd>
+                <button type="button" aria-label="Notes options" class="inline-flex items-center justify-center w-7 h-7 rounded-DEFAULT border border-border-subtle bg-panel-bg text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-hover-bg hover:text-light-on-surface">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">more_horiz</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Suggested Section -->
+        <div class="flex flex-col gap-gutter-sm pt-gutter-xs">
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Suggested</span>
+          <div class="flex flex-col gap-gutter-md">
+            <a href="#" class="flex items-center gap-gutter-md rounded-DEFAULT py-gutter-2xs transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-low">
+              <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-DEFAULT bg-hover-bg font-title text-label-md text-light-on-surface">
+                <span data-design-text-token="label-md">P</span>
+              </span>
+              <div class="flex flex-col">
+                <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Two papers on dye-free linen</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">papers.example.org</span>
+              </div>
+            </a>
+
+            <a href="#" class="flex items-center gap-gutter-md rounded-DEFAULT py-gutter-2xs transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-low">
+              <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-DEFAULT bg-hover-bg font-title text-label-md text-light-on-surface">
+                <span data-design-text-token="label-md">W</span>
+              </span>
+              <div class="flex flex-col">
+                <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Launch checklist</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">wiki.kestrel.example</span>
+              </div>
+            </a>
+
+            <a href="#" class="flex items-center gap-gutter-md rounded-DEFAULT py-gutter-2xs transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-low">
+              <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-DEFAULT bg-hover-bg font-title text-label-md text-light-on-surface">
+                <span data-design-text-token="label-md">T</span>
+              </span>
+              <div class="flex flex-col">
+                <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Open tasks for the launch</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">tracker.example.com</span>
+              </div>
+            </a>
+
+            <a href="#" class="flex items-center gap-gutter-md rounded-DEFAULT py-gutter-2xs transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-low">
+              <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-DEFAULT bg-hover-bg font-title text-label-md text-light-on-surface">
+                <span data-design-text-token="label-md">S</span>
+              </span>
+              <div class="flex flex-col">
+                <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Budget by channel</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">sheets.example.net</span>
+              </div>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+
+</body></html>

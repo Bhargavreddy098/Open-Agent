@@ -1,0 +1,318 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kestrel Studio — Settings / Alerts</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="8aa0207e8b2b4bf5===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'shell-bg': '#F4F4F5',
+        'panel-bg': '#FFFFFF',
+        'subtle-bg': '#EAECEE',
+        'hover-bg': '#F3F4F6',
+        'border-subtle': '#E5E7EB',
+        'brand-blue': '#3B82F6',
+        'success-bg': '#DCFCE7',
+        'success-text': '#15803D',
+        'peach-bg': '#FFEDD5',
+        'peach-icon': '#EA580C',
+        'avatar-bg': '#E8E4F3',
+        'avatar-text': '#4B3F72',
+        'badge-red': '#EF4444',
+        'on-badge-red': '#1C1C1C',
+        'swatch-oat': '#D6CBB9',
+        'swatch-mustard': '#D99B16',
+        'swatch-chalk': '#F2EFE9',
+        'swatch-night': '#18181B',
+        'light-primary': '#111827',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1B1B1E',
+        'light-on-primary-container': '#F3F4F6',
+        'light-secondary': '#5F5E5F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#E5E1E3',
+        'light-on-secondary-container': '#1F2937',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-background': '#F4F4F5',
+        'light-on-background': '#111827',
+        'light-surface': '#FFFFFF',
+        'light-surface-container-low': '#F9FAFB',
+        'light-surface-container': '#F3F4F6',
+        'light-surface-container-high': '#EAECEE',
+        'light-on-surface': '#111827',
+        'light-on-surface-variant': '#5F6673',
+        'light-outline': '#9CA3AF',
+        'light-outline-variant': '#E5E7EB',
+        'dark-primary': '#C8C5CA',
+        'dark-on-primary': '#303033',
+        'dark-primary-container': '#18181B',
+        'dark-on-primary-container': '#E5E7EB',
+        'dark-secondary': '#C9C6C7',
+        'dark-on-secondary': '#313031',
+        'dark-secondary-container': '#474648',
+        'dark-on-secondary-container': '#E5E7EB',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-background': '#141313',
+        'dark-on-background': '#E5E2E1',
+        'dark-surface': '#1C1B1C',
+        'dark-surface-container-low': '#201F20',
+        'dark-surface-container': '#2B2A2A',
+        'dark-surface-container-high': '#353435',
+        'dark-on-surface': '#E5E2E1',
+        'dark-on-surface-variant': '#9CA3AF',
+        'dark-outline': '#919095',
+        'dark-outline-variant': '#47464B',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-2xs': '2px',
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.02em', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.01em', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'toggle-slide': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'toggle-slide': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'toggle-slide': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; } [hidden] { display: none !important; }</style>
+</head>
+<body class="bg-shell-bg text-light-on-surface font-body antialiased">
+  <div class="min-h-screen w-full bg-shell-bg p-gutter-md flex gap-gutter-md">
+    <!-- Left Settings Navigation Sidebar -->
+    <aside class="w-60 shrink-0 flex flex-col justify-between py-gutter-xs px-gutter-xs">
+      <div class="flex flex-col gap-gutter-md">
+        <!-- Back to app -->
+        <a href="../kestrel-home/KestrelHome.html" class="inline-flex items-center gap-gutter-xs rounded-DEFAULT px-gutter-xs py-gutter-xs font-label text-label-md text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:text-light-on-surface">
+          <span class="material-symbols-outlined text-body-md" aria-hidden="true">chevron_left</span>
+          <span data-design-text-token="label-md">Back to app</span>
+        </a>
+
+        <!-- Settings Title -->
+        <h2 data-design-text-token="title-md" class="px-gutter-xs font-title text-title-md text-light-on-surface">Settings</h2>
+
+        <!-- Search settings -->
+        <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex items-center gap-gutter-sm rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-sm py-gutter-xs">
+          <span aria-hidden="true" class="material-symbols-outlined text-body-md text-light-outline">search</span>
+          <input type="search" placeholder="Search settings" class="w-full border-0 bg-transparent p-0 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0">
+        </label>
+
+        <!-- Personal Section -->
+        <div class="flex flex-col gap-gutter-xs pt-gutter-xs">
+          <span data-design-text-token="label-sm" class="px-gutter-sm font-label text-label-sm text-light-on-surface-variant">Personal</span>
+          <nav aria-label="Personal settings" class="flex flex-col gap-gutter-2xs">
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">home</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Account</span>
+            </a>
+            <a href="#" aria-current="page" class="flex items-center gap-gutter-sm rounded-DEFAULT bg-subtle-bg px-gutter-sm py-gutter-xs text-light-on-surface">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface" aria-hidden="true">notifications</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Alerts</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">flare</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Chat defaults</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">shield</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Privacy</span>
+            </a>
+          </nav>
+        </div>
+
+        <!-- Workspace Section -->
+        <div class="flex flex-col gap-gutter-xs pt-gutter-xs">
+          <span data-design-text-token="label-sm" class="px-gutter-sm font-label text-label-sm text-light-on-surface-variant">Workspace</span>
+          <nav aria-label="Workspace settings" class="flex flex-col gap-gutter-2xs">
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">home</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Workspace</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">apps</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">People</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-avatar-text" aria-hidden="true">my_location</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Models</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">shield</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Sign-in</span>
+            </a>
+            <a href="#" class="flex items-center gap-gutter-sm rounded-DEFAULT px-gutter-sm py-gutter-xs text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-subtle-bg">
+              <span class="material-symbols-outlined text-body-md text-brand-blue" aria-hidden="true">bar_chart</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">Plan</span>
+            </a>
+          </nav>
+        </div>
+      </div>
+
+      <!-- Bottom User Profile -->
+      <div class="border-t border-border-subtle pt-gutter-md px-gutter-xs flex items-center gap-gutter-sm">
+        <span class="inline-flex h-7 w-7 items-center justify-center rounded-full bg-avatar-bg text-avatar-text font-title text-label-sm">
+          <span data-design-text-token="label-sm">RV</span>
+        </span>
+        <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Rowan Vale</span>
+      </div>
+    </aside>
+
+    <!-- Main Settings Content Panel -->
+    <main class="flex-1 rounded-lg border border-border-subtle bg-panel-bg shadow-sm flex flex-col overflow-hidden">
+      <!-- Top Breadcrumb Header -->
+      <header class="border-b border-border-subtle px-gutter-lg py-gutter-md flex items-center">
+        <nav aria-label="Breadcrumb" class="flex items-center gap-gutter-xs font-body text-body-sm">
+          <a href="#" class="text-light-on-surface-variant hover:text-light-on-surface">
+            <span data-design-text-token="body-sm">Settings</span>
+          </a>
+          <span class="text-light-outline" aria-hidden="true">/</span>
+          <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Alerts</span>
+        </nav>
+      </header>
+
+      <!-- Centered Settings Form Body -->
+      <div class="flex-1 px-gutter-xl py-section overflow-y-auto">
+        <div class="mx-auto w-full max-w-xl flex flex-col gap-gutter-xl">
+          <!-- Page Heading -->
+          <div class="flex flex-col gap-gutter-xs">
+            <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface">Alerts</h1>
+            <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+              What reaches you, where, and when it waits until morning.
+            </p>
+          </div>
+
+          <!-- Digest Section -->
+          <section class="flex flex-col gap-gutter-sm">
+            <h2 data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Digest</h2>
+            <div class="rounded-md border border-border-subtle bg-panel-bg divide-y divide-border-subtle">
+              <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg cursor-pointer">
+                <div class="flex flex-col gap-gutter-2xs">
+                  <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Daily digest</span>
+                  <span data-design-text-token="label-sm" id="digest-desc" class="font-label text-label-sm text-light-on-surface-variant">One summary of what agents did</span>
+                </div>
+                <button type="button" role="switch" aria-checked="true" aria-describedby="digest-desc" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-light-primary p-gutter-2xs transition-colors duration-toggle-slide ease-toggle-slide">
+                  <span class="pointer-events-none inline-block h-4 w-4 rounded-full bg-panel-bg shadow-sm translate-x-4 transition-transform duration-toggle-slide ease-toggle-slide"></span>
+                </button>
+              </label>
+
+              <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg">
+                <div class="flex flex-col gap-gutter-2xs">
+                  <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Send at</span>
+                  <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Your local time</span>
+                </div>
+                <button type="button" class="rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface tabular-nums transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                  <span data-design-text-token="body-sm">08:00</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tell me about Section -->
+          <section class="flex flex-col gap-gutter-sm">
+            <h2 data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Tell me about</h2>
+            <div class="rounded-md border border-border-subtle bg-panel-bg divide-y divide-border-subtle">
+              <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg">
+                <div class="flex flex-col gap-gutter-2xs">
+                  <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Approvals waiting</span>
+                  <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">An agent needs a yes before it acts</span>
+                </div>
+                <button type="button" class="rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                  <span data-design-text-token="body-sm">Email and phone</span>
+                </button>
+              </div>
+
+              <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg">
+                <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Finished runs</span>
+                <button type="button" class="rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                  <span data-design-text-token="body-sm">Inbox only</span>
+                </button>
+              </div>
+
+              <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg">
+                <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Failed runs</span>
+                <button type="button" class="rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                  <span data-design-text-token="body-sm">Email</span>
+                </button>
+              </div>
+
+              <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg">
+                <div class="flex flex-col gap-gutter-2xs">
+                  <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Mentions</span>
+                  <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Someone names you in a chat</span>
+                </div>
+                <button type="button" class="rounded-DEFAULT border border-border-subtle bg-panel-bg px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface transition-colors duration-state-change ease-state-change hover:bg-hover-bg">
+                  <span data-design-text-token="body-sm">Phone</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Quiet hours Section -->
+          <section class="flex flex-col gap-gutter-sm">
+            <h2 data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Quiet hours</h2>
+            <div class="rounded-md border border-border-subtle bg-panel-bg">
+              <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-lg cursor-pointer">
+                <div class="flex flex-col gap-gutter-2xs">
+                  <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Hold pushes at night</span>
+                  <span data-design-text-token="label-sm" id="quiet-hours-desc" class="font-label text-label-sm text-light-on-surface-variant">22:00 to 07:00; email still arrives</span>
+                </div>
+                <button type="button" role="switch" aria-checked="true" aria-describedby="quiet-hours-desc" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-light-primary p-gutter-2xs transition-colors duration-toggle-slide ease-toggle-slide">
+                  <span class="pointer-events-none inline-block h-4 w-4 rounded-full bg-panel-bg shadow-sm translate-x-4 transition-transform duration-toggle-slide ease-toggle-slide"></span>
+                </button>
+              </label>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+
+</body></html>

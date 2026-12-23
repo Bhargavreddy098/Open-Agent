@@ -1,33 +1,48 @@
 //! Top-level application shell composing openagent feature crates with the
-//! standalone `openagent-runtime` (DPAPI secrets, local persistence, SSE streaming,
+//! standalone `openagent-runtime` (OS keychain secrets, local persistence, SSE streaming,
 //! workspace tools, and interactive permission approvals).
 
 use crate::dialogs::palette::{CommandPaletteView, PaletteCommand, PaletteItem};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, CursorStyle, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, div, px,
+    IntoElement, MouseButton, ParentElement as _, PathPromptOptions, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 use openagent_feature_chat::ChatWorkspaceView;
 use openagent_feature_inspector::{InspectorViewPanel, SubagentEntry};
 use openagent_feature_settings::SettingsView;
-use openagent_feature_workspace::{SidebarView, TitleBar, TitleBarProps};
+use openagent_feature_workspace::SidebarView;
+use openagent_protocol::messages::ApiKind;
+use openagent_protocol::policy::{
+    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
+    WorkspaceRoot,
+};
 use openagent_protocol::{
     AgentExecutionState, AppSettings, AuthHeaderMode, AutomationId, AutomationKind, AutomationTask,
-    ChatMessage, CheckpointId, ContextMetrics, ExecutionEnv, HarnessMode, HookConfig,
-    HookExecutionRecord, HookId, HookTrigger, InspectorView, MAX_SESSION_SUBAGENTS,
-    McpConnectionState, McpServerConfig, McpServerStatus, McpTransportKind, MessageId, MessageRole,
-    OpenAiMarketplaceEntry, PermissionDecision, PermissionMode, PlanStep, PluginCatalogEntry,
-    PrerequisiteStatus, ProviderConnection, ProviderId, Session, SessionCheckpoint, SessionId,
-    SessionUsage, SettingsSection, SkillInfo, SubagentRecord, ThemeAppearance, ToolCallRecord,
-    ToolStatus, Workspace, WorkspaceId,
+    ChatMessage, CheckpointId, ContextMetrics, CredentialSource, EffortLevel, ExecutionEnv,
+    HarnessMode, HookConfig, HookExecutionRecord, HookId, HookTrigger, InspectorView,
+    MAX_SESSION_SUBAGENTS, McpConnectionState, McpServerConfig, McpServerStatus, McpTransportKind,
+    MessageId, MessageRole, ModelCapabilities, ModelConfig, OpenAiMarketplaceEntry,
+    PermissionDecision, PermissionMode, PermissionResponse, PlanStep, PluginCatalogEntry,
+    PrerequisiteStatus, ProviderConnection, ProviderId, ProviderSaveRequest, Session,
+    SessionCheckpoint, SessionId, SessionUsage, SettingsSection, SkillInfo, SubagentRecord,
+    ThemeAppearance, ToolCallRecord, ToolStatus, Workspace, WorkspaceId,
+};
+use openagent_runtime::db::{
+    BilledTotals, LeaseOwner, LeaseRequest, RecoveryTxnState, SqliteError, SqliteStore,
+};
+use openagent_runtime::policy::baseline_host_env_allowlist;
+use openagent_runtime::process_service::{
+    ProcessError, ProcessOutcome, ProcessRequest, ProcessService,
 };
 use openagent_runtime::shell_exec::{
-    list_workspace_files, read_text_file_in, run_terminal_command, write_text_file_in,
+    file_size_bytes, list_workspace_files, read_text_file_in, run_terminal_command,
+    write_text_file_in,
 };
 use openagent_runtime::{
     AgentEvent, FREEHAND_SYSTEM_PROMPT, FreehandTurnConfig, HostShellExecutor, LocalStore,
@@ -35,17 +50,20 @@ use openagent_runtime::{
     build_active_skills_prompt, build_extension_tool_definitions, build_skills_catalog_prompt,
     builtin_tools, commit_changes, compact_messages, compact_transcript,
     compute_freehand_context_metrics, discover_all_skills, enabled_plugin_skill_roots,
-    fetch_provider_models, head_short_sha, new_id, now_ms, probe_mcp_server_with_secrets,
-    read_git_inspector_snapshot, read_git_status_full, redact_secrets, resolve_host_bash,
-    run_freehand_turn, run_session_start_hooks, stage_all, validate_transcript,
+    head_short_sha, load_dev_env_file, new_id, now_ms, probe_mcp_server_with_secrets,
+    read_git_inspector_snapshot, read_git_status_full, redact_secrets, redact_with_values,
+    resolve_host_bash, run_freehand_turn, run_session_start_hooks, stage_all, validate_transcript,
 };
-use openagent_theme::{agent_state_pill, apply_appearance, format_tokens, is_dark, pulse_dot};
-use std::collections::BTreeSet;
+use openagent_runtime::{instructions, telemetry};
+use openagent_theme::{
+    agent_state_pill, apply_appearance, card_shadow, format_tokens, is_dark, pulse_dot,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 actions!(
@@ -62,6 +80,10 @@ actions!(
 
 const MAX_ATTACH_BYTES: u64 = 24 * 1024;
 const MAX_WORKSPACE_MEMORY_CHARS: usize = 4_000;
+const AUTOMATION_TIMEOUT_SECS: u64 = 600;
+const AUTOMATION_OUTPUT_CAP_BYTES: usize = 256 * 1024;
+const AUTOMATION_NOTICE_MAX_CHARS: usize = 140;
+const AUTOMATION_SUMMARY_MAX_CHARS: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveScreen {
@@ -73,6 +95,8 @@ enum ActiveScreen {
 /// right inspector hub, settings screen, and local agent runtime.
 pub struct OpenAgentShell {
     pub(super) store: LocalStore,
+    sqlite_store: Option<Arc<Mutex<SqliteStore>>>,
+    boot_id: String,
     pub(super) secrets: SecretStore,
     rg_available: bool,
     shell_label: String,
@@ -101,7 +125,9 @@ pub struct OpenAgentShell {
     session_allowed_tools: BTreeSet<String>,
     streaming: bool,
     cancel_flag: Option<Arc<AtomicBool>>,
-    permission_tx: Option<Sender<PermissionDecision>>,
+    permission_tx: Option<Sender<PermissionResponse>>,
+    live_policy_generation: Arc<AtomicU64>,
+    pending_permission_generation: Option<PolicyGeneration>,
     sidebar: Entity<SidebarView>,
     chat: Entity<ChatWorkspaceView>,
     inspector: Entity<InspectorViewPanel>,
@@ -115,7 +141,10 @@ impl Drop for OpenAgentShell {
             flag.store(true, Ordering::Relaxed);
         }
         if let Some(tx) = self.permission_tx.take() {
-            let _ = tx.send(PermissionDecision::Deny);
+            let _ = tx.send(PermissionResponse::new(
+                PermissionDecision::Deny,
+                self.pending_permission_generation.take(),
+            ));
         }
         self.mcp_pool.shutdown_all();
     }
@@ -125,8 +154,31 @@ impl OpenAgentShell {
     /// Constructs the desktop shell, loads local persistence, and wires all callbacks.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut store = LocalStore::open_default();
+        // Development-only `.env` load from explicit app config path (never workspace).
+        let _ = load_dev_env_file(store.data_dir());
         let mut startup_warnings = store.take_startup_warnings();
         startup_warnings.extend(store.reconcile_on_startup());
+        let boot_id = new_id("boot");
+        // Coexistence note: `store.json` remains the persistence backend for
+        // settings, sessions, and transcripts while `openagent.sqlite` is the
+        // authority for workspace write leases, append-only billed usage, and
+        // recovery transactions. Full JSON->SQLite migration of settings and
+        // sessions is tracked separately as a follow-up.
+        let mut sqlite_integrity_failed = false;
+        let sqlite_store = match SqliteStore::open(store.data_dir().join("openagent.sqlite")) {
+            Ok(db) => {
+                if inspect_sqlite_on_startup(&db, &mut startup_warnings) {
+                    sqlite_integrity_failed = true;
+                }
+                Some(Arc::new(Mutex::new(db)))
+            }
+            Err(err) => {
+                startup_warnings.push(format!(
+                    "SQLite authority store unavailable (workspace write locks and billed ledger disabled): {err}"
+                ));
+                None
+            }
+        };
         let mcp_pool = Arc::new(McpConnectionPool::new());
         let secrets = SecretStore::open(store.data_dir());
         let rg_available = std::process::Command::new("rg")
@@ -171,6 +223,34 @@ impl OpenAgentShell {
         });
 
         sidebar.update(cx, |view, _| {
+            let w = weak.clone();
+            view.set_on_toggle_sidebar(move |_, cx| {
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.sidebar_open = !this.sidebar_open;
+                        cx.notify();
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_open_palette(move |window, cx| {
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.open_palette(window, cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_open_integrations(move |_, cx| {
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.open_settings(SettingsSection::Mcp, cx);
+                    });
+                }
+            });
+
             let w = weak.clone();
             view.set_on_new_session(move |_, cx| {
                 if let Some(shell) = w.upgrade() {
@@ -318,10 +398,38 @@ impl OpenAgentShell {
             });
 
             let w = weak.clone();
+            view.set_on_select_model_target(move |pid, model_id, _, cx| {
+                let (p, m) = (pid.to_owned(), model_id.to_owned());
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.select_default_model_target(&p, &m, cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_effort_change(move |effort, _, cx| {
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.select_default_effort(effort, cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
             view.set_on_open_providers(move |_, cx| {
                 if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
                         this.open_settings(SettingsSection::Gateway, cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_open_integrations(move |_, cx| {
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.open_settings(SettingsSection::Mcp, cx);
                     });
                 }
             });
@@ -334,6 +442,7 @@ impl OpenAgentShell {
                     });
                 }
             });
+            view.set_on_file_size(file_size_bytes);
 
             let w = weak.clone();
             view.set_on_open_folder(move |_, cx| {
@@ -349,6 +458,17 @@ impl OpenAgentShell {
                 if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
                         this.trust_active_workspace(cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_permission_mode_change(move |mode, _, cx| {
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.chat
+                            .update(cx, |chat, cx| chat.set_permission_mode(mode, cx));
+                        this.bump_policy_generation(cx);
                     });
                 }
             });
@@ -533,8 +653,8 @@ impl OpenAgentShell {
                 let w = w.clone();
                 cx.defer(move |cx| {
                     if let Some(shell) = w.upgrade() {
-                        shell.update(cx, |_, cx| {
-                            Self::run_inspector_terminal(command, cwd, cx);
+                        shell.update(cx, |this, cx| {
+                            this.run_inspector_terminal(command, cwd, cx);
                         });
                     }
                 });
@@ -566,9 +686,28 @@ impl OpenAgentShell {
 
             let w = weak.clone();
             view.set_on_save_provider(move |name, base_url, api_key, window, cx| {
+                let mut req = ProviderSaveRequest::new(
+                    name,
+                    base_url,
+                    ApiKind::OpenAiChatCompletions,
+                    AuthHeaderMode::Bearer,
+                );
+                if !api_key.trim().is_empty() {
+                    req = req.with_api_key(api_key);
+                }
                 if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
-                        this.save_provider_and_fetch(name, base_url, api_key, window, cx);
+                        this.save_provider_and_fetch(&req, window, cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_save_provider_request(move |req, window, cx| {
+                let cloned = req.clone();
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.save_provider_and_fetch(&cloned, window, cx);
                     });
                 }
             });
@@ -604,6 +743,16 @@ impl OpenAgentShell {
             });
 
             let w = weak.clone();
+            view.set_on_select_model_target(move |pid, mid, _, cx| {
+                let (p, m) = (pid.to_owned(), mid.to_owned());
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.select_default_model_target(&p, &m, cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
             view.set_on_settings_change(move |settings, _, cx| {
                 if let Some(shell) = w.upgrade() {
                     shell.update(cx, |this, cx| {
@@ -619,7 +768,7 @@ impl OpenAgentShell {
                     shell.update(cx, |this, cx| {
                         this.store.data_mut().allow_rules.retain(|item| item != &r);
                         this.save_store(cx);
-                        this.sync_views(cx);
+                        this.bump_policy_generation(cx);
                     });
                 }
             });
@@ -631,6 +780,34 @@ impl OpenAgentShell {
                     shell.update(cx, |this, cx| {
                         this.store.data_mut().deny_rules.retain(|item| item != &r);
                         this.save_store(cx);
+                        this.bump_policy_generation(cx);
+                    });
+                }
+            });
+
+            let w = weak.clone();
+            view.set_on_revoke_trust(move |path, _, cx| {
+                let p = path.to_owned();
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        match openagent_runtime::trust::set_untrusted(
+                            this.store.data_mut(),
+                            std::path::Path::new(&p),
+                        ) {
+                            Ok(_) => {
+                                if this.save_store(cx) {
+                                    this.report_notice(format!("Revoked trust for {p}"), cx);
+                                }
+                                this.bump_policy_generation(cx);
+                                this.rescan_skills(cx);
+                            }
+                            Err(err) => {
+                                this.report_notice(
+                                    format!("Could not revoke trust for {p}: {err}"),
+                                    cx,
+                                );
+                            }
+                        }
                         this.sync_views(cx);
                     });
                 }
@@ -842,12 +1019,14 @@ impl OpenAgentShell {
 
         let mut this = Self {
             store,
+            sqlite_store,
+            boot_id,
             secrets,
             rg_available,
             shell_label,
             screen: ActiveScreen::Workspace,
             sidebar_open: true,
-            inspector_open: true,
+            inspector_open: false,
             active_workspace_id,
             active_session_id,
             active_workspace_name,
@@ -871,6 +1050,8 @@ impl OpenAgentShell {
             streaming: false,
             cancel_flag: None,
             permission_tx: None,
+            live_policy_generation: Arc::new(AtomicU64::new(PolicyGeneration::initial().value())),
+            pending_permission_generation: None,
             sidebar,
             chat,
             inspector,
@@ -883,11 +1064,16 @@ impl OpenAgentShell {
                 startup_warnings.push(format!("Failed to save default automations: {err}"));
             }
         }
+        if let Some(warning) =
+            check_session_transcript_on_startup(&this.store, this.active_session_id.as_ref())
+        {
+            startup_warnings.push(warning);
+        }
         if !startup_warnings.is_empty() {
             for warning in &startup_warnings {
                 eprintln!("[startup] {warning}");
             }
-            this.store_notice = Some((startup_warnings.join(" · "), false));
+            this.store_notice = Some((startup_warnings.join(" · "), sqlite_integrity_failed));
         }
         if let Some(ws_path) = this.active_workspace_dir() {
             let git_status = read_git_status_full(&ws_path);
@@ -918,8 +1104,10 @@ impl OpenAgentShell {
         this.chat.update(cx, |view, cx| {
             view.set_permission_mode(initial_perm, cx);
         });
+        let gateway_cfg = this.store.data().settings.gateway.clone();
         this.settings_view.update(cx, |view, cx| {
             view.set_freehand_config(&freehand_cfg, window, cx);
+            view.set_gateway_config(&gateway_cfg, window, cx);
         });
         this
     }
@@ -948,6 +1136,8 @@ impl OpenAgentShell {
                 if self.save_store(cx) {
                     self.report_notice(format!("Trusted workspace {}", root.display()), cx);
                 }
+                self.bump_policy_generation(cx);
+                self.rescan_skills(cx);
             }
             Err(err) => self.report_notice(format!("Could not trust workspace: {err}"), cx),
         }
@@ -976,13 +1166,18 @@ impl OpenAgentShell {
     }
 
     fn active_session_model(&self) -> String {
-        if let Some(sid) = &self.active_session_id
-            && let Some(sess) = self.store.data().sessions.iter().find(|s| &s.id == sid)
-            && !sess.model.is_empty()
-        {
-            return sess.model.clone();
-        }
-        self.store.data().settings.gateway.default_model.clone()
+        let data = self.store.data();
+        let session_model = self
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| data.sessions.iter().find(|s| &s.id == sid))
+            .map(|sess| sess.model.as_str())
+            .unwrap_or_default();
+        resolve_model_with_fallback(
+            &data.models,
+            session_model,
+            &data.settings.gateway.default_model,
+        )
     }
 
     fn resolve_context_window_limit(&self, model_id: &str) -> u64 {
@@ -1001,7 +1196,7 @@ impl OpenAgentShell {
         std::fs::read_to_string(dir.join("transcript.json")).ok()
     }
 
-    fn build_memory_context(&self, ws_path: Option<&Path>) -> Option<String> {
+    fn build_memory_context(&self, _ws_path: Option<&Path>) -> Option<String> {
         let mut sections = Vec::new();
         let settings = &self.store.data().settings;
 
@@ -1010,19 +1205,9 @@ impl OpenAgentShell {
             sections.push(format!("## Global Memory\n{global_mem}"));
         }
 
-        if let Some(root) = ws_path
-            && let Ok(raw) = std::fs::read_to_string(root.join("AGENTS.md"))
-        {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                let bounded: String = if trimmed.chars().count() > MAX_WORKSPACE_MEMORY_CHARS {
-                    trimmed.chars().take(MAX_WORKSPACE_MEMORY_CHARS).collect()
-                } else {
-                    trimmed.to_owned()
-                };
-                sections.push(format!("## Workspace AGENTS.md\n{bounded}"));
-            }
-        }
+        // Workspace `AGENTS.md` is not part of the memory block: it is carried
+        // by the trusted instruction bundle (`workspace_instructions`), which
+        // labels it trusted or untrusted according to the workspace record.
 
         let extra = settings.system_prompt_extra.trim();
         if !extra.is_empty() {
@@ -1045,11 +1230,34 @@ impl OpenAgentShell {
         (!sections.is_empty()).then(|| sections.join("\n\n"))
     }
 
+    /// Raw workspace `AGENTS.md` text for the trusted instruction bundle.
+    ///
+    /// The bundle labels this text with the workspace trust level, so an
+    /// untrusted workspace's guidance is wrapped as untrusted data instead of
+    /// being injected as system authority.
+    fn build_workspace_instructions(ws_path: Option<&Path>) -> Option<String> {
+        let root = ws_path?;
+        let raw = std::fs::read_to_string(root.join("AGENTS.md")).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.chars().count() > MAX_WORKSPACE_MEMORY_CHARS {
+            Some(trimmed.chars().take(MAX_WORKSPACE_MEMORY_CHARS).collect())
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+
     fn active_context_metrics(&self) -> ContextMetrics {
         let ws_path = self.active_workspace_dir();
-        let memory = self
+        let mut memory = self
             .build_memory_context(ws_path.as_deref())
             .unwrap_or_default();
+        if let Some(instructions) = Self::build_workspace_instructions(ws_path.as_deref()) {
+            memory.push_str("\n\n");
+            memory.push_str(&instructions);
+        }
         let has_enabled_skills = self.discovered_skills.iter().any(|s| s.enabled);
         let (ext_tools, _) =
             build_extension_tool_definitions(&self.mcp_statuses, has_enabled_skills);
@@ -1087,6 +1295,21 @@ impl OpenAgentShell {
         None
     }
 
+    /// Returns whether the active workspace is recorded as trusted.
+    ///
+    /// A missing workspace, missing trust record, or trust lookup error fails
+    /// closed as untrusted, keeping workspace hooks, plugin scripts, and
+    /// workspace skills inactive until the user grants trust.
+    pub(super) fn active_workspace_trusted(&self) -> bool {
+        let Some(root) = self.active_workspace_dir() else {
+            return false;
+        };
+        matches!(
+            openagent_runtime::trust::lookup(self.store.data(), &root),
+            Ok(Some(record)) if record.is_trusted()
+        )
+    }
+
     fn masked_providers(&self) -> Vec<ProviderConnection> {
         self.store
             .data()
@@ -1094,8 +1317,20 @@ impl OpenAgentShell {
             .iter()
             .cloned()
             .map(|mut p| {
-                p.has_api_key = self.secrets.has_key(p.id.as_str(), &p.base_url);
-                p.masked_api_key = self.secrets.masked_key(p.id.as_str(), &p.base_url);
+                let preset = p.provider_preset.as_deref();
+                p.credential_source = self.secrets.credential_source_for_target(
+                    p.id.as_str(),
+                    &p.base_url,
+                    p.auth_header_mode,
+                    preset,
+                );
+                p.has_api_key = p.credential_source != CredentialSource::None;
+                p.masked_api_key = self.secrets.masked_key_for_target(
+                    p.id.as_str(),
+                    &p.base_url,
+                    p.auth_header_mode,
+                    preset,
+                );
                 p
             })
             .collect()
@@ -1115,6 +1350,13 @@ impl OpenAgentShell {
         let models = self.store.data().models.clone();
         let allow_rules = self.store.data().allow_rules.clone();
         let deny_rules = self.store.data().deny_rules.clone();
+        let mut trusted_workspaces: Vec<String> =
+            openagent_runtime::trust::records(self.store.data())
+                .iter()
+                .filter(|(_, record)| record.is_trusted())
+                .map(|(path, _)| path.clone())
+                .collect();
+        trusted_workspaces.sort();
         let settings = self.store.data().settings.clone();
         let send_on_enter = settings.send_on_enter;
         let auto_scroll = settings.auto_scroll;
@@ -1158,6 +1400,17 @@ impl OpenAgentShell {
                 )
             })
             .collect();
+        let chat_subagents: Vec<(gpui_kit::SharedString, gpui_kit::SharedString, bool)> = self
+            .active_subagents
+            .iter()
+            .map(|s| {
+                (
+                    s.role.clone().into(),
+                    s.status.label().into(),
+                    s.status.is_active(),
+                )
+            })
+            .collect();
 
         self.sidebar.update(cx, |sb, cx| {
             sb.set_workspaces(workspaces, self.active_workspace_id.clone(), cx);
@@ -1178,11 +1431,24 @@ impl OpenAgentShell {
                 openagent_protocol::policy::TrustLevel::Trusted
             )
         });
+        let write_lease_owner = self.active_write_lease_owner();
+        let active_effort = self
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid))
+            .map_or(settings.default_effort, |s| s.effort);
+        let reasoning_supported = models
+            .iter()
+            .find(|m| m.id == model_label)
+            .is_some_and(|m| m.capabilities.reasoning);
         self.chat.update(cx, |chat, cx| {
             chat.set_provider_configured(configured, cx);
             chat.set_workspace_untrusted(workspace_untrusted, cx);
+            chat.set_write_lease_owner(write_lease_owner, cx);
             chat.set_workspace_label(ws_label, cx);
             chat.set_model_label(model_label, cx);
+            chat.set_effort(active_effort, cx);
+            chat.set_reasoning_supported(reasoning_supported, cx);
             chat.set_available_models(models.clone(), cx);
             chat.set_send_on_enter(send_on_enter, cx);
             chat.set_auto_scroll(auto_scroll, cx);
@@ -1190,6 +1456,7 @@ impl OpenAgentShell {
             chat.set_execution_state(self.execution_state, cx);
             chat.set_context_metrics(ctx_metrics, cx);
             chat.set_active_skills(active_skill_names, cx);
+            chat.set_subagents(chat_subagents, cx);
             chat.set_messages(
                 self.active_messages.clone(),
                 self.active_plan.clone(),
@@ -1206,9 +1473,15 @@ impl OpenAgentShell {
         });
         self.settings_view.update(cx, |view, cx| {
             view.set_data(settings, providers, usage, "2.0.0".to_owned(), db_path, cx);
+            view.set_credential_storage(
+                self.secrets.is_keychain_active(),
+                self.secrets.storage_warning(),
+                cx,
+            );
             view.set_models(models, cx);
             view.set_allow_rules(allow_rules, cx);
             view.set_deny_rules(deny_rules, cx);
+            view.set_trusted_workspaces(trusted_workspaces, cx);
             view.set_environment_tools(
                 builtin_tools(),
                 self.shell_label.clone(),
@@ -1234,6 +1507,7 @@ impl OpenAgentShell {
             branch: self.active_branch.clone(),
             env: ExecutionEnv::Local,
             model: self.store.data().settings.gateway.default_model.clone(),
+            provider_id: None,
             permission_mode: self.chat.read(cx).permission_mode(),
             effort: self.chat.read(cx).effort(),
             pinned: false,
@@ -1328,11 +1602,86 @@ impl OpenAgentShell {
         }
     }
 
+    fn active_write_lease_owner(&self) -> Option<String> {
+        let store = self.sqlite_store.as_ref()?;
+        let ws_root = self.active_workspace_dir()?;
+        let workspace_id = normalize_workspace_lease_id(&ws_root);
+        let db = store.lock().ok()?;
+        let lease = db.active_lease(&workspace_id).ok()??;
+        Some(format_lease_owner(
+            &lease.owner_session_id,
+            lease.owner_run_id.as_deref(),
+        ))
+    }
+
+    fn release_leases_for_session(&self, sid: &SessionId) {
+        let Some(store) = self.sqlite_store.as_ref() else {
+            return;
+        };
+        let mut workspace_ids = BTreeSet::new();
+        if let Some(ws_root) = self.active_workspace_dir() {
+            workspace_ids.insert(normalize_workspace_lease_id(&ws_root));
+        }
+        if let Some(ws_path) = self
+            .store
+            .data()
+            .sessions
+            .iter()
+            .find(|s| &s.id == sid)
+            .and_then(|s| s.workspace_path.as_deref())
+        {
+            workspace_ids.insert(normalize_workspace_lease_id(Path::new(ws_path)));
+        }
+        let Ok(mut db) = store.lock() else {
+            return;
+        };
+        for workspace_id in workspace_ids {
+            match db.active_lease(&workspace_id) {
+                Ok(Some(lease)) if lease.owner_session_id == sid.as_str() => {
+                    let owner = LeaseOwner {
+                        session_id: lease.owner_session_id,
+                        run_id: lease.owner_run_id,
+                        process_id: lease.owner_process_id,
+                        boot_id: lease.boot_id,
+                    };
+                    if let Err(err) = db.release_lease(&lease.lease_id, &owner) {
+                        eprintln!(
+                            "[lease] Failed to release lease {} for deleted session {}: {err}",
+                            lease.lease_id,
+                            sid.as_str()
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    eprintln!("[lease] Failed to inspect active lease for {workspace_id}: {err}");
+                }
+            }
+        }
+    }
+
+    fn terminal_lease_workspace_id(&self, cwd: &Path) -> String {
+        let norm_cwd = normalize_workspace_lease_id(cwd);
+        if let Some(ws_root) = self.active_workspace_dir() {
+            let norm_root = normalize_workspace_lease_id(&ws_root);
+            let sep = std::path::MAIN_SEPARATOR;
+            if norm_cwd == norm_root
+                || norm_cwd
+                    .strip_prefix(&norm_root)
+                    .is_some_and(|rest| rest.starts_with(sep) || rest.starts_with('/'))
+            {
+                return norm_root;
+            }
+        }
+        norm_cwd
+    }
+
     fn delete_session(&mut self, sid: &SessionId, cx: &mut Context<Self>) {
         let was_active = self.active_session_id.as_ref() == Some(sid);
         if was_active {
             self.stop_streaming(cx);
         }
+        self.release_leases_for_session(sid);
         match self.store.delete_session_with_files(sid.as_str()) {
             Ok(_) => {
                 if was_active {
@@ -1380,6 +1729,9 @@ impl OpenAgentShell {
     }
 
     fn fire_session_start_hooks(&self, session_id: &SessionId) {
+        if !self.active_workspace_trusted() {
+            return;
+        }
         let Some(workspace_root) = self.active_workspace_dir() else {
             return;
         };
@@ -1463,6 +1815,7 @@ impl OpenAgentShell {
         self.inspector.update(cx, |panel, cx| {
             panel.set_workspace_path(Some(ws_path), cx);
         });
+        self.bump_policy_generation(cx);
         self.rescan_skills(cx);
     }
 
@@ -1514,6 +1867,7 @@ impl OpenAgentShell {
             branch: self.active_branch.clone(),
             env: ExecutionEnv::Local,
             model: self.store.data().settings.gateway.default_model.clone(),
+            provider_id: None,
             permission_mode: self.chat.read(cx).permission_mode(),
             effort: self.chat.read(cx).effort(),
             pinned: false,
@@ -1614,12 +1968,12 @@ impl OpenAgentShell {
         }
         self.persist_messages(&session_id, self.active_messages.clone(), cx);
 
-        let Some(provider) = self.store.data().providers.first().cloned() else {
+        if self.store.data().providers.is_empty() {
             let notice = ChatMessage {
                 id: MessageId::new(new_id("msg")),
                 session_id: session_id.clone(),
                 role: MessageRole::Assistant,
-                content: "No LLM provider is configured yet. Open **Settings → Providers & Models**, click **Preset: OpenRouter (DeepSeek)**, enter your OpenRouter API key (stored encrypted via Windows DPAPI), and click **Save & Fetch Models**.".to_owned(),
+                content: "No LLM provider is configured yet. Open **Settings → Providers & Models**, click **Preset: OpenRouter (DeepSeek)**, enter your OpenRouter API key (stored in the operating system keychain), and click **Save & Fetch Models**.".to_owned(),
                 reasoning: None,
                 tool_calls: Vec::new(),
                 plan: Vec::new(),
@@ -1632,22 +1986,150 @@ impl OpenAgentShell {
             self.persist_messages(&session_id, self.active_messages.clone(), cx);
             self.sync_views(cx);
             return;
-        };
+        }
 
+        let raw_session_model = self
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid))
+            .map(|sess| sess.model.clone())
+            .unwrap_or_default();
         let model = self.active_session_model();
         if model.is_empty() {
             self.open_settings(SettingsSection::Gateway, cx);
             return;
         }
 
+        let Some(resolved) = resolve_provider_for_model(
+            &self.store.data().providers,
+            &self.store.data().models,
+            &model,
+        ) else {
+            return;
+        };
+        let mut routing_notices = Vec::new();
+        if !raw_session_model.is_empty() && raw_session_model != model {
+            routing_notices.push(format!(
+                "Session model '{raw_session_model}' is no longer in the catalog; using '{model}'."
+            ));
+        }
+        if let Some(notice) = resolved.fallback_notice {
+            routing_notices.push(notice);
+        }
+        if !routing_notices.is_empty() {
+            self.report_notice(routing_notices.join(" · "), cx);
+        }
+        let provider = resolved.provider;
+
         let api_key = self
             .secrets
-            .get_key(provider.id.as_str(), &provider.base_url);
-        let base_url = provider.base_url;
+            .get_key_for_target(
+                provider.id.as_str(),
+                &provider.base_url,
+                provider.auth_header_mode,
+                provider.provider_preset.as_deref(),
+            )
+            .map(|(k, _)| k);
+        let base_url = provider.base_url.clone();
         let auth_mode = provider.auth_header_mode;
         let workspace_path = self.active_workspace_dir();
-        let max_retries = self.store.data().settings.gateway.max_retries;
+        let gw_settings = self.store.data().settings.gateway.clone();
+        let max_retries = gw_settings.max_retries;
+        let active_model_cfg = self
+            .store
+            .data()
+            .models
+            .iter()
+            .find(|m| m.provider_id == provider.id && m.id == model)
+            .or_else(|| self.store.data().models.iter().find(|m| m.id == model))
+            .cloned();
+        let active_capabilities = active_model_cfg.as_ref().map_or_else(
+            || ModelCapabilities::conservative_for(provider.api_kind, &model),
+            |m| m.capabilities,
+        );
+        let active_pricing = active_model_cfg.as_ref().and_then(|m| m.pricing);
+        let primary_route =
+            openagent_protocol::ModelRouteTarget::new(provider.id.clone(), model.clone());
+        let resolved_chain = openagent_runtime::gateway::router::resolve_route_chain(
+            primary_route,
+            &gw_settings.fallback_chain,
+            &self.store.data().providers,
+        );
+        let fallback_targets: Vec<openagent_runtime::gateway::transport::ProviderFallbackTarget> =
+            resolved_chain
+                .into_iter()
+                .skip(1)
+                .filter_map(|route| {
+                    let fp = self
+                        .store
+                        .data()
+                        .providers
+                        .iter()
+                        .find(|p| p.id == route.provider_id && p.enabled)?;
+                    let fm = self
+                        .store
+                        .data()
+                        .models
+                        .iter()
+                        .find(|m| m.provider_id == fp.id && m.id == route.model_id);
+                    let f_key = self
+                        .secrets
+                        .get_key_for_target(
+                            fp.id.as_str(),
+                            &fp.base_url,
+                            fp.auth_header_mode,
+                            fp.provider_preset.as_deref(),
+                        )
+                        .map(|(k, _)| k);
+                    Some(
+                        openagent_runtime::gateway::transport::ProviderFallbackTarget {
+                            target: openagent_runtime::gateway::ProviderTarget {
+                                provider_id: fp.id.clone(),
+                                api_kind: fp.api_kind,
+                                base_url: fp.base_url.clone(),
+                                auth_mode: fp.auth_header_mode,
+                                provider_preset: fp.provider_preset.clone(),
+                                model_id: route.model_id.clone(),
+                                capabilities: fm.map_or_else(
+                                    || {
+                                        ModelCapabilities::conservative_for(
+                                            fp.api_kind,
+                                            &route.model_id,
+                                        )
+                                    },
+                                    |m| m.capabilities,
+                                ),
+                            },
+                            api_key: f_key,
+                            pricing: fm.and_then(|m| m.pricing),
+                        },
+                    )
+                })
+                .collect();
+        let active_effort = self
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid))
+            .map_or(self.store.data().settings.default_effort, |s| s.effort);
         let mut freehand_config = self.store.data().settings.freehand.clone();
+        if active_capabilities.reasoning && gw_settings.stream_reasoning {
+            freehand_config.reasoning_effort = Some(active_effort);
+        } else {
+            freehand_config.reasoning_effort = None;
+        }
+        let gateway_exec_cfg = openagent_runtime::gateway::transport::GatewayExecutionConfig {
+            provider_id: provider.id.clone(),
+            api_kind: provider.api_kind,
+            provider_preset: provider.provider_preset.clone(),
+            capabilities: active_capabilities,
+            pricing: active_pricing,
+            timeout_ms: gw_settings.timeout_ms,
+            stream_reasoning: gw_settings.stream_reasoning,
+            enable_parallel_tool_calls: gw_settings.enable_parallel_tool_calls,
+            generation: gw_settings.generation_defaults.validated(),
+            fallback_targets,
+            continuation: None,
+        };
         {
             // AppSettings owns the user-facing safety caps; FreehandConfig is the
             // runtime mirror consumed by run_freehand_turn. Copy so stored
@@ -1692,6 +2174,7 @@ impl OpenAgentShell {
         let bypass_enabled = self.store.data().settings.bypass_enabled
             || matches!(permission_mode, PermissionMode::Bypass);
         let memory_context = self.build_memory_context(Some(&ws_root));
+        let workspace_instructions = Self::build_workspace_instructions(Some(&ws_root));
         let initial_session_usage = self
             .store
             .data()
@@ -1712,6 +2195,7 @@ impl OpenAgentShell {
         self.execution_state = AgentExecutionState::Preparing;
         self.cancel_flag = Some(cancel);
         self.permission_tx = Some(perm_tx);
+        self.pending_permission_generation = None;
         self.sync_views(cx);
 
         let executor = HostShellExecutor::new(
@@ -1746,11 +2230,19 @@ impl OpenAgentShell {
             user_prompt: enriched_prompt,
             initial_transcript: None,
             memory_context,
+            workspace_instructions,
             initial_session_usage,
             run_id: Some(new_id("run")),
             context_window_limit,
             data_dir: Some(data_dir),
+            pinned_policy_generation: Some(PolicyGeneration::new(
+                self.live_policy_generation.load(Ordering::Relaxed),
+            )),
+            live_policy_generation: Some(Arc::clone(&self.live_policy_generation)),
             extensions: Some(self.build_freehand_extensions()),
+            sqlite_store: self.sqlite_store.clone(),
+            boot_id: Some(self.boot_id.clone()),
+            gateway: Some(gateway_exec_cfg),
         };
         std::thread::spawn(move || {
             run_freehand_turn(&config, &executor, &event_tx, &perm_rx, &cancel_worker);
@@ -1787,6 +2279,7 @@ impl OpenAgentShell {
                                 this.streaming = false;
                                 this.cancel_flag = None;
                                 this.permission_tx = None;
+                                this.pending_permission_generation = None;
                                 this.chat
                                     .update(cx, |c, cx| c.set_pending_permission(None, cx));
                             }
@@ -1949,6 +2442,7 @@ impl OpenAgentShell {
             }
             AgentEvent::PermissionNeeded { request } => {
                 if is_active {
+                    self.pending_permission_generation = request.policy_generation;
                     self.chat.update(cx, |chat, cx| {
                         chat.set_pending_permission(Some(request), cx);
                     });
@@ -2018,11 +2512,13 @@ impl OpenAgentShell {
                     AgentExecutionState::Idle
                 };
 
+                let mut added_rules = false;
                 {
                     let data = self.store.data_mut();
                     for rule in new_permanent_rules {
                         if !data.allow_rules.contains(&rule) {
                             data.allow_rules.push(rule);
+                            added_rules = true;
                         }
                     }
                     if let Some(sess) = data.sessions.iter_mut().find(|s| &s.id == session_id) {
@@ -2065,6 +2561,7 @@ impl OpenAgentShell {
                     self.execution_state = final_state;
                     self.cancel_flag = None;
                     self.permission_tx = None;
+                    self.pending_permission_generation = None;
                     self.session_allowed_tools = session_allowed;
                     self.persist_messages(session_id, self.active_messages.clone(), cx);
                     self.chat.update(cx, |chat, cx| {
@@ -2086,17 +2583,43 @@ impl OpenAgentShell {
                         self.save_store(cx);
                     }
                 }
+                if added_rules {
+                    self.bump_policy_generation(cx);
+                }
                 true
             }
         }
+    }
+
+    /// Advances the live policy generation and cancels any active run at its
+    /// next boundary.
+    ///
+    /// Called whenever workspace trust or a policy-affecting setting changes.
+    /// An active run has its cancel flag set and any pending approval denied so
+    /// work bound to the superseded policy cannot continue.
+    pub(super) fn bump_policy_generation(&mut self, cx: &mut Context<Self>) {
+        self.live_policy_generation.fetch_add(1, Ordering::Relaxed);
+        if self.streaming {
+            self.stop_streaming(cx);
+            self.report_notice(
+                "Workspace policy changed (trust or permissions); the active run was cancelled."
+                    .to_owned(),
+                cx,
+            );
+        }
+        self.sync_views(cx);
     }
 
     fn stop_streaming(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = &self.cancel_flag {
             flag.store(true, Ordering::Relaxed);
         }
+        let generation = self.pending_permission_generation.take();
         if let Some(tx) = self.permission_tx.take() {
-            let _ = tx.send(PermissionDecision::Deny);
+            let _ = tx.send(PermissionResponse::new(
+                PermissionDecision::Deny,
+                generation,
+            ));
         }
         self.streaming = false;
         self.chat.update(cx, |chat, cx| {
@@ -2106,8 +2629,9 @@ impl OpenAgentShell {
     }
 
     fn resolve_permission(&mut self, decision: PermissionDecision, cx: &mut Context<Self>) {
+        let generation = self.pending_permission_generation.take();
         if let Some(tx) = &self.permission_tx {
-            let _ = tx.send(decision);
+            let _ = tx.send(PermissionResponse::user_confirmed(decision, generation));
         }
         self.chat.update(cx, |chat, cx| {
             chat.set_pending_permission(None, cx);
@@ -2117,24 +2641,29 @@ impl OpenAgentShell {
 
     fn save_provider_and_fetch(
         &mut self,
-        name: &str,
-        base_url: &str,
-        api_key: &str,
+        req: &ProviderSaveRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let existing_id = self
+        let name = req.name().trim();
+        let base_url = req.base_url().trim();
+        let api_key = req.api_key().unwrap_or("");
+        let api_kind = req.api_kind();
+        let auth_header_mode = req.auth_header_mode();
+        let provider_preset = req.provider_preset().map(str::to_owned);
+        let existing = self
             .store
             .data()
             .providers
             .iter()
-            .find(|p| p.base_url.trim_end_matches('/') == base_url.trim_end_matches('/'))
-            .map(|p| p.id.clone());
-        let pid = existing_id.unwrap_or_else(|| ProviderId::new(new_id("prov")));
-        let auth_mode = if base_url.to_lowercase().contains("bifrost") {
-            AuthHeaderMode::BifrostVirtualKey
-        } else {
-            AuthHeaderMode::Bearer
+            .find(|p| {
+                p.base_url.trim_end_matches('/') == base_url.trim_end_matches('/')
+                    && p.api_kind == api_kind
+            })
+            .map(|p| (p.id.clone(), p.name.clone()));
+        let (pid, previous_name) = match existing {
+            Some((id, prev_name)) => (id, Some(prev_name)),
+            None => (ProviderId::new(new_id("prov")), None),
         };
 
         if !api_key.trim().is_empty()
@@ -2145,14 +2674,46 @@ impl OpenAgentShell {
             });
         }
 
+        if let Some(old_name) = previous_name
+            && old_name != name
+        {
+            let other_shares_old_name = self
+                .store
+                .data()
+                .providers
+                .iter()
+                .any(|p| p.id != pid && p.name == old_name);
+            if !other_shares_old_name {
+                for model in &mut self.store.data_mut().models {
+                    if model.provider == old_name {
+                        name.clone_into(&mut model.provider);
+                    }
+                }
+            }
+        }
+
+        let credential_source = self.secrets.credential_source_for_target(
+            pid.as_str(),
+            base_url,
+            auth_header_mode,
+            provider_preset.as_deref(),
+        );
         let conn = ProviderConnection {
             id: pid.clone(),
             name: name.to_owned(),
             base_url: base_url.to_owned(),
-            auth_header_mode: auth_mode,
+            api_kind,
+            provider_preset: provider_preset.clone(),
+            auth_header_mode,
             enabled: true,
-            has_api_key: self.secrets.has_key(pid.as_str(), base_url),
-            masked_api_key: self.secrets.masked_key(pid.as_str(), base_url),
+            has_api_key: credential_source != CredentialSource::None,
+            masked_api_key: self.secrets.masked_key_for_target(
+                pid.as_str(),
+                base_url,
+                auth_header_mode,
+                provider_preset.as_deref(),
+            ),
+            credential_source,
         };
         self.store.data_mut().providers.retain(|p| p.id != pid);
         self.store.data_mut().providers.insert(0, conn);
@@ -2180,9 +2741,19 @@ impl OpenAgentShell {
         else {
             return;
         };
-        let key = self.secrets.get_key(prov.id.as_str(), &prov.base_url);
+        let key = self
+            .secrets
+            .get_key_for_target(
+                prov.id.as_str(),
+                &prov.base_url,
+                prov.auth_header_mode,
+                prov.provider_preset.as_deref(),
+            )
+            .map(|(k, _)| k);
+        let prov_id = prov.id.clone();
         let name = prov.name.clone();
         let url = prov.base_url.clone();
+        let api_kind = prov.api_kind;
         let mode = prov.auth_header_mode;
         self.settings_view.update(cx, |v, cx| {
             v.set_provider_status(Some(format!("Fetching models from {name}...")), true, cx);
@@ -2191,12 +2762,47 @@ impl OpenAgentShell {
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { fetch_provider_models(&name, &url, key.as_deref(), mode) })
+                .spawn(async move {
+                    openagent_runtime::gateway::discovery::discover_provider_models(
+                        &name,
+                        &prov_id,
+                        &url,
+                        api_kind,
+                        key.as_deref(),
+                        mode,
+                    )
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match result {
-                    Ok(models) => {
-                        let count = models.len();
+                    Ok(mut models) => {
+                        let Some(live_prov) = this
+                            .store
+                            .data()
+                            .providers
+                            .iter()
+                            .find(|p| p.id == prov.id)
+                            .cloned()
+                        else {
+                            let ignored = models.len();
+                            this.settings_view.update(cx, |v, cx| {
+                                v.set_provider_status(
+                                    Some(format!(
+                                        "Ignored {ignored} models for removed provider {}.",
+                                        prov.name
+                                    )),
+                                    false,
+                                    cx,
+                                );
+                            });
+                            this.sync_views(cx);
+                            return;
+                        };
+                        if live_prov.name != prov.name {
+                            for model in &mut models {
+                                model.provider.clone_from(&live_prov.name);
+                            }
+                        }
                         if this.store.data().settings.gateway.default_model.is_empty()
                             && let Some(first) = models.first()
                         {
@@ -2207,11 +2813,26 @@ impl OpenAgentShell {
                                 .default_model
                                 .clone_from(&first.id);
                         }
-                        this.store.data_mut().models = models;
+                        let other_shares_name = this
+                            .store
+                            .data()
+                            .providers
+                            .iter()
+                            .any(|p| p.id != live_prov.id && p.name == live_prov.name);
+                        let count = merge_provider_models(
+                            &mut this.store.data_mut().models,
+                            &live_prov,
+                            other_shares_name,
+                            models,
+                        );
+                        let total = this.store.data().models.len();
                         this.save_store(cx);
                         this.settings_view.update(cx, |v, cx| {
                             v.set_provider_status(
-                                Some(format!("Loaded {count} models from {}.", prov.name)),
+                                Some(format!(
+                                    "Loaded {count} models from {} ({total} total).",
+                                    live_prov.name
+                                )),
                                 false,
                                 cx,
                             );
@@ -2234,17 +2855,103 @@ impl OpenAgentShell {
     }
 
     fn delete_provider(&mut self, provider_id: &str, cx: &mut Context<Self>) {
-        self.store
-            .data_mut()
+        let Some(deleted) = self
+            .store
+            .data()
             .providers
-            .retain(|p| p.id.as_str() != provider_id);
+            .iter()
+            .find(|p| p.id.as_str() == provider_id)
+            .cloned()
+        else {
+            return;
+        };
+        let other_shares_name = self
+            .store
+            .data()
+            .providers
+            .iter()
+            .any(|p| p.id.as_str() != provider_id && p.name == deleted.name);
+        let summary = {
+            let data = self.store.data_mut();
+            data.providers.retain(|p| p.id.as_str() != provider_id);
+            let default_model = data.settings.gateway.default_model.clone();
+            let summary = prune_models_for_deleted_provider(
+                &mut data.models,
+                &deleted,
+                other_shares_name,
+                &data.sessions,
+                &default_model,
+            );
+            if summary.default_orphaned {
+                data.settings.gateway.default_model = data
+                    .models
+                    .first()
+                    .map(|m| m.id.clone())
+                    .unwrap_or_default();
+            }
+            summary
+        };
         let _ = self.secrets.remove_key(provider_id);
         self.save_store(cx);
+
+        let fallback = self.store.data().settings.gateway.default_model.clone();
+        let fallback_desc = if fallback.is_empty() {
+            "no models remain in the catalog".to_owned()
+        } else {
+            format!("fallback model is '{fallback}'")
+        };
+        let status_msg = if summary.affected_sessions > 0 {
+            let msg = format!(
+                "Deleted provider '{}' ({} model(s) removed). {} session(s) referenced its model(s); {fallback_desc}.",
+                deleted.name, summary.removed_models, summary.affected_sessions
+            );
+            self.report_notice(msg.clone(), cx);
+            msg
+        } else if summary.default_orphaned {
+            let msg = format!(
+                "Deleted provider '{}' ({} model(s) removed); default model updated, {fallback_desc}.",
+                deleted.name, summary.removed_models
+            );
+            self.report_notice(msg.clone(), cx);
+            msg
+        } else {
+            format!(
+                "Deleted provider '{}' ({} model(s) removed).",
+                deleted.name, summary.removed_models
+            )
+        };
+        self.settings_view.update(cx, |v, cx| {
+            v.set_provider_status(Some(status_msg), false, cx);
+        });
         self.sync_views(cx);
     }
 
     fn select_default_model(&mut self, model_id: &str, cx: &mut Context<Self>) {
+        let inferred_pid = self
+            .store
+            .data()
+            .models
+            .iter()
+            .find(|m| m.id == model_id && !m.provider_id.is_empty())
+            .map(|m| m.provider_id.as_str().to_owned())
+            .unwrap_or_default();
+        self.select_default_model_target(&inferred_pid, model_id, cx);
+    }
+
+    fn select_default_model_target(
+        &mut self,
+        provider_id: &str,
+        model_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         model_id.clone_into(&mut self.store.data_mut().settings.gateway.default_model);
+        let pid_opt = (!provider_id.is_empty()).then(|| ProviderId::new(provider_id));
+        self.store
+            .data_mut()
+            .settings
+            .gateway
+            .default_provider_id
+            .clone_from(&pid_opt);
         if let Some(sid) = self.active_session_id.clone()
             && let Some(sess) = self
                 .store
@@ -2254,6 +2961,23 @@ impl OpenAgentShell {
                 .find(|s| s.id == sid)
         {
             model_id.clone_into(&mut sess.model);
+            sess.provider_id = pid_opt;
+        }
+        self.save_store(cx);
+        self.sync_views(cx);
+    }
+
+    fn select_default_effort(&mut self, effort: EffortLevel, cx: &mut Context<Self>) {
+        self.store.data_mut().settings.default_effort = effort;
+        if let Some(sid) = self.active_session_id.clone()
+            && let Some(sess) = self
+                .store
+                .data_mut()
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == sid)
+        {
+            sess.effort = effort;
         }
         self.save_store(cx);
         self.sync_views(cx);
@@ -2269,7 +2993,7 @@ impl OpenAgentShell {
                 chat.set_permission_mode(perm_mode, cx);
             });
         }
-        self.sync_views(cx);
+        self.bump_policy_generation(cx);
     }
 
     fn pick_attachments(&mut self, cx: &mut Context<Self>) {
@@ -2477,12 +3201,75 @@ impl OpenAgentShell {
         .detach();
     }
 
-    fn run_inspector_terminal(command: String, cwd: PathBuf, cx: &mut Context<Self>) {
+    fn run_inspector_terminal(&mut self, command: String, cwd: PathBuf, cx: &mut Context<Self>) {
+        let lease_guard = if let Some(store) = self.sqlite_store.clone() {
+            let workspace_id = self.terminal_lease_workspace_id(&cwd);
+            let owner_session_id = self
+                .active_session_id
+                .as_ref()
+                .map_or_else(|| "terminal".to_owned(), |id| id.as_str().to_owned());
+            let owner = LeaseOwner {
+                session_id: owner_session_id,
+                run_id: Some(new_id("term")),
+                process_id: std::process::id(),
+                boot_id: self.boot_id.clone(),
+            };
+            let request = LeaseRequest {
+                lease_id: new_id("lease"),
+                workspace_id,
+                owner: owner.clone(),
+            };
+            let acquire_result = store.lock().map_or_else(
+                |_| Err("SQLite lease store lock is poisoned.".to_owned()),
+                |mut db| {
+                    db.acquire_lease(&request, now_unix_secs())
+                        .map_err(|err| match err {
+                            SqliteError::LeaseConflict {
+                                owner_session_id,
+                                owner_run_id,
+                                ..
+                            } => {
+                                let holder =
+                                    format_lease_owner(&owner_session_id, owner_run_id.as_deref());
+                                format!(
+                                    "Workspace write lease is held by {holder}. Cancel the active \
+                                     run or wait for it to finish before writing from the \
+                                     terminal."
+                                )
+                            }
+                            other => format!("Could not acquire workspace write lease: {other}"),
+                        })
+                },
+            );
+            match acquire_result {
+                Ok(lease) => Some(TerminalLeaseGuard {
+                    store,
+                    lease_id: lease.lease_id,
+                    owner,
+                }),
+                Err(msg) => {
+                    self.inspector.update(cx, |panel, cx| {
+                        panel.push_terminal_result("", &msg, Some(1), cx);
+                    });
+                    self.report_notice(msg, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        if lease_guard.is_some() {
+            self.sync_views(cx);
+        }
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { run_terminal_command(&command, &cwd) })
+                .spawn(async move {
+                    let output = run_terminal_command(&command, &cwd);
+                    drop(lease_guard);
+                    output
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.inspector.update(cx, |panel, cx| {
@@ -2493,6 +3280,7 @@ impl OpenAgentShell {
                         cx,
                     );
                 });
+                this.sync_views(cx);
             });
         })
         .detach();
@@ -2596,8 +3384,12 @@ impl OpenAgentShell {
         let disabled: BTreeSet<String> =
             self.store.data().disabled_skills.iter().cloned().collect();
         let active: BTreeSet<String> = self.store.data().active_skills.iter().cloned().collect();
-        self.discovered_skills =
+        let mut discovered =
             discover_all_skills(root.as_deref(), &plugin_roots, &disabled, &active);
+        if !self.active_workspace_trusted() {
+            discovered.retain(|skill| skill.scope != "workspace");
+        }
+        self.discovered_skills = discovered;
         self.sync_views(cx);
     }
 
@@ -2755,6 +3547,22 @@ impl OpenAgentShell {
                 )
             });
 
+        // Query authoritative append-only billed usage before mutating the session so
+        // checkpoint restore never rewinds billed totals below the SQLite ledger.
+        let ledger_totals = self.sqlite_store.as_ref().and_then(|store| {
+            let db = store.lock().ok()?;
+            match db.usage_totals_for_session(sid.as_str()) {
+                Ok(totals) => Some(totals),
+                Err(err) => {
+                    eprintln!(
+                        "[billing] Failed to read SQLite usage totals for session '{}': {err}",
+                        sid.as_str()
+                    );
+                    None
+                }
+            }
+        });
+
         if let Some(sess) = self
             .store
             .data_mut()
@@ -2763,8 +3571,11 @@ impl OpenAgentShell {
             .find(|s| s.id == sid)
         {
             sess.usage = cp.session_usage.clone();
-            sess.total_tokens = cp.session_usage.total_tokens;
-            sess.total_cost_usd = cp.session_usage.total_cost_usd;
+            if let Some(totals) = ledger_totals {
+                clamp_session_usage_to_ledger(&mut sess.usage, totals);
+            }
+            sess.total_tokens = sess.usage.total_tokens;
+            sess.total_cost_usd = sess.usage.total_cost_usd;
             sess.plan.clone_from(&cp.plan);
         }
         if !self.persist_messages(&sid, cp.messages.clone(), cx) {
@@ -2907,18 +3718,203 @@ impl OpenAgentShell {
         };
         self.screen = ActiveScreen::Workspace;
         match task.kind {
-            AutomationKind::Prompt | AutomationKind::Command | _ => {
-                let prompt = if matches!(task.kind, AutomationKind::Command) {
-                    format!(
-                        "Run `{}` and summarize the result accurately.",
-                        task.payload
-                    )
-                } else {
-                    task.payload
-                };
-                self.send_prompt(prompt, cx);
-            }
+            AutomationKind::Command => self.run_command_automation(&task, cx),
+            AutomationKind::Prompt => self.send_prompt(task.payload, cx),
+            _ => self.report_notice(
+                format!("Unsupported automation kind for `{}`.", task.name),
+                cx,
+            ),
         }
+    }
+
+    fn run_command_automation(&mut self, task: &AutomationTask, cx: &mut Context<Self>) {
+        let Some(ws_root) = self.active_workspace_dir() else {
+            self.report_notice(
+                format!(
+                    "Refused to run automation `{}`: no active workspace is open.",
+                    task.name
+                ),
+                cx,
+            );
+            return;
+        };
+        if !self.active_workspace_trusted() {
+            self.report_notice(
+                format!(
+                    "Refused to run automation `{}`: workspace {} is untrusted. Trust the \
+                     workspace first.",
+                    task.name,
+                    ws_root.display()
+                ),
+                cx,
+            );
+            return;
+        }
+        let command = task.payload.trim().to_owned();
+        if command.is_empty() {
+            self.report_notice(
+                format!(
+                    "Refused to run automation `{}`: command is empty.",
+                    task.name
+                ),
+                cx,
+            );
+            return;
+        }
+        let root = match WorkspaceRoot::new(&ws_root) {
+            Ok(root) => root,
+            Err(err) => {
+                self.report_notice(
+                    format!(
+                        "Refused to run automation `{}`: invalid workspace root ({err}).",
+                        task.name
+                    ),
+                    cx,
+                );
+                return;
+            }
+        };
+        let lease_guard = if let Some(store) = self.sqlite_store.clone() {
+            let workspace_id = self.terminal_lease_workspace_id(&ws_root);
+            let owner_session_id = self
+                .active_session_id
+                .as_ref()
+                .map_or_else(|| "automation".to_owned(), |id| id.as_str().to_owned());
+            let owner = LeaseOwner {
+                session_id: owner_session_id,
+                run_id: Some(new_id("auto")),
+                process_id: std::process::id(),
+                boot_id: self.boot_id.clone(),
+            };
+            let request = LeaseRequest {
+                lease_id: new_id("lease"),
+                workspace_id,
+                owner: owner.clone(),
+            };
+            let acquire_result = store.lock().map_or_else(
+                |_| Err("SQLite lease store lock is poisoned.".to_owned()),
+                |mut db| {
+                    db.acquire_lease(&request, now_unix_secs())
+                        .map_err(|err| match err {
+                            SqliteError::LeaseConflict {
+                                owner_session_id,
+                                owner_run_id,
+                                ..
+                            } => {
+                                let holder =
+                                    format_lease_owner(&owner_session_id, owner_run_id.as_deref());
+                                format!(
+                                    "Refused to run automation `{}`: workspace write lease is held \
+                                     by {holder}. Cancel the active run or wait for it to finish.",
+                                    task.name
+                                )
+                            }
+                            other => format!(
+                                "Refused to run automation `{}`: could not acquire workspace write \
+                                 lease ({other}).",
+                                task.name
+                            ),
+                        })
+                },
+            );
+            match acquire_result {
+                Ok(lease) => Some(TerminalLeaseGuard {
+                    store,
+                    lease_id: lease.lease_id,
+                    owner,
+                }),
+                Err(msg) => {
+                    self.report_notice(msg, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
+        let policy = EffectivePolicy {
+            generation: PolicyGeneration::new(self.live_policy_generation.load(Ordering::Relaxed)),
+            fs_read_roots: vec![root.clone()],
+            fs_write_roots: vec![root.clone()],
+            network: NetworkPolicy::Deny,
+            env: baseline_host_env_allowlist(),
+            host_execution: HostExecution::Allowed,
+            sandbox_required: SandboxRequirement::NotRequired,
+        };
+        #[cfg(target_os = "windows")]
+        let (program, args) = (
+            "powershell.exe".to_owned(),
+            vec![
+                "-NoProfile".to_owned(),
+                "-Command".to_owned(),
+                command.clone(),
+            ],
+        );
+        #[cfg(not(target_os = "windows"))]
+        let (program, args) = ("sh".to_owned(), vec!["-c".to_owned(), command.clone()]);
+        let request = ProcessRequest {
+            program,
+            args,
+            cwd: root.as_path().to_path_buf(),
+            timeout: Duration::from_secs(AUTOMATION_TIMEOUT_SECS),
+            output_cap_bytes: AUTOMATION_OUTPUT_CAP_BYTES,
+            extra_env: BTreeMap::new(),
+        };
+        let secret_snapshot = self.secrets.secret_snapshot();
+        let origin_session_id = self.active_session_id.clone();
+        let task_id = task.id.clone();
+        let task_name = task.name.clone();
+
+        self.report_notice(format!("Running automation `{task_name}`..."), cx);
+        if lease_guard.is_some() {
+            self.sync_views(cx);
+        }
+
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let summary = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = ProcessService::new().run(&request, &policy, None);
+                    drop(lease_guard);
+                    format_automation_outcome(&task_name, &command, result, &secret_snapshot)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(entry) = this
+                    .store
+                    .data_mut()
+                    .automations
+                    .iter_mut()
+                    .find(|a| a.id == task_id)
+                {
+                    entry.last_run_at = Some(now_ms());
+                    entry.last_status = Some(summary.status_label.clone());
+                }
+                this.save_store(cx);
+                this.report_notice(summary.notice, cx);
+                if let Some(sid) = origin_session_id
+                    && this.active_session_id.as_ref() == Some(&sid)
+                {
+                    this.active_messages.push(ChatMessage {
+                        id: MessageId::new(new_id("msg")),
+                        session_id: sid.clone(),
+                        role: MessageRole::Assistant,
+                        content: summary.transcript_note,
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                        plan: Vec::new(),
+                        created_at: now_ms(),
+                        model: None,
+                        error: summary.error,
+                        is_streaming: false,
+                    });
+                    this.persist_messages(&sid, this.active_messages.clone(), cx);
+                }
+                this.sync_views(cx);
+            });
+        })
+        .detach();
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3140,6 +4136,451 @@ impl OpenAgentShell {
     }
 }
 
+struct TerminalLeaseGuard {
+    store: Arc<Mutex<SqliteStore>>,
+    lease_id: String,
+    owner: LeaseOwner,
+}
+
+impl Drop for TerminalLeaseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut db) = self.store.lock()
+            && let Err(err) = db.release_lease(&self.lease_id, &self.owner)
+        {
+            eprintln!(
+                "[lease] Failed to release terminal lease {}: {err}",
+                self.lease_id
+            );
+        }
+    }
+}
+
+/// Returns `true` when `model` belongs to `provider`.
+///
+/// `ModelConfig` currently carries only `provider: String` (documented as the
+/// owning provider display name) and no `provider_id` field;
+/// `fetch_provider_models` stores `provider.name` there. Matching
+/// `provider.id` as well handles any entries keyed by ID.
+fn model_belongs_to_provider(model: &ModelConfig, provider: &ProviderConnection) -> bool {
+    model.provider == provider.id.as_str() || model.provider == provider.name
+}
+
+/// Merges newly fetched models for `provider` into `existing`, keeping entries
+/// from every other provider intact.
+fn merge_provider_models(
+    existing: &mut Vec<ModelConfig>,
+    provider: &ProviderConnection,
+    other_shares_name: bool,
+    fetched: Vec<ModelConfig>,
+) -> usize {
+    let count = fetched.len();
+    if other_shares_name {
+        let fetched_ids: BTreeSet<&str> = fetched.iter().map(|m| m.id.as_str()).collect();
+        existing.retain(|m| {
+            m.provider != provider.id.as_str()
+                && !(m.provider == provider.name && fetched_ids.contains(m.id.as_str()))
+        });
+    } else {
+        existing.retain(|m| !model_belongs_to_provider(m, provider));
+    }
+    existing.extend(fetched);
+    count
+}
+
+struct ProviderPruneSummary {
+    removed_models: usize,
+    affected_sessions: usize,
+    default_orphaned: bool,
+}
+
+/// Removes models owned by `deleted` from `models` (preserving name-matched
+/// entries when another surviving provider shares `deleted.name`) and reports
+/// how many models, sessions, and whether `default_model` were impacted.
+fn prune_models_for_deleted_provider(
+    models: &mut Vec<ModelConfig>,
+    deleted: &ProviderConnection,
+    other_shares_name: bool,
+    sessions: &[Session],
+    default_model: &str,
+) -> ProviderPruneSummary {
+    let mut removed_model_ids = BTreeSet::new();
+    let before = models.len();
+    models.retain(|m| {
+        let matches_deleted = if other_shares_name {
+            m.provider == deleted.id.as_str()
+        } else {
+            model_belongs_to_provider(m, deleted)
+        };
+        if matches_deleted {
+            removed_model_ids.insert(m.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let removed_models = before.saturating_sub(models.len());
+    let surviving_ids: BTreeSet<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    let orphaned_ids: BTreeSet<String> = removed_model_ids
+        .into_iter()
+        .filter(|id| !surviving_ids.contains(id.as_str()))
+        .collect();
+    let default_orphaned = !default_model.is_empty() && orphaned_ids.contains(default_model);
+    let affected_sessions = sessions
+        .iter()
+        .filter(|s| {
+            if s.model.is_empty() {
+                default_orphaned
+            } else {
+                orphaned_ids.contains(&s.model)
+            }
+        })
+        .count();
+    ProviderPruneSummary {
+        removed_models,
+        affected_sessions,
+        default_orphaned,
+    }
+}
+
+/// Resolves the active session model, falling back to `default_model` or the
+/// first catalog model when the session's model is no longer in `models`.
+fn resolve_model_with_fallback(
+    models: &[ModelConfig],
+    session_model: &str,
+    default_model: &str,
+) -> String {
+    let in_catalog = |id: &str| models.is_empty() || models.iter().any(|m| m.id == id);
+    if !session_model.is_empty() && in_catalog(session_model) {
+        return session_model.to_owned();
+    }
+    if !default_model.is_empty() && in_catalog(default_model) {
+        return default_model.to_owned();
+    }
+    if let Some(first) = models.first() {
+        return first.id.clone();
+    }
+    if session_model.is_empty() {
+        default_model.to_owned()
+    } else {
+        session_model.to_owned()
+    }
+}
+
+struct ResolvedProvider {
+    provider: ProviderConnection,
+    fallback_notice: Option<String>,
+}
+
+/// Selects the provider owning `model_id` from `models`, falling back to
+/// `providers.first()` with a warning notice when a recorded owner is missing.
+fn resolve_provider_for_model(
+    providers: &[ProviderConnection],
+    models: &[ModelConfig],
+    model_id: &str,
+) -> Option<ResolvedProvider> {
+    let fallback = providers.first()?;
+    let matching_models: Vec<&ModelConfig> = models.iter().filter(|m| m.id == model_id).collect();
+    for model in &matching_models {
+        if let Some(provider) = providers
+            .iter()
+            .find(|p| p.id.as_str() == model.provider)
+            .or_else(|| providers.iter().find(|p| p.name == model.provider))
+        {
+            return Some(ResolvedProvider {
+                provider: provider.clone(),
+                fallback_notice: None,
+            });
+        }
+    }
+    if let Some(model) = matching_models.first() {
+        let notice = if model.provider.trim().is_empty() {
+            format!(
+                "Model '{model_id}' has no owning provider recorded; using '{}'.",
+                fallback.name
+            )
+        } else {
+            format!(
+                "Provider '{}' for model '{model_id}' is missing; falling back to '{}'.",
+                model.provider, fallback.name
+            )
+        };
+        return Some(ResolvedProvider {
+            provider: fallback.clone(),
+            fallback_notice: Some(notice),
+        });
+    }
+    Some(ResolvedProvider {
+        provider: fallback.clone(),
+        fallback_notice: None,
+    })
+}
+
+fn inspect_sqlite_on_startup(db: &SqliteStore, startup_warnings: &mut Vec<String>) -> bool {
+    let mut integrity_failed = false;
+    if let Err(err) = db.integrity_check() {
+        integrity_failed = true;
+        startup_warnings.push(format!(
+            "SQLite integrity check failed for openagent.sqlite: {err}"
+        ));
+    }
+
+    match db.schema_version() {
+        Ok(version) => telemetry::set_crash_schema_version(version),
+        Err(err) => startup_warnings.push(format!("Failed to read SQLite schema version: {err}")),
+    }
+
+    // Incomplete recovery transactions are surfaced rather than rolled back blindly
+    // because rows may belong to different workspace roots; running
+    // `RecoveryEngine::recover_on_startup` against an arbitrary root would falsely
+    // mark healthy transactions as `needs_manual`.
+    match db.list_incomplete_recovery_transactions() {
+        Ok(txns) => {
+            let needs_manual = txns
+                .iter()
+                .filter(|txn| txn.state == RecoveryTxnState::NeedsManual)
+                .count();
+            let txn_ids: Vec<String> = txns.iter().map(|txn| txn.txn_id.clone()).collect();
+            telemetry::set_active_recovery_transactions(txn_ids);
+            if needs_manual > 0 {
+                startup_warnings.push(format!(
+                    "{needs_manual} recovery transaction(s) require manual review ({} incomplete total); files were preserved untouched.",
+                    txns.len()
+                ));
+            } else if !txns.is_empty() {
+                startup_warnings.push(format!(
+                    "{} incomplete recovery transaction(s) found on startup; review before modifying affected workspace files.",
+                    txns.len()
+                ));
+            }
+        }
+        Err(err) => {
+            telemetry::set_active_recovery_transactions(Vec::new());
+            startup_warnings.push(format!(
+                "Failed to inspect recovery transactions in openagent.sqlite: {err}"
+            ));
+        }
+    }
+
+    integrity_failed
+}
+
+fn check_session_transcript_on_startup(
+    store: &LocalStore,
+    session_id: Option<&SessionId>,
+) -> Option<String> {
+    let sid = session_id?;
+    let dir = match store.freehand_session_dir(sid.as_str()) {
+        Ok(dir) => dir,
+        Err(err) => {
+            return Some(format!(
+                "Active session '{}' has invalid transcript directory: {err}",
+                sid.as_str()
+            ));
+        }
+    };
+    let transcript_path = dir.join("transcript.json");
+    if !transcript_path.exists() {
+        return None;
+    }
+    let raw = match std::fs::read_to_string(&transcript_path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            return Some(format!(
+                "Failed to read transcript.json for session '{}': {err}",
+                sid.as_str()
+            ));
+        }
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(val) => val,
+        Err(err) => {
+            return Some(format!(
+                "Corrupt transcript.json for session '{}' (preserved untouched): {err}",
+                sid.as_str()
+            ));
+        }
+    };
+    if instructions::is_v2_transcript(&parsed) {
+        if let Err(err) = instructions::validate_v2_envelope(&parsed) {
+            return Some(format!(
+                "Invalid transcript.json v2 envelope for session '{}' (preserved untouched): {err}",
+                sid.as_str()
+            ));
+        }
+        if let Some(messages) = instructions::transcript_messages(&parsed)
+            && let Err(err) = instructions::validate_conversation_messages(messages)
+        {
+            return Some(format!(
+                "Invalid transcript.json v2 messages for session '{}' (preserved untouched): {err}",
+                sid.as_str()
+            ));
+        }
+        if let Some(bundle) = instructions::current_bundle(store.data(), sid.as_str())
+            && let Some(recorded_id) = instructions::transcript_bundle_id(&parsed)
+            && recorded_id != bundle.bundle_id()
+        {
+            return Some(format!(
+                "transcript.json for session '{}' references bundle '{}' instead of current '{}' (preserved untouched).",
+                sid.as_str(),
+                recorded_id,
+                bundle.bundle_id()
+            ));
+        }
+        return None;
+    }
+    if parsed.is_array() {
+        if let Err(err) = validate_transcript(&parsed, None) {
+            return Some(format!(
+                "Invalid legacy transcript.json for session '{}' (preserved untouched): {err}",
+                sid.as_str()
+            ));
+        }
+        return None;
+    }
+    Some(format!(
+        "Unrecognized transcript.json format for session '{}' (preserved untouched).",
+        sid.as_str()
+    ))
+}
+
+fn clamp_session_usage_to_ledger(usage: &mut SessionUsage, totals: BilledTotals) {
+    let ledger_input = u64::try_from(totals.prompt_tokens).unwrap_or(0);
+    let ledger_output = u64::try_from(totals.completion_tokens).unwrap_or(0);
+    let ledger_total = u64::try_from(totals.total_tokens)
+        .unwrap_or_else(|_| ledger_input.saturating_add(ledger_output));
+    let ledger_cost = micros_to_usd(totals.cost_usd_micros);
+
+    usage.total_input_tokens = usage.total_input_tokens.max(ledger_input);
+    usage.total_output_tokens = usage.total_output_tokens.max(ledger_output);
+    usage.total_tokens = usage.total_tokens.max(ledger_total).max(
+        usage
+            .total_input_tokens
+            .saturating_add(usage.total_output_tokens),
+    );
+    usage.total_cost_usd = usage.total_cost_usd.max(ledger_cost);
+}
+
+fn micros_to_usd(micros: i64) -> f64 {
+    if micros <= 0 {
+        return 0.0;
+    }
+    let whole = micros / 1_000_000;
+    let frac = micros % 1_000_000;
+    let whole_f = f64::from(i32::try_from(whole).unwrap_or(i32::MAX));
+    let frac_f = f64::from(i32::try_from(frac).unwrap_or(0)) / 1_000_000.0;
+    whole_f + frac_f
+}
+
+fn normalize_workspace_lease_id(path: &Path) -> String {
+    let normalized = WorkspaceRoot::new(path).map_or_else(
+        |_| path.to_string_lossy().into_owned(),
+        |root| root.as_str().to_owned(),
+    );
+    if cfg!(windows) {
+        normalized.to_lowercase()
+    } else {
+        normalized
+    }
+}
+
+struct AutomationOutcomeSummary {
+    status_label: String,
+    notice: String,
+    transcript_note: String,
+    error: Option<String>,
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
+    let mut iter = text.chars();
+    let taken: String = iter.by_ref().take(max_chars).collect();
+    (taken, iter.next().is_some())
+}
+
+fn format_automation_outcome(
+    task_name: &str,
+    command: &str,
+    result: Result<ProcessOutcome, ProcessError>,
+    secret_snapshot: &BTreeMap<String, String>,
+) -> AutomationOutcomeSummary {
+    let secret_values: Vec<&str> = secret_snapshot.values().map(String::as_str).collect();
+    let (status_label, raw_output, truncated, error) = match result {
+        Ok(outcome) => {
+            let mut combined = outcome.stdout;
+            if !outcome.stderr.is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&outcome.stderr);
+            }
+            if outcome.timed_out {
+                let label = format!("timed out after {AUTOMATION_TIMEOUT_SECS}s");
+                (label.clone(), combined, outcome.truncated, Some(label))
+            } else if outcome.cancelled {
+                let label = "cancelled".to_owned();
+                (label.clone(), combined, outcome.truncated, Some(label))
+            } else {
+                let label = outcome
+                    .exit_code
+                    .map_or_else(|| "exit unknown".to_owned(), |code| format!("exit {code}"));
+                let err = (outcome.exit_code != Some(0)).then(|| label.clone());
+                (label, combined, outcome.truncated, err)
+            }
+        }
+        Err(err) => {
+            let label = "error".to_owned();
+            (label, err.to_string(), false, Some("error".to_owned()))
+        }
+    };
+
+    let scrubbed_output = redact_with_values(raw_output.trim(), &secret_values);
+    let scrubbed_command = redact_with_values(command, &secret_values);
+    let notice = if scrubbed_output.is_empty() {
+        format!("Automation `{task_name}` finished ({status_label}).")
+    } else {
+        let first_line = scrubbed_output
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or(scrubbed_output.as_str())
+            .trim();
+        let (preview, cut) = truncate_chars(first_line, AUTOMATION_NOTICE_MAX_CHARS);
+        let ellipsis = if cut { "..." } else { "" };
+        format!("Automation `{task_name}` finished ({status_label}): {preview}{ellipsis}")
+    };
+
+    let (body, cut) = truncate_chars(&scrubbed_output, AUTOMATION_SUMMARY_MAX_CHARS);
+    let transcript_note = if body.is_empty() {
+        format!("Automation `{task_name}` (`{scrubbed_command}`) — **{status_label}** (no output).")
+    } else {
+        let suffix = if truncated || cut {
+            "\n... (output truncated)"
+        } else {
+            ""
+        };
+        format!(
+            "Automation `{task_name}` (`{scrubbed_command}`) — **{status_label}**\n\n\
+             ```text\n{body}{suffix}\n```"
+        )
+    };
+
+    AutomationOutcomeSummary {
+        status_label,
+        notice,
+        transcript_note,
+        error,
+    }
+}
+
+fn format_lease_owner(session_id: &str, run_id: Option<&str>) -> String {
+    match run_id {
+        Some(run) if !run.is_empty() => format!("session {session_id} (run {run})"),
+        _ => format!("session {session_id}"),
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    i64::try_from(now_ms() / 1000).unwrap_or(i64::MAX)
+}
+
 fn default_automations() -> Vec<AutomationTask> {
     vec![
         AutomationTask {
@@ -3210,34 +4651,22 @@ fn short_title(prompt: &str) -> String {
 }
 
 impl Render for OpenAgentShell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = is_dark(cx);
-        let mut props = TitleBarProps::new(
-            self.active_workspace_name.clone(),
-            if self.screen == ActiveScreen::Settings {
-                "Settings"
-            } else {
-                "Search sessions & commands"
-            },
-        )
-        .dark_mode(dark)
-        .provider_configured(self.provider_configured())
-        .inspector_open(self.inspector_open)
-        .settings_open(self.screen == ActiveScreen::Settings)
-        .agent_state(self.execution_state);
-
-        if let Some(branch) = &self.active_branch {
-            props = props.with_git(branch.clone(), self.changed_files);
-        }
+        let is_maximized = window.is_maximized();
+        let has_messages = !self.active_messages.is_empty();
+        let active_session_title = self
+            .active_session_id
+            .as_ref()
+            .and_then(|id| self.store.data().sessions.iter().find(|s| &s.id == id))
+            .map_or_else(|| "New chat".to_owned(), |s| s.title.clone());
 
         let weak = cx.entity().downgrade();
+        let weak_sidebar_reopen = weak.clone();
         let weak_home = weak.clone();
-        let weak_folder = weak.clone();
         let weak_theme = weak.clone();
         let weak_settings = weak.clone();
-        let weak_inspector = weak.clone();
-        let weak_add_prov = weak.clone();
-        let weak_palette = weak.clone();
+        let weak_inspector_canvas = weak.clone();
 
         let weak_term = weak.clone();
         let weak_mcp = weak.clone();
@@ -3256,14 +4685,23 @@ impl Render for OpenAgentShell {
         let weak_dismiss_notice = weak.clone();
         let status_fg = cx.theme().muted_foreground;
         let status_hover = cx.theme().list_hover;
-        let show_status = self.store.data().settings.show_status_bar;
+        let active_bg = cx.theme().list_active;
+        let border = cx.theme().border;
+        let fg = cx.theme().foreground;
+        let bg = cx.theme().background;
+        let sidebar_bg = cx.theme().sidebar;
+        let show_status = self.store.data().settings.show_status_bar
+            && self.screen == ActiveScreen::Workspace
+            && (has_messages || self.execution_state.is_active());
         let is_freehand = true;
+        let inspector_open = self.inspector_open;
+        let theme_icon = if dark { IconName::Sun } else { IconName::Moon };
 
         v_flex()
             .relative()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .bg(sidebar_bg)
+            .text_color(fg)
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 if this.palette_open {
                     this.palette_open = false;
@@ -3296,80 +4734,6 @@ impl Render for OpenAgentShell {
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 this.create_new_session(cx);
             }))
-            .child(
-                TitleBar::new("openagent-titlebar", props)
-                    .on_toggle_sidebar(move |_, cx| {
-                        if let Some(shell) = weak.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.sidebar_open = !this.sidebar_open;
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_home(move |_, cx| {
-                        if let Some(shell) = weak_home.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.screen = ActiveScreen::Workspace;
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_open_folder(move |_, cx| {
-                        if let Some(shell) = weak_folder.upgrade() {
-                            shell.update(cx, |_, cx| {
-                                Self::pick_workspace_folder(cx);
-                            });
-                        }
-                    })
-                    .on_open_palette(move |window, cx| {
-                        if let Some(shell) = weak_palette.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.open_palette(window, cx);
-                            });
-                        }
-                    })
-                    .on_toggle_theme(move |_, cx| {
-                        let next = if is_dark(cx) {
-                            ThemeAppearance::Light
-                        } else {
-                            ThemeAppearance::Dark
-                        };
-                        apply_appearance(next, cx);
-                        if let Some(shell) = weak_theme.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.store.data_mut().settings.theme = next;
-                                this.save_store(cx);
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_open_settings(move |_, cx| {
-                        if let Some(shell) = weak_settings.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.screen = match this.screen {
-                                    ActiveScreen::Workspace => ActiveScreen::Settings,
-                                    ActiveScreen::Settings => ActiveScreen::Workspace,
-                                };
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_toggle_inspector(move |_, cx| {
-                        if let Some(shell) = weak_inspector.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.inspector_open = !this.inspector_open;
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_add_provider(move |_, cx| {
-                        if let Some(shell) = weak_add_prov.upgrade() {
-                            shell.update(cx, |this, cx| {
-                                this.open_settings(SettingsSection::Gateway, cx);
-                            });
-                        }
-                    }),
-            )
             .when_some(notice_banner, |col, (text, is_error)| {
                 let accent = if is_error {
                     cx.theme().colors.danger
@@ -3430,8 +4794,356 @@ impl Render for OpenAgentShell {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .p_3()
+                    .gap_3()
                     .when(self.sidebar_open, |row| row.child(self.sidebar.clone()))
-                    .child(self.chat.clone())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .rounded(px(16.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .shadow(card_shadow())
+                            .overflow_hidden()
+                            // Breadcrumb header (Conversation) or slim frameless header (Home)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .h(if has_messages { px(46.) } else { px(40.) })
+                                    .px_4()
+                                    .gap_2()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .when(has_messages, |bar| {
+                                        bar.border_b_1().border_color(border)
+                                    })
+                                    .when(!self.sidebar_open, |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("canvas-reopen-sidebar")
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .size(px(28.))
+                                                .rounded(px(8.))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .text_color(status_fg)
+                                                .hover(move |s| {
+                                                    s.bg(status_hover).text_color(fg)
+                                                })
+                                                .child(
+                                                    Icon::new(IconName::PanelLeft).size(px(15.)),
+                                                )
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    |_, window, cx| {
+                                                        window.prevent_default();
+                                                        cx.stop_propagation();
+                                                    },
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(shell) =
+                                                        weak_sidebar_reopen.upgrade()
+                                                    {
+                                                        shell.update(cx, |this, cx| {
+                                                            this.sidebar_open = true;
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    })
+                                    .when(has_messages, |bar| {
+                                        bar.child(
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .min_w_0()
+                                                .child(
+                                                    Icon::new(IconName::Pencil)
+                                                        .size(px(14.))
+                                                        .text_color(status_fg)
+                                                        .flex_shrink_0(),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("canvas-breadcrumb-home")
+                                                        .text_size(px(13.))
+                                                        .text_color(status_fg)
+                                                        .cursor(CursorStyle::PointingHand)
+                                                        .hover(move |s| s.text_color(fg))
+                                                        .child("Home")
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, window, cx| {
+                                                                window.prevent_default();
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if let Some(shell) =
+                                                                weak_home.upgrade()
+                                                            {
+                                                                shell.update(cx, |this, cx| {
+                                                                    this.create_new_session(cx);
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(status_fg)
+                                                        .child("/"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .max_w(px(320.))
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .child(active_session_title),
+                                                ),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("canvas-drag-spacer")
+                                            .flex_1()
+                                            .h_full()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                |_, window, _| {
+                                                    window.start_window_move();
+                                                },
+                                            )
+                                            .on_double_click(|_, window, _| {
+                                                window.zoom_window();
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("canvas-toggle-theme")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(28.))
+                                            .rounded(px(8.))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(status_fg)
+                                            .hover(move |s| s.bg(status_hover).text_color(fg))
+                                            .child(Icon::new(theme_icon).size(px(14.5)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                |_, window, cx| {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                },
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                let next = if is_dark(cx) {
+                                                    ThemeAppearance::Light
+                                                } else {
+                                                    ThemeAppearance::Dark
+                                                };
+                                                apply_appearance(next, cx);
+                                                if let Some(shell) = weak_theme.upgrade() {
+                                                    shell.update(cx, |this, cx| {
+                                                        this.store.data_mut().settings.theme =
+                                                            next;
+                                                        this.save_store(cx);
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("canvas-open-settings")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(28.))
+                                            .rounded(px(8.))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(status_fg)
+                                            .hover(move |s| s.bg(status_hover).text_color(fg))
+                                            .child(Icon::new(IconName::Settings).size(px(14.5)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                |_, window, cx| {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                },
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(shell) = weak_settings.upgrade() {
+                                                    shell.update(cx, |this, cx| {
+                                                        this.screen = ActiveScreen::Settings;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("canvas-toggle-inspector")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(28.))
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(border)
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(if inspector_open {
+                                                fg
+                                            } else {
+                                                status_fg
+                                            })
+                                            .bg(if inspector_open {
+                                                status_hover
+                                            } else {
+                                                bg
+                                            })
+                                            .hover(move |s| s.bg(active_bg).text_color(fg))
+                                            .child(Icon::new(IconName::PanelRight).size(px(14.5)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                |_, window, cx| {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                },
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(shell) =
+                                                    weak_inspector_canvas.upgrade()
+                                                {
+                                                    shell.update(cx, |this, cx| {
+                                                        this.inspector_open =
+                                                            !this.inspector_open;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .ml_1()
+                                            .pl_1p5()
+                                            .gap_0p5()
+                                            .items_center()
+                                            .border_l_1()
+                                            .border_color(border)
+                                            .child(
+                                                div()
+                                                    .id("canvas-win-minimize")
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(24.))
+                                                    .rounded(px(6.))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(status_fg.opacity(0.65))
+                                                    .hover(move |s| {
+                                                        s.bg(status_hover).text_color(fg)
+                                                    })
+                                                    .child(
+                                                        Icon::new(IconName::Minus).size(px(12.5)),
+                                                    )
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, window, cx| {
+                                                            window.prevent_default();
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(|_, window, cx| {
+                                                        cx.stop_propagation();
+                                                        window.minimize_window();
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("canvas-win-maximize")
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(24.))
+                                                    .rounded(px(6.))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(status_fg.opacity(0.65))
+                                                    .hover(move |s| {
+                                                        s.bg(status_hover).text_color(fg)
+                                                    })
+                                                    .child(
+                                                        Icon::new(if is_maximized {
+                                                            IconName::Copy
+                                                        } else {
+                                                            IconName::Square
+                                                        })
+                                                        .size(px(11.)),
+                                                    )
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, window, cx| {
+                                                            window.prevent_default();
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(|_, window, cx| {
+                                                        cx.stop_propagation();
+                                                        window.zoom_window();
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("canvas-win-close")
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(24.))
+                                                    .rounded(px(6.))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(status_fg.opacity(0.65))
+                                                    .hover(move |s| {
+                                                        s.bg(active_bg).text_color(fg)
+                                                    })
+                                                    .child(Icon::new(IconName::X).size(px(12.5)))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, window, cx| {
+                                                            window.prevent_default();
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(|_, window, cx| {
+                                                        cx.stop_propagation();
+                                                        window.remove_window();
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_stretch()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(self.chat.clone()),
+                            ),
+                    )
                     .when(self.inspector_open, |row| row.child(self.inspector.clone()))
                     .into_any_element(),
             })
@@ -3537,5 +5249,257 @@ impl Render for OpenAgentShell {
                 )
             })
             .when(self.palette_open, |col| col.child(self.palette.clone()))
+    }
+}
+
+#[cfg(test)]
+mod provider_catalog_tests {
+    use super::*;
+    use openagent_protocol::EffortLevel;
+
+    fn test_provider(id: &str, name: &str, base_url: &str) -> ProviderConnection {
+        ProviderConnection {
+            id: ProviderId::new(id),
+            name: name.to_owned(),
+            base_url: base_url.to_owned(),
+            api_kind: ApiKind::OpenAiChatCompletions,
+            provider_preset: None,
+            auth_header_mode: AuthHeaderMode::Bearer,
+            enabled: true,
+            has_api_key: false,
+            masked_api_key: None,
+            credential_source: CredentialSource::None,
+        }
+    }
+
+    fn test_model(id: &str, provider: &str) -> ModelConfig {
+        ModelConfig {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            provider: provider.to_owned(),
+            provider_id: ProviderId::new(provider),
+            context_length: Some(128_000),
+            max_output_tokens: None,
+            context_limit_override: None,
+            capabilities: ModelCapabilities::default(),
+            pricing: None,
+            is_favorite: false,
+        }
+    }
+
+    fn test_session(id: &str, model: &str) -> Session {
+        Session {
+            id: SessionId::new(id),
+            title: id.to_owned(),
+            workspace_id: None,
+            workspace_path: None,
+            branch: None,
+            env: ExecutionEnv::Local,
+            model: model.to_owned(),
+            provider_id: None,
+            permission_mode: PermissionMode::default(),
+            effort: EffortLevel::default(),
+            pinned: false,
+            archived: false,
+            updated_at: 0,
+            total_tokens: 0,
+            total_cost_usd: 0.0,
+            plan: Vec::new(),
+            last_state: AgentExecutionState::Idle,
+            usage: SessionUsage::default(),
+            runs: Vec::new(),
+            applied_run_ids: Vec::new(),
+            subagents: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn merge_provider_models_preserves_other_providers() {
+        let openrouter = test_provider("prov-or", "OpenRouter", "https://openrouter.ai/api/v1");
+        let bifrost = test_provider("prov-bf", "Bifrost", "http://localhost:8080/v1");
+        let mut catalog = vec![
+            test_model("deepseek/r1", "OpenRouter"),
+            test_model("old-model", "OpenRouter"),
+            test_model("gpt-4o", "Bifrost"),
+        ];
+
+        let loaded = merge_provider_models(
+            &mut catalog,
+            &openrouter,
+            false,
+            vec![test_model("deepseek/v3", "OpenRouter")],
+        );
+
+        assert_eq!(loaded, 1);
+        assert_eq!(catalog.len(), 2);
+        assert!(
+            catalog
+                .iter()
+                .any(|m| m.id == "gpt-4o" && m.provider == bifrost.name)
+        );
+        assert!(
+            catalog
+                .iter()
+                .any(|m| m.id == "deepseek/v3" && m.provider == openrouter.name)
+        );
+        assert!(!catalog.iter().any(|m| m.id == "old-model"));
+    }
+
+    #[test]
+    fn merge_provider_models_same_name_preserves_distinct_ids() {
+        let p1 = test_provider("prov-1", "Gateway", "https://one.example/v1");
+        let mut catalog = vec![
+            test_model("model-a", "Gateway"),
+            test_model("model-b", "Gateway"),
+        ];
+
+        merge_provider_models(
+            &mut catalog,
+            &p1,
+            true,
+            vec![test_model("model-a", "Gateway")],
+        );
+
+        assert_eq!(catalog.len(), 2);
+        assert!(catalog.iter().any(|m| m.id == "model-a"));
+        assert!(catalog.iter().any(|m| m.id == "model-b"));
+    }
+
+    #[test]
+    fn prune_models_removes_deleted_provider_and_counts_affected_sessions() {
+        let openrouter = test_provider("prov-or", "OpenRouter", "https://openrouter.ai/api/v1");
+        let mut catalog = vec![
+            test_model("deepseek/r1", "OpenRouter"),
+            test_model("shared-model", "OpenRouter"),
+            test_model("shared-model", "Bifrost"),
+            test_model("gpt-4o", "Bifrost"),
+        ];
+        let sessions = vec![
+            test_session("s1", "deepseek/r1"),
+            test_session("s2", "shared-model"),
+            test_session("s3", ""),
+            test_session("s4", "gpt-4o"),
+        ];
+
+        let summary = prune_models_for_deleted_provider(
+            &mut catalog,
+            &openrouter,
+            false,
+            &sessions,
+            "deepseek/r1",
+        );
+
+        assert_eq!(summary.removed_models, 2);
+        assert!(summary.default_orphaned);
+        assert_eq!(summary.affected_sessions, 2);
+        assert_eq!(catalog.len(), 2);
+        assert!(catalog.iter().all(|m| m.provider == "Bifrost"));
+    }
+
+    #[test]
+    fn prune_models_keeps_same_name_provider_entries() {
+        let p1 = test_provider("prov-1", "Gateway", "https://one.example/v1");
+        let mut catalog = vec![
+            test_model("id-keyed", "prov-1"),
+            test_model("shared-name-model", "Gateway"),
+        ];
+        let sessions = vec![test_session("s1", "id-keyed")];
+
+        let summary = prune_models_for_deleted_provider(
+            &mut catalog,
+            &p1,
+            true,
+            &sessions,
+            "shared-name-model",
+        );
+
+        assert_eq!(summary.removed_models, 1);
+        assert!(!summary.default_orphaned);
+        assert_eq!(summary.affected_sessions, 1);
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].id, "shared-name-model");
+    }
+
+    #[test]
+    fn resolve_model_falls_back_when_removed_from_catalog() {
+        let catalog = vec![test_model("gpt-4o", "Bifrost")];
+
+        assert_eq!(
+            resolve_model_with_fallback(&catalog, "deepseek/r1", "gpt-4o"),
+            "gpt-4o"
+        );
+        assert_eq!(
+            resolve_model_with_fallback(&catalog, "deepseek/r1", "removed-default"),
+            "gpt-4o"
+        );
+        assert_eq!(
+            resolve_model_with_fallback(&[], "manual-model", "default-model"),
+            "manual-model"
+        );
+        assert_eq!(
+            resolve_model_with_fallback(&catalog, "gpt-4o", "other"),
+            "gpt-4o"
+        );
+    }
+
+    #[test]
+    fn resolve_provider_matches_model_owner_not_first_provider() {
+        let providers = vec![
+            test_provider("prov-bf", "Bifrost", "http://localhost:8080/v1"),
+            test_provider("prov-or", "OpenRouter", "https://openrouter.ai/api/v1"),
+        ];
+        let catalog = vec![
+            test_model("gpt-4o", "Bifrost"),
+            test_model("deepseek/r1", "OpenRouter"),
+        ];
+
+        let resolved = resolve_provider_for_model(&providers, &catalog, "deepseek/r1");
+        assert!(resolved.is_some());
+        if let Some(resolved) = resolved {
+            assert_eq!(resolved.provider.id.as_str(), "prov-or");
+            assert!(resolved.fallback_notice.is_none());
+        }
+    }
+
+    #[test]
+    fn resolve_provider_falls_back_with_notice_when_owner_missing() {
+        let providers = vec![test_provider(
+            "prov-bf",
+            "Bifrost",
+            "http://localhost:8080/v1",
+        )];
+        let catalog = vec![test_model("deepseek/r1", "OpenRouter")];
+
+        let resolved = resolve_provider_for_model(&providers, &catalog, "deepseek/r1");
+        assert!(resolved.is_some());
+        if let Some(resolved) = resolved {
+            assert_eq!(resolved.provider.id.as_str(), "prov-bf");
+            assert!(resolved.fallback_notice.is_some());
+            if let Some(notice) = resolved.fallback_notice {
+                assert!(notice.contains("OpenRouter"));
+                assert!(notice.contains("deepseek/r1"));
+                assert!(notice.contains("Bifrost"));
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_provider_prefers_valid_entry_over_stale_duplicate() {
+        let providers = vec![test_provider(
+            "prov-bf",
+            "Bifrost",
+            "http://localhost:8080/v1",
+        )];
+        let catalog = vec![
+            test_model("shared-model", "DeletedProvider"),
+            test_model("shared-model", "Bifrost"),
+        ];
+
+        let resolved = resolve_provider_for_model(&providers, &catalog, "shared-model");
+        assert!(resolved.is_some());
+        if let Some(resolved) = resolved {
+            assert_eq!(resolved.provider.id.as_str(), "prov-bf");
+            assert!(resolved.fallback_notice.is_none());
+        }
     }
 }

@@ -49,6 +49,35 @@ pub struct FileVersion {
     pub len: u64,
 }
 
+/// Classification of a directory entry reported by [`WorkspaceFs::list_entries`]
+/// and [`WorkspaceFs::list_root_entries`].
+///
+/// Classification comes from the parent directory handle's own enumeration and
+/// never follows a link. Symlinks, junctions, and other reparse points are
+/// reported as [`WorkspaceEntryKind::Symlink`] so callers can skip them instead
+/// of traversing or reading them as ordinary workspace entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceEntryKind {
+    /// A regular file.
+    File,
+    /// A directory that is not a symlink or reparse point.
+    Directory,
+    /// A symbolic link, junction, or other reparse point.
+    Symlink,
+    /// Any other entry type (FIFO, socket, device, or unknown).
+    Other,
+}
+
+/// One classified entry returned by [`WorkspaceFs::list_entries`] or
+/// [`WorkspaceFs::list_root_entries`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceEntry {
+    /// Bare file name relative to its parent directory.
+    pub name: String,
+    /// Entry classification taken from the parent handle without following links.
+    pub kind: WorkspaceEntryKind,
+}
+
 /// Failure modes of [`WorkspaceFs`] operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsError {
@@ -399,6 +428,44 @@ impl WorkspaceFs {
         list_in(&dir)
     }
 
+    /// Lists classified entries in the workspace root, sorted by name.
+    ///
+    /// Entry kinds come from the already-open root handle's directory
+    /// enumeration without reopening any entry by absolute path. Symlinks,
+    /// junctions, and other reparse points are reported as
+    /// [`WorkspaceEntryKind::Symlink`] and are never followed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError::Io`] when the directory cannot be listed.
+    pub fn list_root_entries(&self) -> Result<Vec<WorkspaceEntry>, FsError> {
+        entries_in(&self.dir)
+    }
+
+    /// Lists classified entries in subdirectory `rel`, sorted by name.
+    ///
+    /// Entry kinds come from the already-open directory handle's enumeration
+    /// without reopening any entry by name. Symlinks, junctions, and other
+    /// reparse points are reported as [`WorkspaceEntryKind::Symlink`] and are
+    /// never followed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError::InvalidPath`], [`FsError::ParentMissing`], or
+    /// [`FsError::Io`].
+    pub fn list_entries(&self, rel: &str) -> Result<Vec<WorkspaceEntry>, FsError> {
+        let components = validate_relative(rel)?;
+        let path = join_components(&components);
+        let dir = self.dir.open_dir(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                FsError::ParentMissing(path.clone())
+            } else {
+                io_err(&e)
+            }
+        })?;
+        entries_in(&dir)
+    }
+
     /// Renames `from` to `to` inside the root through directory handles.
     ///
     /// # Errors
@@ -464,6 +531,30 @@ fn list_in(dir: &Dir) -> Result<Vec<String>, FsError> {
     }
     names.sort();
     Ok(names)
+}
+
+fn entries_in(dir: &Dir) -> Result<Vec<WorkspaceEntry>, FsError> {
+    let mut entries = Vec::new();
+    let read_dir = dir.entries().map_err(|e| io_err(&e))?;
+    for entry in read_dir {
+        let entry = entry.map_err(|e| io_err(&e))?;
+        let file_type = entry.file_type().map_err(|e| io_err(&e))?;
+        let kind = if file_type.is_symlink() {
+            WorkspaceEntryKind::Symlink
+        } else if file_type.is_dir() {
+            WorkspaceEntryKind::Directory
+        } else if file_type.is_file() {
+            WorkspaceEntryKind::File
+        } else {
+            WorkspaceEntryKind::Other
+        };
+        entries.push(WorkspaceEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            kind,
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(entries)
 }
 
 fn write_in(
@@ -928,6 +1019,57 @@ mod tests {
                 sub_path.join("pwn.txt").exists(),
                 "without a swap the write lands inside the root"
             );
+        }
+        fx.cleanup();
+        Ok(())
+    }
+
+    #[test]
+    fn list_entries_classifies_without_following_links() -> Result<(), String> {
+        let fx = Fixture::new("entries")?;
+        let fs = fx.fs().map_err(|e| e.to_string())?;
+        fs.create_dir_all("a-dir").map_err(|e| e.to_string())?;
+        fs.write("b-file.txt", b"b", None)
+            .map_err(|e| e.to_string())?;
+        fs.write("a-dir/inner.txt", b"i", None)
+            .map_err(|e| e.to_string())?;
+
+        let root_entries = fs.list_root_entries().map_err(|e| e.to_string())?;
+        assert_eq!(
+            root_entries,
+            vec![
+                WorkspaceEntry {
+                    name: "a-dir".to_owned(),
+                    kind: WorkspaceEntryKind::Directory,
+                },
+                WorkspaceEntry {
+                    name: "b-file.txt".to_owned(),
+                    kind: WorkspaceEntryKind::File,
+                },
+            ]
+        );
+        let inner_entries = fs.list_entries("a-dir").map_err(|e| e.to_string())?;
+        assert_eq!(
+            inner_entries,
+            vec![WorkspaceEntry {
+                name: "inner.txt".to_owned(),
+                kind: WorkspaceEntryKind::File,
+            }]
+        );
+        assert!(matches!(
+            fs.list_entries("../outside"),
+            Err(FsError::InvalidPath(_))
+        ));
+
+        if create_symlink(&fx.root.join("link-dir"), &fx.outside.join("outdir"), true).is_ok() {
+            let entries = fs.list_root_entries().map_err(|e| e.to_string())?;
+            let link = entries.iter().find(|entry| entry.name == "link-dir");
+            assert_eq!(
+                link.map(|entry| entry.kind),
+                Some(WorkspaceEntryKind::Symlink)
+            );
+        } else {
+            println!("notice: skipping link classification case, cannot create symlink");
         }
         fx.cleanup();
         Ok(())

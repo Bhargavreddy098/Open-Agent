@@ -18,7 +18,7 @@ use openagent_protocol::{
     AutomationKind, AutomationTask, GitCommitInfo, GitInspectorSnapshot, GitStatusInfo,
     GitWorktreeInfo, InspectorView, SessionCheckpoint, ToolCallRecord, ToolStatus,
 };
-use openagent_theme::{file_icon_for, format_duration_ms, pulse_dot};
+use openagent_theme::{card_shadow, file_icon_for, format_duration_ms, pulse_dot};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -56,6 +56,16 @@ impl SubagentEntry {
     pub const fn is_running(&self) -> bool {
         self.running
     }
+}
+
+#[derive(Clone, Copy)]
+struct ActionRowSpec {
+    icon: IconName,
+    icon_color: gpui_kit::Hsla,
+    label: &'static str,
+    shortcut: Option<&'static str>,
+    trailing_count: Option<usize>,
+    chevron: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -770,24 +780,23 @@ impl InspectorViewPanel {
 
     fn action_row(
         id: impl Into<ElementId>,
-        icon: IconName,
-        label: impl Into<SharedString>,
-        trailing_count: Option<usize>,
-        chevron: bool,
+        spec: ActionRowSpec,
         cx: &Context<Self>,
         on_click: impl Fn(&mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
         let muted = cx.theme().muted;
+        let bg = cx.theme().background;
+        let border = cx.theme().border;
         let hover_bg = cx.theme().list_hover;
 
         h_flex()
             .id(id.into())
             .w_full()
-            .px_2p5()
-            .py_2()
-            .gap_3()
+            .py_1()
+            .px_1()
+            .gap_2()
             .items_center()
             .justify_between()
             .rounded(px(8.))
@@ -796,23 +805,30 @@ impl InspectorViewPanel {
             .hover(move |s| s.bg(hover_bg))
             .child(
                 h_flex()
-                    .gap_2p5()
+                    .gap_2()
                     .items_center()
                     .min_w_0()
-                    .child(Icon::new(icon).size(px(17.)).text_color(muted_fg))
+                    .child(
+                        Icon::new(spec.icon)
+                            .size(px(15.))
+                            .text_color(spec.icon_color),
+                    )
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(fg)
-                            .child(label.into()),
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(spec.label),
                     ),
             )
             .child(
                 h_flex()
-                    .gap_1p5()
+                    .gap_1()
                     .items_center()
-                    .when_some(trailing_count, |r, count| {
+                    .flex_shrink_0()
+                    .when_some(spec.trailing_count, |r, count| {
                         r.child(
                             div()
                                 .px_1p5()
@@ -825,11 +841,38 @@ impl InspectorViewPanel {
                                 .child(count.to_string()),
                         )
                     })
-                    .when(chevron, |r| {
+                    .when_some(spec.shortcut, |r, kbd| {
+                        r.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(6.))
+                                .bg(hover_bg)
+                                .text_size(px(11.))
+                                .text_color(muted_fg)
+                                .child(kbd),
+                        )
+                    })
+                    .when(spec.chevron, |r| {
                         r.child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(14.))
+                                .size(px(13.5))
                                 .text_color(muted_fg),
+                        )
+                    })
+                    .when(!spec.chevron, |r| {
+                        r.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(26.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg)
+                                .text_color(muted_fg)
+                                .child(Icon::new(IconName::Ellipsis).size(px(13.))),
                         )
                     }),
             )
@@ -840,15 +883,20 @@ impl InspectorViewPanel {
         let on_plugins = self.on_open_plugins.clone();
         let on_new_session = self.on_new_session.clone();
         let on_hide = self.on_hide_panel.clone();
+        let on_hide_tab = on_hide.clone();
         let changed_count = self
             .git_status
             .as_ref()
             .map_or(self.local_git.files.len(), |git| git.files.len());
         let fg = cx.theme().foreground;
+        let muted = cx.theme().muted;
         let muted_fg = cx.theme().muted_foreground;
         let border = cx.theme().border;
+        let bg = cx.theme().background;
         let hover_bg = cx.theme().list_hover;
         let popover_bg = cx.theme().popover;
+        let info = cx.theme().colors.info;
+        let success = cx.theme().colors.success;
 
         let visible_tasks = if self.show_all_tasks {
             &self.background_tasks[..]
@@ -862,56 +910,127 @@ impl InspectorViewPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4()
-            .gap_5()
+            .p_3()
+            .gap_4()
+            // Top inspector tab bar matching Stitch Screen 2
             .child(
-                v_flex()
+                h_flex()
+                    .justify_between()
+                    .items_center()
                     .gap_2()
                     .child(
                         h_flex()
-                            .gap_1p5()
+                            .gap_1()
                             .items_center()
                             .child(
                                 h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(38.))
-                                    .px_3p5()
+                                    .id("inspector-tab-overview")
+                                    .px_2()
+                                    .py_1()
                                     .gap_2()
                                     .items_center()
-                                    .rounded_full()
+                                    .rounded(px(8.))
                                     .border_1()
                                     .border_color(border)
+                                    .bg(bg)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child("Overview")
                                     .child(
-                                        Icon::new(IconName::Search)
-                                            .size(px(14.))
+                                        Icon::new(IconName::X)
+                                            .size(px(12.))
                                             .text_color(muted_fg),
                                     )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.search_input).appearance(false),
-                                        ),
-                                    ),
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(cb) = &on_hide_tab {
+                                            cb(window, cx);
+                                        }
+                                    }),
                             )
+                            .child(
+                                div()
+                                    .id("inspector-new-side-tab")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.))
+                                    .rounded(px(8.))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(muted_fg)
+                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                    .child(Icon::new(IconName::Plus).size(px(14.)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_view(InspectorView::SideQuestion, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
                             .child(
                                 div()
                                     .id("inspector-overflow")
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(30.))
-                                    .rounded_full()
+                                    .size(px(28.))
+                                    .rounded(px(8.))
                                     .cursor(CursorStyle::PointingHand)
                                     .text_color(muted_fg)
                                     .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                    .child(Icon::new(IconName::EllipsisVertical).size(px(15.)))
+                                    .child(Icon::new(IconName::EllipsisVertical).size(px(14.)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.menu_open = !this.menu_open;
                                         cx.notify();
                                     })),
+                            )
+                            .child(
+                                div()
+                                    .id("inspector-close-panel")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.))
+                                    .rounded(px(8.))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(muted_fg)
+                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                    .child(Icon::new(IconName::X).size(px(14.)))
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(cb) = &on_hide {
+                                            cb(window, cx);
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
+            // Search / Address bar matching Stitch Screen 2
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(px(36.))
+                            .px_2p5()
+                            .gap_2()
+                            .items_center()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .child(Icon::new(IconName::Globe).size(px(15.)).text_color(info))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.search_input).appearance(false)),
                             ),
                     )
                     .when(self.menu_open, |col| {
+                        let on_hide_menu = self.on_hide_panel.clone();
                         col.child(
                             v_flex()
                                 .p_1p5()
@@ -969,7 +1088,7 @@ impl InspectorViewPanel {
                                         .child("Hide panel")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.menu_open = false;
-                                            if let Some(cb) = on_hide.clone() {
+                                            if let Some(cb) = on_hide_menu.clone() {
                                                 window.defer(cx, move |window, cx| {
                                                     cb(window, cx);
                                                 });
@@ -980,53 +1099,30 @@ impl InspectorViewPanel {
                         )
                     }),
             )
+            // Tools section matching Stitch Screen 2
             .child(
                 v_flex()
-                    .gap_0p5()
-                    .when(self.matches("Review"), |col| {
-                        let entity = cx.entity().downgrade();
-                        col.child(Self::action_row(
-                            "inspector-action-review",
-                            IconName::FilePlusCorner,
-                            "Review",
-                            (changed_count > 0).then_some(changed_count),
-                            false,
-                            cx,
-                            move |_, cx| {
-                                if let Some(panel) = entity.upgrade() {
-                                    panel.update(cx, |this, cx| {
-                                        this.set_view(InspectorView::Changes, cx);
-                                    });
-                                }
-                            },
-                        ))
-                    })
-                    .when(self.matches("Open File"), |col| {
-                        let entity = cx.entity().downgrade();
-                        col.child(Self::action_row(
-                            "inspector-action-open-file",
-                            IconName::File,
-                            "Open File",
-                            None,
-                            false,
-                            cx,
-                            move |_, cx| {
-                                if let Some(panel) = entity.upgrade() {
-                                    panel.update(cx, |this, cx| {
-                                        this.set_view(InspectorView::Files, cx);
-                                    });
-                                }
-                            },
-                        ))
-                    })
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(muted_fg)
+                            .child("Tools"),
+                    )
                     .when(self.matches("Terminal"), |col| {
                         let entity = cx.entity().downgrade();
                         col.child(Self::action_row(
                             "inspector-action-terminal",
-                            IconName::SquareTerminal,
-                            "Terminal",
-                            None,
-                            false,
+                            ActionRowSpec {
+                                icon: IconName::SquareTerminal,
+                                icon_color: success,
+                                label: "Terminal",
+                                shortcut: Some("^`"),
+                                trailing_count: None,
+                                chevron: false,
+                            },
                             cx,
                             move |_, cx| {
                                 if let Some(panel) = entity.upgrade() {
@@ -1041,10 +1137,14 @@ impl InspectorViewPanel {
                         let entity = cx.entity().downgrade();
                         col.child(Self::action_row(
                             "inspector-action-browser",
-                            IconName::Globe,
-                            "Browser",
-                            None,
-                            false,
+                            ActionRowSpec {
+                                icon: IconName::Globe,
+                                icon_color: info,
+                                label: "Browser",
+                                shortcut: None,
+                                trailing_count: None,
+                                chevron: false,
+                            },
                             cx,
                             move |_, cx| {
                                 if let Some(panel) = entity.upgrade() {
@@ -1055,14 +1155,63 @@ impl InspectorViewPanel {
                             },
                         ))
                     })
+                    .when(self.matches("Open File"), |col| {
+                        let entity = cx.entity().downgrade();
+                        col.child(Self::action_row(
+                            "inspector-action-open-file",
+                            ActionRowSpec {
+                                icon: IconName::File,
+                                icon_color: info,
+                                label: "Open File",
+                                shortcut: None,
+                                trailing_count: None,
+                                chevron: false,
+                            },
+                            cx,
+                            move |_, cx| {
+                                if let Some(panel) = entity.upgrade() {
+                                    panel.update(cx, |this, cx| {
+                                        this.set_view(InspectorView::Files, cx);
+                                    });
+                                }
+                            },
+                        ))
+                    })
+                    .when(self.matches("Review"), |col| {
+                        let entity = cx.entity().downgrade();
+                        col.child(Self::action_row(
+                            "inspector-action-review",
+                            ActionRowSpec {
+                                icon: IconName::FilePlusCorner,
+                                icon_color: muted_fg,
+                                label: "Review",
+                                shortcut: None,
+                                trailing_count: (changed_count > 0).then_some(changed_count),
+                                chevron: false,
+                            },
+                            cx,
+                            move |_, cx| {
+                                if let Some(panel) = entity.upgrade() {
+                                    panel.update(cx, |this, cx| {
+                                        this.set_view(InspectorView::Changes, cx);
+                                    });
+                                }
+                            },
+                        ))
+                    })
                     .when(self.matches("Side Question"), |col| {
                         let entity = cx.entity().downgrade();
                         col.child(Self::action_row(
                             "inspector-action-side-question",
-                            IconName::MessageSquarePlus,
-                            "Side Question",
-                            (!self.side_questions.is_empty()).then_some(self.side_questions.len()),
-                            false,
+                            ActionRowSpec {
+                                icon: IconName::MessageSquarePlus,
+                                icon_color: muted_fg,
+                                label: "Side Question",
+                                shortcut: None,
+                                trailing_count: (!self.side_questions.is_empty())
+                                    .then_some(self.side_questions.len()),
+                                chevron: false,
+                            },
                             cx,
                             move |_, cx| {
                                 if let Some(panel) = entity.upgrade() {
@@ -1078,10 +1227,14 @@ impl InspectorViewPanel {
                         let wt_count = self.local_git.worktrees.len();
                         col.child(Self::action_row(
                             "inspector-action-worktrees",
-                            IconName::FolderGit2,
-                            "Worktrees",
-                            (wt_count > 0).then_some(wt_count),
-                            false,
+                            ActionRowSpec {
+                                icon: IconName::FolderGit2,
+                                icon_color: muted_fg,
+                                label: "Worktrees",
+                                shortcut: None,
+                                trailing_count: (wt_count > 0).then_some(wt_count),
+                                chevron: false,
+                            },
                             cx,
                             move |_, cx| {
                                 if let Some(panel) = entity.upgrade() {
@@ -1097,10 +1250,14 @@ impl InspectorViewPanel {
                         let cp_count = self.checkpoints.len();
                         col.child(Self::action_row(
                             "inspector-action-checkpoints",
-                            IconName::Clock,
-                            "Checkpoints",
-                            (cp_count > 0).then_some(cp_count),
-                            false,
+                            ActionRowSpec {
+                                icon: IconName::Clock,
+                                icon_color: muted_fg,
+                                label: "Checkpoints",
+                                shortcut: None,
+                                trailing_count: (cp_count > 0).then_some(cp_count),
+                                chevron: false,
+                            },
                             cx,
                             move |_, cx| {
                                 if let Some(panel) = entity.upgrade() {
@@ -1116,10 +1273,14 @@ impl InspectorViewPanel {
                         let auto_count = self.automations.len();
                         col.child(Self::action_row(
                             "inspector-action-automations",
-                            IconName::Zap,
-                            "Automations",
-                            (auto_count > 0).then_some(auto_count),
-                            false,
+                            ActionRowSpec {
+                                icon: IconName::Zap,
+                                icon_color: muted_fg,
+                                label: "Automations",
+                                shortcut: None,
+                                trailing_count: (auto_count > 0).then_some(auto_count),
+                                chevron: false,
+                            },
                             cx,
                             move |_, cx| {
                                 if let Some(panel) = entity.upgrade() {
@@ -1134,10 +1295,15 @@ impl InspectorViewPanel {
                         let cb = on_plugins.clone();
                         col.child(Self::action_row(
                             "inspector-action-plugins",
-                            IconName::Puzzle,
-                            "Plugins",
-                            (self.plugins_count > 0).then_some(self.plugins_count),
-                            true,
+                            ActionRowSpec {
+                                icon: IconName::Puzzle,
+                                icon_color: muted_fg,
+                                label: "Plugins",
+                                shortcut: None,
+                                trailing_count: (self.plugins_count > 0)
+                                    .then_some(self.plugins_count),
+                                chevron: true,
+                            },
                             cx,
                             move |window, cx| {
                                 if let Some(handler) = &cb {
@@ -1147,13 +1313,14 @@ impl InspectorViewPanel {
                         ))
                     }),
             )
+            // Subagents list styled like Stitch Suggested cards
             .child(
                 v_flex()
                     .gap_2()
                     .child(
                         h_flex()
                             .gap_2()
-                            .px_2()
+                            .px_1()
                             .items_center()
                             .child(
                                 div()
@@ -1167,7 +1334,7 @@ impl InspectorViewPanel {
                     .when(self.subagents.is_empty(), |col| {
                         col.child(
                             div()
-                                .px_2()
+                                .px_1()
                                 .text_size(px(12.))
                                 .text_color(muted_fg)
                                 .child("No active subagents"),
@@ -1180,39 +1347,85 @@ impl InspectorViewPanel {
                         } else {
                             cx.theme().colors.success
                         };
+                        let initial = entry
+                            .title()
+                            .chars()
+                            .next()
+                            .map_or('A', |c| c.to_ascii_uppercase())
+                            .to_string();
                         h_flex()
-                            .px_2()
+                            .px_1()
                             .py_1()
-                            .gap_2()
+                            .gap_2p5()
                             .items_center()
-                            .text_size(px(12.5))
-                            .text_color(fg)
-                            .child(if running {
-                                Spinner::new()
-                                    .icon(Icon::new(IconName::LoaderCircle))
-                                    .color(dot_color)
-                                    .into_any_element()
-                            } else {
-                                pulse_dot(format!("sub-dot-{}", entry.id()), dot_color, 6., false)
-                                    .into_any_element()
-                            })
+                            .rounded(px(8.))
+                            .hover(move |s| s.bg(hover_bg))
                             .child(
                                 div()
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .rounded(px(8.))
+                                    .bg(muted)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(if running {
+                                        Spinner::new()
+                                            .icon(Icon::new(IconName::LoaderCircle))
+                                            .color(dot_color)
+                                            .into_any_element()
+                                    } else {
+                                        div().child(initial).into_any_element()
+                                    }),
+                            )
+                            .child(
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(entry.title().clone()),
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(fg)
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(entry.title().clone()),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_1p5()
+                                            .items_center()
+                                            .child(pulse_dot(
+                                                format!("sub-dot-{}", entry.id()),
+                                                dot_color,
+                                                6.,
+                                                running,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted_fg)
+                                                    .child(if running {
+                                                        "Running"
+                                                    } else {
+                                                        "Completed"
+                                                    }),
+                                            ),
+                                    ),
                             )
                     })),
             )
+            // Background Tasks styled like Stitch Suggested rows
             .child(
                 v_flex()
                     .gap_2()
                     .child(
                         h_flex()
                             .gap_2()
-                            .px_2()
+                            .px_1()
                             .items_center()
                             .child(
                                 div()
@@ -1226,7 +1439,7 @@ impl InspectorViewPanel {
                     .when(self.background_tasks.is_empty(), |col| {
                         col.child(
                             div()
-                                .px_2()
+                                .px_1()
                                 .text_size(px(12.))
                                 .text_color(muted_fg)
                                 .child("No background tasks yet"),
@@ -1246,47 +1459,65 @@ impl InspectorViewPanel {
                         let icon_color = openagent_theme::tool_status_color(task.status, cx);
                         let label = task_label(task);
                         h_flex()
-                            .px_2p5()
-                            .py_1p5()
-                            .gap_2()
+                            .px_1()
+                            .py_1()
+                            .gap_2p5()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(px(8.))
                             .hover(move |s| s.bg(hover_bg))
-                            .child(if running {
-                                Spinner::new()
-                                    .icon(Icon::new(icon))
-                                    .color(icon_color)
-                                    .into_any_element()
-                            } else {
-                                Icon::new(icon)
-                                    .size(px(13.))
-                                    .text_color(icon_color)
-                                    .into_any_element()
-                            })
                             .child(
                                 div()
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .rounded(px(8.))
+                                    .bg(muted)
+                                    .child(if running {
+                                        Spinner::new()
+                                            .icon(Icon::new(icon))
+                                            .color(icon_color)
+                                            .into_any_element()
+                                    } else {
+                                        Icon::new(icon)
+                                            .size(px(13.5))
+                                            .text_color(icon_color)
+                                            .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.5))
-                                    .text_color(fg)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(label),
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted_fg)
+                                            .child(
+                                                task.duration_ms
+                                                    .map_or_else(
+                                                        || task.name.clone(),
+                                                        format_duration_ms,
+                                                    ),
+                                            ),
+                                    ),
                             )
-                            .when_some(task.duration_ms, |row, ms| {
-                                row.child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(muted_fg)
-                                        .child(format_duration_ms(ms)),
-                                )
-                            })
                     }))
                     .when(self.background_tasks.len() > 4, |col| {
                         col.child(
                             div()
                                 .id("inspector-toggle-all-tasks")
-                                .px_2()
+                                .px_1()
                                 .py_1()
                                 .text_size(px(12.))
                                 .text_color(muted_fg)
@@ -2714,13 +2945,16 @@ impl InspectorViewPanel {
 impl Render for InspectorViewPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .w(px(300.))
+            .w(px(320.))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
-            .bg(cx.theme().background)
-            .border_l_1()
+            .rounded(px(16.))
+            .border_1()
             .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow(card_shadow())
+            .overflow_hidden()
             .child(if self.active_view == InspectorView::Overview {
                 self.render_overview(cx).into_any_element()
             } else {

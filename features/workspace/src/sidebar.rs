@@ -1,4 +1,4 @@
-//! Left navigation sidebar matching Electron's `Sidebar.tsx` 1:1.
+//! Left navigation sidebar styled to match the Kestrel Studio Stitch workspace chrome.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -9,8 +9,13 @@ use gpui_kit::{
     Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use openagent_protocol::{AgentExecutionState, Session, SessionId, Workspace, WorkspaceId};
+use openagent_protocol::{
+    AgentExecutionState, ExecutionEnv, Session, SessionId, Workspace, WorkspaceId,
+};
+use openagent_theme::{card_shadow, openagent_mark};
+use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 type SessionCallback = Rc<dyn Fn(&SessionId, &mut Window, &mut App)>;
 type SessionRenameCallback = Rc<dyn Fn(&SessionId, &str, &mut Window, &mut App)>;
@@ -18,16 +23,43 @@ type WorkspaceCallback = Rc<dyn Fn(&WorkspaceId, &mut Window, &mut App)>;
 type SimpleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone, Copy)]
-struct SessionRowColors {
+struct SidebarColors {
     fg: Hsla,
     muted_fg: Hsla,
     border: Hsla,
     bg: Hsla,
     hover_bg: Hsla,
     active_bg: Hsla,
+    primary: Hsla,
+    primary_fg: Hsla,
+    success: Hsla,
     warning: Hsla,
-    danger: Hsla,
     info: Hsla,
+    danger: Hsla,
+}
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn format_relative_time(updated_at_ms: u64, now_ms: u64) -> String {
+    if updated_at_ms == 0 || now_ms <= updated_at_ms {
+        return "now".to_owned();
+    }
+    let secs = (now_ms - updated_at_ms) / 1000;
+    if secs < 60 {
+        "now".to_owned()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
 }
 
 fn action_icon_btn(
@@ -43,13 +75,13 @@ fn action_icon_btn(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(20.))
+        .size(px(19.))
         .rounded(px(4.))
         .flex_shrink_0()
         .cursor(CursorStyle::PointingHand)
         .text_color(color)
         .hover(move |s| s.bg(hover_bg).text_color(hover_color))
-        .child(Icon::new(icon).size(px(12.)))
+        .child(Icon::new(icon).size(px(11.5)))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
@@ -60,27 +92,59 @@ fn action_icon_btn(
         })
 }
 
-fn session_status_color(
-    state: AgentExecutionState,
+fn nav_row(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    icon_color: Hsla,
+    label: &'static str,
     active: bool,
-    colors: SessionRowColors,
-) -> Hsla {
-    match state {
-        AgentExecutionState::Interrupted => colors.warning,
-        AgentExecutionState::Error => colors.danger,
-        s if s.is_active() => colors.info,
-        _ if active => colors.fg,
-        _ => colors.border,
-    }
+    colors: SidebarColors,
+    on_click: Option<SimpleCallback>,
+) -> impl IntoElement {
+    h_flex()
+        .id(id.into())
+        .w_full()
+        .h(px(30.))
+        .px_2()
+        .gap_2()
+        .items_center()
+        .rounded(px(8.))
+        .cursor(CursorStyle::PointingHand)
+        .when(active, |r| r.bg(colors.active_bg).text_color(colors.fg))
+        .when(!active, |r| r.text_color(colors.fg))
+        .hover(move |s| s.bg(colors.active_bg))
+        .child(
+            Icon::new(icon)
+                .size(px(14.5))
+                .flex_shrink_0()
+                .text_color(icon_color),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .child(label),
+        )
+        .on_click(move |_, window, cx| {
+            if let Some(cb) = &on_click {
+                cb(window, cx);
+            }
+        })
 }
 
-/// Stateful sidebar view holding the retained session filter and inline rename [`InputState`]s.
+/// Stateful sidebar view holding search, inline rename, folder expansion, and run status card.
 pub struct SidebarView {
     search_input: Entity<InputState>,
     rename_input: Entity<InputState>,
     search_query: String,
+    env_filter: ExecutionEnv,
     show_archived: bool,
-    workspaces_expanded: bool,
+    status_card_dismissed: bool,
+    expanded_workspaces: BTreeSet<WorkspaceId>,
     workspaces: Vec<Workspace>,
     active_workspace: Option<WorkspaceId>,
     sessions: Vec<Session>,
@@ -91,6 +155,9 @@ pub struct SidebarView {
     hovered_session: Option<SessionId>,
     provider_label: SharedString,
     provider_connected: bool,
+    on_toggle_sidebar: Option<SimpleCallback>,
+    on_open_palette: Option<SimpleCallback>,
+    on_open_integrations: Option<SimpleCallback>,
     on_new_session: Option<SimpleCallback>,
     on_select_session: Option<SessionCallback>,
     on_rename_session: Option<SessionRenameCallback>,
@@ -108,8 +175,8 @@ pub struct SidebarView {
 impl SidebarView {
     /// Creates a new sidebar view bound to the given window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions"));
-        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Session title"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Chat title"));
         let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.search_query = state.read(cx).value().to_string();
@@ -134,8 +201,10 @@ impl SidebarView {
             search_input,
             rename_input,
             search_query: String::new(),
+            env_filter: ExecutionEnv::Local,
             show_archived: false,
-            workspaces_expanded: true,
+            status_card_dismissed: false,
+            expanded_workspaces: BTreeSet::new(),
             workspaces: Vec::new(),
             active_workspace: None,
             sessions: Vec::new(),
@@ -146,6 +215,9 @@ impl SidebarView {
             hovered_session: None,
             provider_label: "Add LLM provider".into(),
             provider_connected: false,
+            on_toggle_sidebar: None,
+            on_open_palette: None,
+            on_open_integrations: None,
             on_new_session: None,
             on_select_session: None,
             on_rename_session: None,
@@ -161,13 +233,21 @@ impl SidebarView {
         }
     }
 
-    /// Updates displayed workspaces and notifies observers.
+    /// Updates displayed workspaces and expands the active project by default.
     pub fn set_workspaces(
         &mut self,
         workspaces: Vec<Workspace>,
         active: Option<WorkspaceId>,
         cx: &mut Context<Self>,
     ) {
+        if self.workspaces.is_empty() {
+            if let Some(id) = active
+                .clone()
+                .or_else(|| workspaces.first().map(|w| w.id.clone()))
+            {
+                self.expanded_workspaces.insert(id);
+            }
+        }
         self.workspaces = workspaces;
         self.active_workspace = active;
         cx.notify();
@@ -213,7 +293,7 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Updates the footer provider status label and indicator dot.
+    /// Updates the footer provider status label.
     pub fn set_provider_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.provider_label = label.into();
         cx.notify();
@@ -225,7 +305,22 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Registers callbacks invoked by sidebar controls.
+    /// Registers the sidebar collapse toggle handler.
+    pub fn set_on_toggle_sidebar(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_toggle_sidebar = Some(Rc::new(handler));
+    }
+
+    /// Registers the command palette trigger handler for the search shortcut badge.
+    pub fn set_on_open_palette(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_open_palette = Some(Rc::new(handler));
+    }
+
+    /// Registers the Integrations navigation handler.
+    pub fn set_on_open_integrations(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_open_integrations = Some(Rc::new(handler));
+    }
+
+    /// Registers the new chat callback.
     pub fn set_on_new_session(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
         self.on_new_session = Some(Rc::new(handler));
     }
@@ -339,47 +434,43 @@ impl SidebarView {
         }
     }
 
-    fn filtered_sessions(&self) -> Vec<&Session> {
+    fn matches_search(&self, session: &Session) -> bool {
         let needle = self.search_query.trim().to_lowercase();
-        let mut sessions: Vec<&Session> = self
-            .sessions
-            .iter()
-            .filter(|session| session.archived == self.show_archived)
-            .filter(|session| {
-                needle.is_empty()
-                    || session.title.to_lowercase().contains(&needle)
-                    || session.model.to_lowercase().contains(&needle)
-            })
-            .collect();
-        sessions.sort_by_key(|session| !session.pinned);
-        sessions
+        let matches_query = needle.is_empty()
+            || session.title.to_lowercase().contains(&needle)
+            || session.model.to_lowercase().contains(&needle);
+        let matches_env = match self.env_filter {
+            ExecutionEnv::Cloud => session.env == ExecutionEnv::Cloud,
+            _ => session.env != ExecutionEnv::Cloud,
+        };
+        matches_query && matches_env
     }
 
-    fn workspace_name_for(&self, session: &Session) -> Option<&str> {
-        let target = session.workspace_id.as_ref()?;
-        self.workspaces
-            .iter()
-            .find(|w| &w.id == target)
-            .map(|w| w.name.as_str())
-    }
-
-    fn subtitle_for(&self, session: &Session) -> String {
-        self.workspace_name_for(session)
-            .map(str::to_owned)
-            .or_else(|| {
-                if session.model.is_empty() {
-                    None
-                } else {
-                    Some(session.model.clone())
+    fn run_counts(&self) -> (usize, usize, Option<SessionId>) {
+        let mut running = 0_usize;
+        let mut needs_you = 0_usize;
+        let mut first_active = None;
+        for session in &self.sessions {
+            if session.archived {
+                continue;
+            }
+            if session.last_state.is_active() {
+                running += 1;
+                if first_active.is_none() {
+                    first_active = Some(session.id.clone());
                 }
-            })
-            .unwrap_or_else(|| "Local session".to_owned())
+            }
+            if session.last_state == AgentExecutionState::ToolPendingApproval {
+                needs_you += 1;
+            }
+        }
+        (running, needs_you, first_active)
     }
 
     fn render_rename_row(
         &self,
         session: &Session,
-        colors: SessionRowColors,
+        colors: SidebarColors,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let commit_cb: SimpleCallback = Rc::new({
@@ -410,7 +501,7 @@ impl SidebarView {
             )))
             .w_full()
             .px_2()
-            .py_1p5()
+            .py_1()
             .gap_1()
             .items_center()
             .rounded(px(6.))
@@ -451,7 +542,7 @@ impl SidebarView {
     fn render_delete_confirm_row(
         &self,
         session: &Session,
-        colors: SessionRowColors,
+        colors: SidebarColors,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let sid = session.id.clone();
@@ -466,7 +557,7 @@ impl SidebarView {
             )))
             .w_full()
             .px_2()
-            .py_2()
+            .py_1p5()
             .gap_1p5()
             .items_center()
             .rounded(px(6.))
@@ -482,7 +573,7 @@ impl SidebarView {
                     .text_color(colors.danger)
                     .overflow_hidden()
                     .text_ellipsis()
-                    .child("Delete session?"),
+                    .child("Delete chat?"),
             )
             .child(
                 div()
@@ -556,7 +647,7 @@ impl SidebarView {
     fn render_session_actions(
         &self,
         session: &Session,
-        colors: SessionRowColors,
+        colors: SidebarColors,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let sid_rename = session.id.clone();
@@ -652,10 +743,12 @@ impl SidebarView {
             ))
     }
 
-    fn render_session_row(
+    fn render_chat_item(
         &self,
         session: &Session,
-        colors: SessionRowColors,
+        indented: bool,
+        now_ms: u64,
+        colors: SidebarColors,
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         if self.renaming_session.as_ref() == Some(&session.id) {
@@ -673,14 +766,11 @@ impl SidebarView {
         let sid_hover = session.id.clone();
         let active = self.active_session.as_ref() == Some(&session.id);
         let hovered = self.hovered_session.as_ref() == Some(&session.id);
-        let interrupted = session.last_state == AgentExecutionState::Interrupted;
-        let show_actions = active || hovered;
+        let is_live = session.last_state.is_active();
+        let time_label = format_relative_time(session.updated_at, now_ms);
         let cb = self.on_select_session.clone();
-        let subtitle = self.subtitle_for(session);
-        let dot_color = session_status_color(session.last_state, active, colors);
         let hover_view = cx.entity().downgrade();
-
-        let actions = show_actions.then(|| self.render_session_actions(session, colors, cx));
+        let actions = hovered.then(|| self.render_session_actions(session, colors, cx));
 
         h_flex()
             .id(ElementId::from(format!(
@@ -688,15 +778,15 @@ impl SidebarView {
                 session.id.as_str()
             )))
             .w_full()
+            .h(px(30.))
             .px_2()
-            .py_2()
             .gap_2()
             .items_center()
-            .rounded(px(6.))
+            .rounded(px(8.))
             .cursor(CursorStyle::PointingHand)
             .when(active, |r| r.bg(colors.active_bg).text_color(colors.fg))
-            .when(!active, |r| r.text_color(colors.muted_fg))
-            .hover(move |s| s.bg(colors.hover_bg).text_color(colors.fg))
+            .when(!active, |r| r.text_color(colors.fg))
+            .hover(move |s| s.bg(colors.active_bg))
             .on_hover(move |is_hovered, _, cx| {
                 if let Some(entity) = hover_view.upgrade() {
                     entity.update(cx, |this, cx| {
@@ -710,80 +800,44 @@ impl SidebarView {
                     });
                 }
             })
+            .when((active || is_live) && !indented, |r| {
+                r.child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(if is_live { colors.info } else { colors.primary }),
+                )
+            })
             .child(
                 div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(dot_color),
-            )
-            .child(
-                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .min_w_0()
-                            .when(session.pinned, |row| {
-                                row.child(
-                                    Icon::new(IconName::Pin)
-                                        .size(px(11.))
-                                        .flex_shrink_0()
-                                        .text_color(if active {
-                                            colors.fg
-                                        } else {
-                                            colors.muted_fg
-                                        }),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if active { colors.fg } else { colors.muted_fg })
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(session.title.clone()),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .min_w_0()
-                            .when(interrupted, |row| {
-                                row.child(
-                                    h_flex()
-                                        .gap_0p5()
-                                        .items_center()
-                                        .flex_shrink_0()
-                                        .text_color(colors.warning)
-                                        .child(Icon::new(IconName::Pause).size(px(10.)))
-                                        .child(
-                                            div()
-                                                .text_size(px(10.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child("Interrupted"),
-                                        ),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.))
-                                    .text_color(colors.muted_fg)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(subtitle),
-                            ),
-                    ),
+                    .text_size(px(13.))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(colors.fg)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(session.title.clone()),
             )
+            .when(!hovered && !indented, |r| {
+                r.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .flex_shrink_0()
+                        .text_size(px(11.5))
+                        .text_color(colors.muted_fg)
+                        .child(time_label)
+                        .when(session.pinned, |row| {
+                            row.child(Icon::new(IconName::Pin).size(px(11.)))
+                        }),
+                )
+            })
             .when_some(actions, gpui_kit::ParentElement::child)
             .on_click(move |_, window, cx| {
                 if let Some(handler) = &cb {
@@ -792,295 +846,758 @@ impl SidebarView {
             })
             .into_any_element()
     }
-}
 
-impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let on_new = self.on_new_session.clone();
-        let on_folder = self.on_open_folder.clone();
-        let on_folder_add = on_folder.clone();
+    fn render_bottom_cards(&self, colors: SidebarColors, cx: &Context<Self>) -> impl IntoElement {
         let on_providers = self.on_open_providers.clone();
         let on_settings = self.on_open_settings.clone();
-        let on_shortcuts = self.on_open_shortcuts.clone();
-        let on_select_ws = self.on_select_workspace.clone();
+        let on_settings_bell = self.on_open_settings.clone();
+        let on_select_session = self.on_select_session.clone();
+        let (running, needs_you, first_active) = self.run_counts();
+        let total_chats = self.sessions.iter().filter(|s| !s.archived).count();
 
-        let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let bg = cx.theme().background;
-        let hover_bg = cx.theme().list_hover;
-        let active_bg = cx.theme().list_active;
-        let sidebar_bg = cx.theme().sidebar;
-        let sidebar_border = cx.theme().sidebar_border;
-        let row_colors = SessionRowColors {
-            fg,
-            muted_fg,
-            border,
-            bg,
-            hover_bg,
-            active_bg,
-            warning: cx.theme().colors.warning,
-            danger: cx.theme().colors.danger,
-            info: cx.theme().colors.info,
-        };
-
-        let filtered = self.filtered_sessions();
-        let ws_chevron = if self.workspaces_expanded {
-            IconName::ChevronDown
+        let (dot_color, headline, subtitle, action_label, has_active) = if running > 0 {
+            let head = if needs_you > 0 {
+                format!("{running} running · {needs_you} needs you")
+            } else {
+                format!("{running} running")
+            };
+            (
+                colors.info,
+                head,
+                "Agents keep going while you work.".to_owned(),
+                "Open runs",
+                true,
+            )
+        } else if !self.provider_connected {
+            (
+                colors.warning,
+                "Setup needed".to_owned(),
+                "Add an LLM provider to start chatting.".to_owned(),
+                "Add provider",
+                false,
+            )
         } else {
-            IconName::ChevronRight
+            (
+                colors.success,
+                format!("{total_chats} chats · Ready"),
+                self.provider_label.to_string(),
+                "Open settings",
+                false,
+            )
         };
 
         v_flex()
-            .w(px(268.))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .bg(sidebar_bg)
-            .border_r_1()
-            .border_color(sidebar_border)
-            // Top section: full-width pill New session + pill Search sessions
+            .px_1()
+            .pt_3()
+            .gap_3()
+            .when(!self.status_card_dismissed, |col| {
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_1()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.bg)
+                        .shadow(card_shadow())
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .size(px(8.))
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(dot_color),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors.fg)
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(headline),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("sidebar-status-dismiss")
+                                        .cursor(CursorStyle::PointingHand)
+                                        .text_color(colors.muted_fg)
+                                        .hover(move |s| s.text_color(colors.fg))
+                                        .child(Icon::new(IconName::X).size(px(13.)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.status_card_dismissed = true;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(colors.muted_fg)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(subtitle),
+                        )
+                        .child(
+                            h_flex()
+                                .id("sidebar-status-action")
+                                .pt_1()
+                                .gap_0p5()
+                                .items_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg)
+                                .hover(move |s| s.text_color(colors.info))
+                                .child(action_label)
+                                .child(Icon::new(IconName::ChevronRight).size(px(13.)))
+                                .on_click(move |_, window, cx| {
+                                    if has_active {
+                                        if let (Some(sid), Some(cb)) =
+                                            (&first_active, &on_select_session)
+                                        {
+                                            cb(sid, window, cx);
+                                            return;
+                                        }
+                                    }
+                                    if let Some(cb) = &on_providers {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                )
+            })
+            // Profile & notifications row matching Stitch
             .child(
-                v_flex()
-                    .px_3()
-                    .pt_2()
-                    .pb_3()
-                    .gap_2p5()
+                h_flex()
+                    .w_full()
+                    .px_1()
+                    .justify_between()
+                    .items_center()
                     .child(
                         h_flex()
-                            .id("sidebar-new-session")
-                            .w_full()
-                            .h(px(38.))
-                            .px_5()
+                            .id("sidebar-settings")
                             .gap_2()
                             .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(border)
-                            .text_color(fg)
+                            .min_w_0()
+                            .flex_1()
                             .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .child(Icon::new(IconName::Plus).size(px(15.)))
+                            .rounded(px(8.))
+                            .py_1()
+                            .px_1()
+                            .hover(move |s| s.bg(colors.active_bg))
                             .child(
                                 div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("New session"),
+                                    .size(px(32.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(colors.active_bg)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.fg)
+                                    .child("OA"),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(colors.fg)
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child("openagent"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(colors.muted_fg)
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(if self.provider_connected {
+                                                "Connected"
+                                            } else {
+                                                "Local workspace"
+                                            }),
+                                    ),
                             )
                             .on_click(move |_, window, cx| {
-                                if let Some(cb) = &on_new {
+                                if let Some(cb) = &on_settings {
                                     cb(window, cx);
                                 }
                             }),
                     )
                     .child(
                         h_flex()
-                            .w_full()
-                            .h(px(36.))
-                            .px_3p5()
-                            .gap_2()
+                            .gap_1p5()
                             .items_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(border)
-                            .child(Icon::new(IconName::Search).size(px(14.)).text_color(fg))
+                            .flex_shrink_0()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.search_input).appearance(false)),
+                                    .id("sidebar-settings-switch")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(26.))
+                                    .rounded(px(6.))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(colors.muted_fg)
+                                    .hover(move |s| s.bg(colors.active_bg).text_color(colors.fg))
+                                    .child(Icon::new(IconName::ChevronsUpDown).size(px(14.)))
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(cb) = &on_settings_bell {
+                                            cb(window, cx);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("sidebar-notifications")
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(26.))
+                                    .rounded(px(6.))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(colors.muted_fg)
+                                    .hover(move |s| s.bg(colors.active_bg).text_color(colors.fg))
+                                    .child(Icon::new(IconName::Bell).size(px(15.)))
+                                    .when(needs_you > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-2.))
+                                                .right(px(-2.))
+                                                .min_w(px(15.))
+                                                .h(px(15.))
+                                                .px_1()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .bg(colors.danger)
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors.bg)
+                                                .child(needs_you.to_string()),
+                                        )
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.status_card_dismissed = false;
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )
-            // Scrollable middle: Workspaces + Sessions
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on_toggle_sidebar = self.on_toggle_sidebar.clone();
+        let on_palette = self.on_open_palette.clone();
+        let on_new = self.on_new_session.clone();
+        let on_folder = self.on_open_folder.clone();
+        let on_folder_add = on_folder.clone();
+        let on_integrations = self.on_open_integrations.clone();
+        let on_settings_brand = self.on_open_settings.clone();
+        let on_select_ws = self.on_select_workspace.clone();
+
+        let colors = SidebarColors {
+            fg: cx.theme().foreground,
+            muted_fg: cx.theme().muted_foreground,
+            border: cx.theme().border,
+            bg: cx.theme().background,
+            hover_bg: cx.theme().list_hover,
+            active_bg: cx.theme().list_active,
+            primary: cx.theme().primary,
+            primary_fg: cx.theme().primary_foreground,
+            success: cx.theme().colors.success,
+            warning: cx.theme().colors.warning,
+            info: cx.theme().colors.info,
+            danger: cx.theme().colors.danger,
+        };
+        let sidebar_bg = cx.theme().sidebar;
+        let now_ms = current_epoch_ms();
+        let is_cloud = self.env_filter == ExecutionEnv::Cloud;
+
+        let pinned_sessions: Vec<&Session> = self
+            .sessions
+            .iter()
+            .filter(|s| s.archived == self.show_archived && s.pinned && self.matches_search(s))
+            .collect();
+
+        let other_sessions: Vec<&Session> = self
+            .sessions
+            .iter()
+            .filter(|s| s.archived == self.show_archived && !s.pinned && self.matches_search(s))
+            .collect();
+
+        let assigned_to_expanded: BTreeSet<SessionId> = other_sessions
+            .iter()
+            .filter(|s| {
+                s.workspace_id
+                    .as_ref()
+                    .is_some_and(|wid| self.expanded_workspaces.contains(wid))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+
+        let loose_chats: Vec<&Session> = other_sessions
+            .iter()
+            .copied()
+            .filter(|s| !assigned_to_expanded.contains(&s.id))
+            .collect();
+
+        let kbd_hint = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+
+        v_flex()
+            .w(px(240.))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .py_1()
+            .px_1()
+            .gap_3()
+            .bg(sidebar_bg)
+            // Top header: brand mark + name + chevron | sidebar collapse icon
+            .child(
+                h_flex()
+                    .px_1()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .id("sidebar-brand-menu")
+                            .gap_2()
+                            .px_1()
+                            .py_1()
+                            .items_center()
+                            .rounded(px(8.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(colors.active_bg))
+                            .child(
+                                div()
+                                    .size(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .bg(colors.primary)
+                                    .child(openagent_mark(px(12.), colors.primary_fg)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.fg)
+                                    .child("openagent"),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(12.5))
+                                    .text_color(colors.muted_fg),
+                            )
+                            .on_click(move |_, window, cx| {
+                                if let Some(cb) = &on_settings_brand {
+                                    cb(window, cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-collapse-btn")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.))
+                            .rounded(px(8.))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_color(colors.muted_fg)
+                            .hover(move |s| s.bg(colors.active_bg).text_color(colors.fg))
+                            .child(Icon::new(IconName::PanelLeft).size(px(15.)))
+                            .on_click(move |_, window, cx| {
+                                if let Some(cb) = &on_toggle_sidebar {
+                                    cb(window, cx);
+                                }
+                            }),
+                    ),
+            )
+            // Search input box with shortcut pill
+            .child(
+                h_flex()
+                    .mx_0p5()
+                    .h(px(32.))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(colors.bg)
+                    .border_1()
+                    .border_color(colors.border)
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(14.))
+                            .text_color(colors.muted_fg),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.search_input).appearance(false)),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-search-shortcut")
+                            .px_1()
+                            .py_0p5()
+                            .rounded(px(6.))
+                            .bg(colors.hover_bg)
+                            .text_size(px(10.5))
+                            .text_color(colors.muted_fg)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(colors.active_bg).text_color(colors.fg))
+                            .child(kbd_hint)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(cb) = &on_palette {
+                                    cb(window, cx);
+                                }
+                            }),
+                    ),
+            )
+            // Primary navigation
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(nav_row(
+                        "sidebar-new-session",
+                        IconName::Plus,
+                        colors.muted_fg,
+                        "New chat",
+                        self.active_session.is_none(),
+                        colors,
+                        on_new,
+                    ))
+                    .child(nav_row(
+                        "sidebar-nav-folders",
+                        IconName::Folder,
+                        colors.info,
+                        "Folders",
+                        false,
+                        colors,
+                        on_folder,
+                    ))
+                    .child(nav_row(
+                        "sidebar-nav-integrations",
+                        IconName::LayoutGrid,
+                        colors.muted_fg,
+                        "Integrations",
+                        false,
+                        colors,
+                        on_integrations,
+                    )),
+            )
+            // Local / Cloud segmented toggle
+            .child(
+                h_flex()
+                    .w_full()
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .rounded(px(8.))
+                    .bg(colors.active_bg)
+                    .child(
+                        h_flex()
+                            .id("sidebar-env-local")
+                            .flex_1()
+                            .py_1()
+                            .gap_1()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor(CursorStyle::PointingHand)
+                            .when(!is_cloud, |el| {
+                                el.bg(colors.bg).shadow(card_shadow()).text_color(colors.fg)
+                            })
+                            .when(is_cloud, |el| el.text_color(colors.muted_fg))
+                            .child(
+                                Icon::new(IconName::Laptop)
+                                    .size(px(13.))
+                                    .text_color(colors.success),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Local"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.env_filter = ExecutionEnv::Local;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .id("sidebar-env-cloud")
+                            .flex_1()
+                            .py_1()
+                            .gap_1()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor(CursorStyle::PointingHand)
+                            .when(is_cloud, |el| {
+                                el.bg(colors.bg).shadow(card_shadow()).text_color(colors.fg)
+                            })
+                            .when(!is_cloud, |el| el.text_color(colors.muted_fg))
+                            .child(
+                                Icon::new(IconName::Cloud)
+                                    .size(px(13.))
+                                    .text_color(colors.info),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Cloud"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.env_filter = ExecutionEnv::Cloud;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // Scrollable sections: Pinned, Projects, Chats
             .child(
                 v_flex()
                     .id("sidebar-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
-                    .pb_2()
-                    .gap_3()
-                    // WORKSPACES section
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .px_1p5()
-                                    .py_1()
-                                    .child(
-                                        h_flex()
-                                            .id("sidebar-toggle-workspaces")
-                                            .gap_1()
-                                            .items_center()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.text_color(fg))
-                                            .child(Icon::new(ws_chevron).size(px(12.)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("WORKSPACES"),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.workspaces_expanded = !this.workspaces_expanded;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("sidebar-add-workspace")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .p_1()
-                                            .rounded(px(6.))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                            .child(Icon::new(IconName::FolderPlus).size(px(14.)))
-                                            .on_click(move |_, window, cx| {
-                                                if let Some(cb) = &on_folder_add {
-                                                    cb(window, cx);
-                                                }
-                                            }),
-                                    ),
-                            )
-                            .when(self.workspaces_expanded, |col| {
-                                if self.workspaces.is_empty() {
-                                    let on_folder_empty = on_folder.clone();
+                    .gap_4()
+                    // Pinned section
+                    .when(!pinned_sessions.is_empty(), |scroll| {
+                        scroll.child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .pb_0p5()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.muted_fg)
+                                        .child("Pinned"),
+                                )
+                                .children(
+                                    pinned_sessions
+                                        .into_iter()
+                                        .map(|s| self.render_chat_item(s, false, now_ms, colors, cx)),
+                                ),
+                        )
+                    })
+                    // Projects section
+                    .when(!is_cloud, |scroll| {
+                        scroll.child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_2()
+                                        .pb_0p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(colors.muted_fg)
+                                                .child("Projects"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("sidebar-add-workspace")
+                                                .p_0p5()
+                                                .rounded(px(4.))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .text_color(colors.muted_fg)
+                                                .hover(move |s| {
+                                                    s.bg(colors.active_bg).text_color(colors.fg)
+                                                })
+                                                .child(Icon::new(IconName::Plus).size(px(12.)))
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(cb) = &on_folder_add {
+                                                        cb(window, cx);
+                                                    }
+                                                }),
+                                        ),
+                                )
+                                .when(self.workspaces.is_empty(), |col| {
+                                    let on_empty_add = self.on_open_folder.clone();
                                     col.child(
                                         h_flex()
                                             .id("sidebar-empty-workspace")
                                             .w_full()
-                                            .px_2p5()
-                                            .py_2()
+                                            .h(px(30.))
+                                            .px_2()
                                             .gap_2()
                                             .items_center()
                                             .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(border)
-                                            .border_dashed()
                                             .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.text_color(fg).bg(hover_bg))
-                                            .child(Icon::new(IconName::FolderOpen).size(px(14.)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .child("Open a project folder..."),
-                                            )
+                                            .text_color(colors.muted_fg)
+                                            .hover(move |s| {
+                                                s.bg(colors.active_bg).text_color(colors.fg)
+                                            })
+                                            .child(Icon::new(IconName::FolderPlus).size(px(14.)))
+                                            .child(div().text_size(px(13.)).child("Add folder…"))
                                             .on_click(move |_, window, cx| {
-                                                if let Some(cb) = &on_folder_empty {
+                                                if let Some(cb) = &on_empty_add {
                                                     cb(window, cx);
                                                 }
                                             }),
                                     )
-                                } else {
-                                    let mut list = col.gap_0p5();
-                                    for ws in &self.workspaces {
-                                        let ws_id = ws.id.clone();
-                                        let active = self.active_workspace.as_ref() == Some(&ws.id);
-                                        let cb = on_select_ws.clone();
-                                        list = list.child(
+                                })
+                                .children(self.workspaces.iter().map(|ws| {
+                                    let ws_id = ws.id.clone();
+                                    let ws_id_toggle = ws.id.clone();
+                                    let expanded = self.expanded_workspaces.contains(&ws.id);
+                                    let is_active = self.active_workspace.as_ref() == Some(&ws.id);
+                                    let cb = on_select_ws.clone();
+                                    let folder_icon = if expanded {
+                                        IconName::FolderOpen
+                                    } else {
+                                        IconName::Folder
+                                    };
+                                    let children: Vec<&Session> = other_sessions
+                                        .iter()
+                                        .copied()
+                                        .filter(|s| s.workspace_id.as_ref() == Some(&ws.id))
+                                        .collect();
+                                    let child_count = children.len();
+
+                                    v_flex()
+                                        .gap_0p5()
+                                        .child(
                                             h_flex()
                                                 .id(ElementId::from(format!(
                                                     "workspace-row-{}",
                                                     ws.id.as_str()
                                                 )))
                                                 .w_full()
+                                                .h(px(30.))
                                                 .px_2()
-                                                .py_1p5()
                                                 .gap_2()
                                                 .items_center()
                                                 .rounded(px(8.))
                                                 .cursor(CursorStyle::PointingHand)
-                                                .when(active, |r| {
-                                                    r.bg(sidebar_bg).text_color(fg)
-                                                })
-                                                .when(!active, |r| r.text_color(muted_fg))
-                                                .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                                .text_color(colors.fg)
+                                                .hover(move |s| s.bg(colors.active_bg))
                                                 .child(
-                                                    Icon::new(IconName::FolderOpen)
-                                                        .size(px(14.))
-                                                        .text_color(if active {
-                                                            fg
-                                                        } else {
-                                                            muted_fg
-                                                        }),
+                                                    Icon::new(folder_icon)
+                                                        .size(px(14.5))
+                                                        .flex_shrink_0()
+                                                        .text_color(colors.info),
                                                 )
                                                 .child(
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .text_size(px(12.))
-                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_size(px(13.))
+                                                        .font_weight(if is_active {
+                                                            FontWeight::MEDIUM
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
                                                         .overflow_hidden()
                                                         .text_ellipsis()
                                                         .child(ws.name.clone()),
                                                 )
-                                                .when_some(ws.default_branch.clone(), |r, branch| {
-                                                    r.child(
-                                                        h_flex()
-                                                            .gap_0p5()
-                                                            .items_center()
-                                                            .text_color(muted_fg)
-                                                            .child(
-                                                                Icon::new(IconName::GitBranch)
-                                                                    .size(px(11.)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(10.))
-                                                                    .child(branch),
-                                                            ),
-                                                    )
-                                                })
-                                                .on_click(move |_, window, cx| {
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(colors.muted_fg)
+                                                        .child(child_count.to_string()),
+                                                )
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if !this
+                                                        .expanded_workspaces
+                                                        .remove(&ws_id_toggle)
+                                                    {
+                                                        this.expanded_workspaces
+                                                            .insert(ws_id_toggle.clone());
+                                                    }
                                                     if let Some(handler) = &cb {
                                                         handler(&ws_id, window, cx);
                                                     }
-                                                }),
-                                        );
-                                    }
-                                    list
-                                }
-                            }),
-                    )
-                    // SESSIONS section
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .when(expanded && !children.is_empty(), |sub| {
+                                            sub.child(
+                                                v_flex()
+                                                    .ml(px(15.))
+                                                    .pl_2p5()
+                                                    .border_l_1()
+                                                    .border_color(colors.border)
+                                                    .gap_0p5()
+                                                    .children(children.into_iter().map(|s| {
+                                                        self.render_chat_item(
+                                                            s, true, now_ms, colors, cx,
+                                                        )
+                                                    })),
+                                            )
+                                        })
+                                })),
+                        )
+                    })
+                    // Chats section
                     .child(
                         v_flex()
-                            .gap_1()
+                            .gap_0p5()
                             .child(
                                 h_flex()
                                     .justify_between()
                                     .items_center()
-                                    .px_1p5()
-                                    .py_1()
+                                    .px_2()
+                                    .pb_0p5()
                                     .child(
                                         div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(muted_fg)
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors.muted_fg)
                                             .child(if self.show_archived {
-                                                "ARCHIVED"
+                                                "Archived"
                                             } else {
-                                                "SESSIONS"
+                                                "Chats"
                                             }),
                                     )
                                     .child(
                                         div()
                                             .id("sidebar-toggle-archived")
                                             .text_size(px(11.))
-                                            .text_color(muted_fg)
+                                            .text_color(colors.muted_fg)
                                             .cursor(CursorStyle::PointingHand)
-                                            .hover(move |s| s.text_color(fg))
+                                            .hover(move |s| s.text_color(colors.fg))
                                             .child(if self.show_archived {
                                                 "Active"
                                             } else {
@@ -1096,124 +1613,50 @@ impl Render for SidebarView {
                                             })),
                                     ),
                             )
-                            .when(filtered.is_empty(), |col| {
+                            .when(loose_chats.is_empty(), |col| {
                                 col.child(
-                                    div()
+                                    v_flex()
                                         .w_full()
-                                        .px_2p5()
-                                        .py_4()
-                                        .text_center()
-                                        .text_size(px(12.))
-                                        .text_color(muted_fg)
-                                        .child(if self.show_archived {
-                                            "No archived sessions."
-                                        } else {
-                                            "No sessions yet. Start coding above!"
+                                        .px_2()
+                                        .py_2()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(colors.muted_fg)
+                                                .child(if is_cloud {
+                                                    "Cloud sessions aren't configured yet."
+                                                } else if self.show_archived {
+                                                    "No archived chats."
+                                                } else {
+                                                    "No chats yet."
+                                                }),
+                                        )
+                                        .when(is_cloud, |v| {
+                                            v.child(
+                                                div()
+                                                    .id("sidebar-back-to-local")
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(colors.info)
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .child("Switch to Local")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.env_filter = ExecutionEnv::Local;
+                                                        cx.notify();
+                                                    })),
+                                            )
                                         }),
                                 )
                             })
-                            .children(filtered.into_iter().map(|session| {
-                                self.render_session_row(session, row_colors, cx)
-                            })),
-                    ),
-            )
-            // Bottom footer: KeyRound provider status + Settings & Keyboard icon
-            .child(
-                v_flex()
-                    .p_2p5()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .id("sidebar-provider-status")
-                            .w_full()
-                            .px_3()
-                            .py_1p5()
-                            .justify_between()
-                            .items_center()
-                            .rounded_full()
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(IconName::KeyRound)
-                                            .size(px(14.))
-                                            .text_color(fg),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(muted_fg)
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(self.provider_label.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .flex_shrink_0()
-                                    .bg(if self.provider_connected { fg } else { border }),
-                            )
-                            .on_click(move |_, window, cx| {
-                                if let Some(cb) = &on_providers {
-                                    cb(window, cx);
-                                }
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                h_flex()
-                                    .id("sidebar-settings")
-                                    .flex_1()
-                                    .px_3()
-                                    .py_1p5()
-                                    .gap_2()
-                                    .items_center()
-                                    .rounded_full()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .text_color(muted_fg)
-                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                    .child(Icon::new(IconName::Settings).size(px(14.)))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("Settings"),
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(cb) = &on_settings {
-                                            cb(window, cx);
-                                        }
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("sidebar-shortcuts")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .p_1p5()
-                                    .rounded_full()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .text_color(muted_fg)
-                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                    .child(Icon::new(IconName::Keyboard).size(px(14.)))
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(cb) = &on_shortcuts {
-                                            cb(window, cx);
-                                        }
-                                    }),
+                            .children(
+                                loose_chats
+                                    .into_iter()
+                                    .map(|s| self.render_chat_item(s, false, now_ms, colors, cx)),
                             ),
                     ),
             )
+            // Bottom status card + profile row
+            .child(self.render_bottom_cards(colors, cx))
     }
 }

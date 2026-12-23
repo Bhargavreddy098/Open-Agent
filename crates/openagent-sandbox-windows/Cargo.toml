@@ -1,0 +1,42 @@
+[package]
+name = "openagent-sandbox-windows"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Audited Win32 leaf crate providing AppContainer sandboxing, Job Object cleanup, and CurrentUser DPAPI decryption."
+
+# Intentionally does NOT inherit [workspace.lints]: this is the single audited
+# Win32 FFI leaf crate exempted from `unsafe_code = "forbid"` per
+# docs/refactor-plan.md Phase 2 and spikes/sandbox-windows/README.md.
+# All unsafe blocks remain confined to this crate with explicit `// SAFETY:` proofs.
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Isolation",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Storage_FileSystem",
+] }

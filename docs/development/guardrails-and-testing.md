@@ -4,7 +4,7 @@ Reference for workspace lint configuration, automated structural checks under `s
 
 ## Running verification
 
-Run these commands from `d:\craft\claude-code-desktop`:
+Run these commands from `d:\craft\code-desktop`:
 
 ```powershell
 cargo fmt --all -- --check
@@ -40,7 +40,7 @@ Use `-j 1` (or `-j 2`) on Windows machines with limited paging file space; linki
 	- Relative markdown links `[text](target)` whose path (after stripping `#anchor` / `?query` and decoding `%20`) does not resolve to an existing file or directory relative to the doc. `http(s)://`, `mailto:`, other schemes, and pure `#anchors` are skipped.
 	- Symbol table violations in [`scripts/guardrails/doc-symbols.json`](../../scripts/guardrails/doc-symbols.json), an explicit list of `{ "doc", "symbol", "source" }` entries asserting that a doc references a symbol defined in that source file. The check fails closed when the doc or source file is missing, when the source has no `fn`/`struct`/`enum`/`trait`/`const`/`static`/`type`/`mod`/`macro_rules!` definition or `pub use` re-export of the symbol, or when the doc no longer mentions the symbol. Add or update entries in the same change that moves a symbol or rewrites its doc.
 	- Known-stale hardcoded count phrases (the file, line, and test counts removed from these docs) returning to any scanned doc. `pendingCountCleanup` in `doc-check.mjs` is an empty, shrink-only escape hatch; an entry with no remaining stale phrase is an error.
-5. **`feature-io-check.mjs`.** Scans `features/**/*.rs` for direct I/O, process, and network usage: `std::fs`, `std::process`, `Command::new`, `std::net`, `TcpStream`, `UdpSocket`, `reqwest::`, `hyper::`, `ureq::`. Current usage is recorded exactly in [`scripts/guardrails/feature-io-grandfather.json`](../../scripts/guardrails/feature-io-grandfather.json) (`{ "<file>": { "<pattern>": <count> } }`). A file not listed with any hit fails; a listed count above the recorded count fails as new usage; a count below the recorded count fails so the entry is lowered or removed in the same change; zero counts, unknown patterns, and entries for missing files or files with no hits fail. The list only shrinks: route new feature work through `openagent-runtime` callbacks instead. The remaining grandfathered file is `features/chat/src/chat_view.rs` (one `std::fs::metadata` stat for attached-file sizes). The inspector's former direct `std::fs` / `Command::new("powershell.exe")` / `Command::new("sh")` usage was removed in the P0 safety tranche and now routes through `openagent-runtime::shell_exec` callbacks wired in `apps/desktop/src/app.rs`.
+5. **`feature-io-check.mjs`.** Scans `features/**/*.rs` for direct I/O, process, and network usage: `std::fs`, `std::process`, `Command::new`, `std::net`, `TcpStream`, `UdpSocket`, `reqwest::`, `hyper::`, `ureq::`. Current usage is recorded exactly in [`scripts/guardrails/feature-io-grandfather.json`](../../scripts/guardrails/feature-io-grandfather.json) (`{ "<file>": { "<pattern>": <count> } }`). A file not listed with any hit fails; a listed count above the recorded count fails as new usage; a count below the recorded count fails so the entry is lowered or removed in the same change; zero counts, unknown patterns, and entries for missing files or files with no hits fail. The list only shrinks: route new feature work through `openagent-runtime` callbacks instead. The grandfather file is now empty (`{}`): the last entry, the `features/chat/src/chat_view.rs` `std::fs::metadata` stat for attached-file sizes, was replaced by the `set_on_file_size` callback port wired to `openagent_runtime::shell_exec::file_size_bytes`. The inspector's former direct `std::fs` / `Command::new("powershell.exe")` / `Command::new("sh")` usage was removed earlier and routes through `openagent-runtime::shell_exec` callbacks wired in `apps/desktop/src/app.rs`.
 
 ## Test inventory
 
@@ -58,7 +58,7 @@ Every test is an inline `#[test]` function in the file listed; count them with t
 | `crates/openagent-runtime/src/openai_plugins.rs` | OpenAI `marketplace.json` + `.codex-plugin/plugin.json` overlay parsing |
 | `crates/openagent-runtime/src/plugin_catalog.rs` | 11-category catalog integrity, prerequisite binary/secret detection |
 | `crates/openagent-runtime/src/plugins.rs` | Plugin ID validation, local install/toggle/update/remove round-trip, Claude `.mcp.json` manifest |
-| `crates/openagent-runtime/src/secrets.rs` | Redacted `Debug`, short-prefix non-early-break, multi-vendor/Bearer redaction, 64 KiB exact-value perf, scoped DPAPI atomic round-trip |
+| `crates/openagent-runtime/src/secrets.rs` | Redacted `Debug`, short-prefix non-early-break, multi-vendor/Bearer redaction, 64 KiB exact-value perf, session-only fallback with explicit save errors, keychain round-trip when a keychain is available |
 | `crates/openagent-runtime/src/skills.rs` | CRLF + full Agent Skills fields, resource read/traversal block, bounded progressive catalog, 6 bundled gap-fill skills |
 | `crates/openagent-runtime/src/store.rs` | Session ID validation, atomic writes, corrupt store backup, deletion traversal guard, startup reconciliation, legacy extension compatibility |
 | `crates/openagent-runtime/src/telemetry.rs` | Env-filter config parsing, redaction registry scrubbing, log writer buffering, crash-report redaction and write, diagnostics copy/truncation budgets |

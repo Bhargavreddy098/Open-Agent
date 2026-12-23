@@ -119,5 +119,5 @@ The `secrets` filter runs the `SecretStore` tests, including `redact_known_secre
 
 ## Related reading
 
-- [`../runtime/persistence-and-security.md`](../runtime/persistence-and-security.md) for `SecretStore`, DPAPI, and atomic writes.
+- [`../runtime/persistence-and-security.md`](../runtime/persistence-and-security.md) for `SecretStore`, the OS keychain backend, and atomic writes.
 - [`../known-gaps.md`](../known-gaps.md) for current limitations such as the empty recovery transaction list.

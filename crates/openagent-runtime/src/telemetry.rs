@@ -30,11 +30,11 @@ pub const LOG_FILE_PREFIX: &str = "openagent.log";
 pub const CRASH_DIR_NAME: &str = "crashes";
 /// Name of the directory under the data directory that holds diagnostics exports.
 pub const DIAGNOSTICS_DIR_NAME: &str = "diagnostics";
-/// Current persisted store format version reported in crash reports and diagnostics.
+/// Fallback persisted store format version reported in crash reports and diagnostics.
 ///
-/// `store.json` carries no explicit version field yet; Phase 4 of the refactor
-/// plan introduces versioned migrations, at which point this constant follows
-/// the migration schema version.
+/// `store.json` carries no explicit version field; [`crate::db::APP_SCHEMA_VERSION`]
+/// is the live `SQLite` schema version registered at startup via
+/// [`set_crash_schema_version`].
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 /// Maximum bytes copied from a single log file into a diagnostics bundle.
 pub const MAX_DIAGNOSTICS_LOG_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -48,6 +48,49 @@ const ENV_LOG_LEVEL: &str = "OPENAGENT_LOG_LEVEL";
 static INSTALLED: OnceLock<InstalledTelemetry> = OnceLock::new();
 static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static REPORT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct CrashContext {
+    schema_version: Option<u32>,
+    active_recovery_transactions: Vec<String>,
+}
+
+fn crash_context() -> &'static Mutex<CrashContext> {
+    static CONTEXT: OnceLock<Mutex<CrashContext>> = OnceLock::new();
+    CONTEXT.get_or_init(|| Mutex::new(CrashContext::default()))
+}
+
+fn lock_crash_context() -> std::sync::MutexGuard<'static, CrashContext> {
+    match crash_context().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Registers the live `SQLite` schema version (for example [`crate::db::APP_SCHEMA_VERSION`])
+/// reported by the panic hook and by [`export_diagnostics`] when callers pass `0`.
+pub fn set_crash_schema_version(version: u32) {
+    lock_crash_context().schema_version = Some(version);
+}
+
+/// Returns the registered live `SQLite` schema version, if one has been set.
+#[must_use]
+pub fn crash_schema_version() -> Option<u32> {
+    lock_crash_context().schema_version
+}
+
+/// Stores the active recovery transaction IDs for panic-hook crash reports and
+/// [`export_diagnostics`], redacting each ID before retention.
+pub fn set_active_recovery_transactions(txn_ids: Vec<String>) {
+    let redacted = txn_ids.into_iter().map(|id| redact_for_log(&id)).collect();
+    lock_crash_context().active_recovery_transactions = redacted;
+}
+
+/// Returns a cloned snapshot of the registered active recovery transaction IDs.
+#[must_use]
+pub fn active_recovery_transactions() -> Vec<String> {
+    lock_crash_context().active_recovery_transactions.clone()
+}
 
 /// Configuration for [`init_telemetry`].
 #[derive(Clone, Debug)]
@@ -331,7 +374,7 @@ pub struct CrashDetails {
     pub location: Option<String>,
     /// Backtrace text captured in the panic hook, when available.
     pub backtrace: Option<String>,
-    /// Active recovery transaction IDs; empty until Phase 4 lands database recovery.
+    /// Active recovery transaction IDs captured via [`set_active_recovery_transactions`].
     pub active_recovery_transactions: Vec<String>,
 }
 
@@ -343,7 +386,7 @@ pub struct CrashReport {
     pub generated_at_ms: u64,
     /// Application version reported by the binary.
     pub app_version: String,
-    /// Persisted store format version ([`CURRENT_SCHEMA_VERSION`]).
+    /// Live `SQLite` schema version (from [`set_crash_schema_version`]) or fallback ([`CURRENT_SCHEMA_VERSION`]).
     pub schema_version: u32,
     /// Process ID that panicked.
     pub process_id: u32,
@@ -355,16 +398,17 @@ pub struct CrashReport {
     pub backtrace: Option<String>,
     /// Newest log file path, or the log directory when no file exists yet.
     pub log_path: Option<String>,
-    /// Active recovery transaction IDs; always empty until Phase 4 lands recovery.
+    /// Redacted active recovery transaction IDs captured at crash time.
     pub active_recovery_transactions: Vec<String>,
 }
 
 /// Installs a panic hook that writes a redacted crash report and chains the previous hook.
 ///
 /// Installs at most once per process; later calls are ignored. The crash report
-/// records the application version, schema version, panic message/location,
-/// backtrace text when available, the current log path, and active recovery
-/// transaction IDs (empty until Phase 4).
+/// records the application version, live schema version (from
+/// [`crash_schema_version`], falling back to `schema_version`), panic
+/// message/location, backtrace text when available, the current log path, and
+/// active recovery transaction IDs from [`active_recovery_transactions`].
 pub fn install_panic_hook(data_dir: &Path, app_version: &str, schema_version: u32) {
     if PANIC_HOOK_INSTALLED.swap(true, Ordering::SeqCst) {
         return;
@@ -373,6 +417,7 @@ pub fn install_panic_hook(data_dir: &Path, app_version: &str, schema_version: u3
     let app_version = app_version.to_owned();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let live_schema_version = crash_schema_version().unwrap_or(schema_version);
         let details = CrashDetails {
             message: panic_payload_text(info),
             location: info.location().map(|location| {
@@ -384,9 +429,9 @@ pub fn install_panic_hook(data_dir: &Path, app_version: &str, schema_version: u3
                 )
             }),
             backtrace: Some(std::backtrace::Backtrace::force_capture().to_string()),
-            active_recovery_transactions: Vec::new(),
+            active_recovery_transactions: active_recovery_transactions(),
         };
-        let _ = write_crash_report(&data_dir, &app_version, schema_version, &details);
+        let _ = write_crash_report(&data_dir, &app_version, live_schema_version, &details);
         previous(info);
     }));
 }
@@ -481,7 +526,8 @@ pub struct DiagnosticsInput {
     /// The store is still JSON in Phase 0; Phase 4 replaces this with SQLite
     /// `PRAGMA integrity_check` output.
     pub database_integrity: String,
-    /// Active recovery transaction IDs; empty until Phase 4 lands recovery.
+    /// Active recovery transaction IDs; when empty, [`export_diagnostics`] falls
+    /// back to [`active_recovery_transactions`].
     pub active_recovery_transactions: Vec<String>,
     /// Optional log directory override; defaults to `<data_dir>/logs`.
     pub log_dir: Option<PathBuf>,
@@ -587,10 +633,27 @@ pub fn export_diagnostics(data_dir: &Path, input: &DiagnosticsInput) -> Result<P
         .clone()
         .unwrap_or_else(|| data_dir.join(LOG_DIR_NAME));
     let (copied_logs, skipped_logs) = copy_redacted_logs(&log_dir, &bundle.join("logs"))?;
+    let schema_version = if input.schema_version == 0 {
+        crash_schema_version().unwrap_or(CURRENT_SCHEMA_VERSION)
+    } else {
+        input.schema_version
+    };
+    let recovery_txns: Vec<String> = if input.active_recovery_transactions.is_empty() {
+        active_recovery_transactions()
+            .into_iter()
+            .map(|id| redact_for_log(&id))
+            .collect()
+    } else {
+        input
+            .active_recovery_transactions
+            .iter()
+            .map(|id| redact_for_log(id))
+            .collect()
+    };
     let report = DiagnosticsReport {
         generated_at_ms: now_ms(),
         app_version: redact_for_log(&input.app_version),
-        schema_version: input.schema_version,
+        schema_version,
         process_id: std::process::id(),
         log_dir: redact_for_log(&log_dir.display().to_string()),
         log_path: newest_log_file(&log_dir).map(|path| redact_for_log(&path.display().to_string())),
@@ -604,11 +667,7 @@ pub fn export_diagnostics(data_dir: &Path, input: &DiagnosticsInput) -> Result<P
                 detail: probe.detail.as_deref().map(redact_for_log),
             })
             .collect(),
-        active_recovery_transactions: input
-            .active_recovery_transactions
-            .iter()
-            .map(|id| redact_for_log(id))
-            .collect(),
+        active_recovery_transactions: recovery_txns,
         copied_logs,
         skipped_logs,
     };
@@ -971,6 +1030,84 @@ mod tests {
             std::fs::metadata(bundle.join("logs").join(log_name)).map_err(|err| err.to_string())?;
         assert!(copied.len() <= MAX_DIAGNOSTICS_LOG_FILE_BYTES);
         assert!(copied.len() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    struct CrashContextRestore {
+        schema_version: Option<u32>,
+        active_recovery_transactions: Vec<String>,
+    }
+
+    impl CrashContextRestore {
+        fn capture() -> Self {
+            let guard = lock_crash_context();
+            Self {
+                schema_version: guard.schema_version,
+                active_recovery_transactions: guard.active_recovery_transactions.clone(),
+            }
+        }
+    }
+
+    impl Drop for CrashContextRestore {
+        fn drop(&mut self) {
+            let mut guard = lock_crash_context();
+            guard.schema_version = self.schema_version;
+            guard.active_recovery_transactions =
+                std::mem::take(&mut self.active_recovery_transactions);
+        }
+    }
+
+    #[test]
+    fn telemetry_crash_report_uses_registered_schema_and_recovery_txns() -> Result<(), String> {
+        let _restore = CrashContextRestore::capture();
+        let dir = temp_dir("crash-live-context")?;
+        let secret = "recovery-txn-canary-7412";
+        register_redaction_value(secret);
+
+        let live_schema = crate::db::APP_SCHEMA_VERSION;
+        set_crash_schema_version(live_schema);
+        set_active_recovery_transactions(vec![
+            "txn-live-001".to_owned(),
+            format!("txn-secret-{secret}"),
+        ]);
+
+        assert_eq!(crash_schema_version(), Some(live_schema));
+        let txns = active_recovery_transactions();
+        assert_eq!(txns.len(), 2);
+        assert_eq!(txns[0], "txn-live-001");
+        assert!(txns[1].contains("[REDACTED]"));
+        assert!(!txns[1].contains(secret), "secret leaked into snapshot");
+
+        let details = CrashDetails {
+            message: "panic with live context".to_owned(),
+            location: Some("src/lib.rs:10:1".to_owned()),
+            backtrace: None,
+            active_recovery_transactions: txns,
+        };
+        let crash_path = write_crash_report(
+            &dir,
+            "2.0.0",
+            crash_schema_version().unwrap_or(CURRENT_SCHEMA_VERSION),
+            &details,
+        )?;
+        let crash_raw = std::fs::read_to_string(&crash_path).map_err(|err| err.to_string())?;
+        assert!(crash_raw.contains(&format!("\"schemaVersion\": {live_schema}")));
+        assert!(crash_raw.contains("\"txn-live-001\""));
+        assert!(crash_raw.contains("[REDACTED]"));
+        assert!(!crash_raw.contains(secret), "secret leaked into crash JSON");
+
+        let bundle = export_diagnostics(&dir, &DiagnosticsInput::new("2.0.0", 0))?;
+        let report_raw =
+            std::fs::read_to_string(bundle.join("report.json")).map_err(|err| err.to_string())?;
+        assert!(report_raw.contains(&format!("\"schemaVersion\": {live_schema}")));
+        assert!(report_raw.contains("\"txn-live-001\""));
+        assert!(report_raw.contains("[REDACTED]"));
+        assert!(
+            !report_raw.contains(secret),
+            "secret leaked into diagnostics report"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

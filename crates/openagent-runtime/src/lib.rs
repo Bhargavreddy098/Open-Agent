@@ -15,11 +15,22 @@ mod skills;
 mod store;
 mod tools;
 
+pub mod attempt;
+pub mod billing;
+pub mod db;
+pub mod gateway;
+pub mod harness;
 pub mod instructions;
+pub mod lease;
 pub mod policy;
+pub mod process_service;
+pub mod recovery;
+pub mod review;
 pub mod shell_exec;
 pub mod telemetry;
+pub mod terminal;
 pub mod trust;
+pub mod update;
 pub mod workspace_fs;
 
 pub use agent::{
@@ -59,7 +70,8 @@ pub use plugins::{
     set_plugin_enabled, update_plugin, validate_plugin_id,
 };
 pub use secrets::{
-    SecretStore, mask_secret, redact_secrets, redact_with_values, scoped_secret_key,
+    SecretStore, dev_env_file_path, load_dev_env_file, mask_secret, parse_dotenv_entries,
+    redact_secrets, redact_with_values, scoped_secret_key,
 };
 pub use skills::{
     MAX_LOADED_SKILL_CHARS, MAX_PER_SKILL_CHARS, MAX_SKILLS_CATALOG_CHARS,

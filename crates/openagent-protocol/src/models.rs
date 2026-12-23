@@ -5,6 +5,8 @@ use crate::ids::{
     AutomationId, CheckpointId, HookId, MessageId, PermissionId, ProviderId, SessionId, SubagentId,
     ToolCallId, WorkspaceId,
 };
+use crate::messages::ApiKind;
+use crate::policy::{ContentOrigin, PolicyGeneration};
 use crate::settings::{AppSettings, EffortLevel, PermissionMode};
 use crate::stream::AgentExecutionState;
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,9 @@ pub enum AuthHeaderMode {
     /// Anthropic-style `x-api-key`.
     #[serde(rename = "x-api-key")]
     ApiKeyHeader,
+    /// Google-style `x-goog-api-key` header used by Gemini.
+    #[serde(rename = "x-goog-api-key")]
+    GoogleApiKeyHeader,
     /// No authorization header.
     #[serde(rename = "none")]
     None,
@@ -147,6 +152,60 @@ pub enum PermissionDecision {
     AllowAlways,
     /// Reject the invocation.
     Deny,
+}
+
+/// One approval decision sent back for a permission request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionResponse {
+    /// Decision chosen by the user.
+    pub decision: PermissionDecision,
+    /// Policy generation carried by the approval request this answers; a
+    /// mismatch against the active generation is rejected as stale.
+    #[serde(default)]
+    pub policy_generation: Option<PolicyGeneration>,
+    /// `true` only for a decision explicitly confirmed by the user in the UI.
+    /// `AllowAlways` may persist a permanent rule only when this is set.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+impl PermissionResponse {
+    /// Builds a response that is not confirmed for permanent persistence.
+    #[must_use]
+    pub const fn new(
+        decision: PermissionDecision,
+        policy_generation: Option<PolicyGeneration>,
+    ) -> Self {
+        Self {
+            decision,
+            policy_generation,
+            confirmed: false,
+        }
+    }
+
+    /// Builds a response the user explicitly confirmed in the UI.
+    #[must_use]
+    pub const fn confirmed(
+        decision: PermissionDecision,
+        policy_generation: Option<PolicyGeneration>,
+    ) -> Self {
+        Self {
+            decision,
+            policy_generation,
+            confirmed: true,
+        }
+    }
+
+    /// Alias of [`PermissionResponse::confirmed`] that avoids shadowing the
+    /// `confirmed` field name at call sites.
+    #[must_use]
+    pub const fn user_confirmed(
+        decision: PermissionDecision,
+        policy_generation: Option<PolicyGeneration>,
+    ) -> Self {
+        Self::confirmed(decision, policy_generation)
+    }
 }
 
 /// Transport protocol for an MCP server.
@@ -343,6 +402,9 @@ pub struct Session {
     /// Selected model identifier.
     #[serde(default)]
     pub model: String,
+    /// Stable provider owning the active model, when one is recorded.
+    #[serde(default)]
+    pub provider_id: Option<ProviderId>,
     /// Permission mode active in this session.
     #[serde(default)]
     pub permission_mode: PermissionMode,
@@ -578,6 +640,55 @@ pub struct PermissionRequest {
     /// Suggested permanent allow rule pattern.
     #[serde(default)]
     pub suggested_rule: String,
+    /// Provenance of the content or action that raised the permission request.
+    #[serde(default)]
+    pub origin: Option<ContentOrigin>,
+    /// Absolute working directory the approved operation will run in.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Generation of the effective policy the request was decided under.
+    #[serde(default)]
+    pub policy_generation: Option<PolicyGeneration>,
+    /// Human-readable effective sandbox label for this request.
+    #[serde(default)]
+    pub effective_sandbox: Option<String>,
+    /// Identifier of the run requesting approval.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Ordered subagent run or role identifiers when the request originates inside a subagent.
+    #[serde(default)]
+    pub subagent_chain: Vec<String>,
+}
+
+/// Source of a provider's active credential (never contains raw secret text).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CredentialSource {
+    /// Stored in the OS keychain (`keyring`).
+    Keychain,
+    /// Loaded from an explicit environment variable (e.g. `BIFROST_VIRTUAL_KEY`).
+    Env {
+        /// Environment variable name providing the credential.
+        var_name: String,
+    },
+    /// Held in session-only memory because the OS keychain is unavailable.
+    SessionMemory,
+    /// No credential is currently configured.
+    #[default]
+    None,
+}
+
+impl CredentialSource {
+    /// Returns a concise, secret-free label for display in Settings.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Keychain => "OS keychain".to_owned(),
+            Self::Env { var_name } => format!("Env: {var_name}"),
+            Self::SessionMemory => "Session memory".to_owned(),
+            Self::None => "Not configured".to_owned(),
+        }
+    }
 }
 
 /// Masked provider connection returned by the backend (never contains raw keys).
@@ -590,18 +701,28 @@ pub struct ProviderConnection {
     pub name: String,
     /// OpenAI-compatible base URL.
     pub base_url: String,
+    /// Wire API family used when contacting this provider.
+    #[serde(default)]
+    pub api_kind: ApiKind,
+    /// Optional preset label used to render provider-specific defaults (for
+    /// example `Bifrost Local`, `OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_preset: Option<String>,
     /// Auth header mode.
     #[serde(default)]
     pub auth_header_mode: AuthHeaderMode,
     /// Whether the provider is enabled.
     #[serde(default)]
     pub enabled: bool,
-    /// Whether a secret key is stored in the OS keychain.
+    /// Whether a secret key is stored in the OS keychain or matched env var.
     #[serde(default)]
     pub has_api_key: bool,
     /// Masked representation of the stored key.
     #[serde(default)]
     pub masked_api_key: Option<String>,
+    /// Where the active credential comes from (never contains raw secret text).
+    #[serde(default)]
+    pub credential_source: CredentialSource,
 }
 
 /// Payload sent when adding or updating a provider connection.
@@ -610,6 +731,12 @@ pub struct ProviderConnection {
 pub struct ProviderSaveRequest {
     name: String,
     base_url: String,
+    /// Wire API family used when contacting this provider.
+    #[serde(default)]
+    pub api_kind: ApiKind,
+    /// Optional preset label used to render provider-specific defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_key: Option<String>,
     auth_header_mode: AuthHeaderMode,
@@ -620,14 +747,24 @@ impl ProviderSaveRequest {
     pub fn new(
         name: impl Into<String>,
         base_url: impl Into<String>,
+        api_kind: ApiKind,
         auth_header_mode: AuthHeaderMode,
     ) -> Self {
         Self {
             name: name.into(),
             base_url: base_url.into(),
+            api_kind,
+            provider_preset: None,
             api_key: None,
             auth_header_mode,
         }
+    }
+
+    /// Attaches an optional preset label (for example `Bifrost Local`).
+    #[must_use]
+    pub fn with_provider_preset(mut self, preset: impl Into<String>) -> Self {
+        self.provider_preset = Some(preset.into());
+        self
     }
 
     /// Attaches an API key that will be redacted in [`fmt::Debug`].
@@ -649,6 +786,26 @@ impl ProviderSaveRequest {
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
+
+    /// Returns the wire API family.
+    pub const fn api_kind(&self) -> ApiKind {
+        self.api_kind
+    }
+
+    /// Returns the optional preset label.
+    pub fn provider_preset(&self) -> Option<&str> {
+        self.provider_preset.as_deref()
+    }
+
+    /// Returns the raw API key, when supplied.
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+
+    /// Returns the explicit authentication header mode.
+    pub const fn auth_header_mode(&self) -> AuthHeaderMode {
+        self.auth_header_mode
+    }
 }
 
 impl fmt::Debug for ProviderSaveRequest {
@@ -656,9 +813,180 @@ impl fmt::Debug for ProviderSaveRequest {
         f.debug_struct("ProviderSaveRequest")
             .field("name", &self.name)
             .field("base_url", &self.base_url)
+            .field("api_kind", &self.api_kind)
+            .field("provider_preset", &self.provider_preset)
             .field("api_key", &self.api_key.as_ref().map(|_| "***"))
             .field("auth_header_mode", &self.auth_header_mode)
             .finish()
+    }
+}
+
+/// Model capability flags derived from discovery metadata and conservative
+/// provider heuristics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilities {
+    /// Whether SSE streaming responses are supported.
+    #[serde(default = "default_cap_true")]
+    pub streaming: bool,
+    /// Whether function/tool calling is supported.
+    #[serde(default = "default_cap_true")]
+    pub tools: bool,
+    /// Whether the provider supports `parallel_tool_calls`.
+    #[serde(default)]
+    pub parallel_tool_calls: bool,
+    /// Whether reasoning/thinking traces are supported.
+    #[serde(default)]
+    pub reasoning: bool,
+    /// Whether image/vision input blocks are accepted.
+    #[serde(default)]
+    pub vision_input: bool,
+    /// Whether explicit prompt caching markers are supported.
+    #[serde(default)]
+    pub prompt_caching: bool,
+    /// Whether `stream_options.include_usage` is accepted on Chat Completions.
+    #[serde(default)]
+    pub stream_usage: bool,
+    /// Whether `temperature` is accepted by the model.
+    #[serde(default = "default_cap_true")]
+    pub supports_temperature: bool,
+    /// Whether `top_p` is accepted by the model.
+    #[serde(default = "default_cap_true")]
+    pub supports_top_p: bool,
+    /// Whether custom stop sequences are accepted by the model.
+    #[serde(default = "default_cap_true")]
+    pub supports_stop: bool,
+}
+
+const fn default_cap_true() -> bool {
+    true
+}
+
+impl Default for ModelCapabilities {
+    fn default() -> Self {
+        Self {
+            streaming: true,
+            tools: true,
+            parallel_tool_calls: false,
+            reasoning: false,
+            vision_input: false,
+            prompt_caching: false,
+            stream_usage: false,
+            supports_temperature: true,
+            supports_top_p: true,
+            supports_stop: true,
+        }
+    }
+}
+
+impl ModelCapabilities {
+    /// Derives conservative capability defaults from wire API family and model ID.
+    pub fn conservative_for(api_kind: ApiKind, model_id: &str) -> Self {
+        let lower = model_id.to_lowercase();
+        let is_o_series = lower.starts_with("o1")
+            || lower.starts_with("o3")
+            || lower.starts_with("o4")
+            || lower.contains("/o1")
+            || lower.contains("/o3")
+            || lower.contains("/o4");
+        let is_reasoning = is_o_series
+            || lower.contains("deepseek-r1")
+            || lower.contains("reasoning")
+            || lower.contains("thinking")
+            || lower.contains("claude-3-7")
+            || lower.contains("claude-sonnet-4")
+            || lower.contains("claude-opus-4")
+            || lower.contains("gemini-2.5");
+        let is_vision = lower.contains("gpt-4o")
+            || lower.contains("gpt-4.1")
+            || lower.contains("gpt-5")
+            || lower.contains("claude-3")
+            || lower.contains("claude-sonnet-4")
+            || lower.contains("claude-opus-4")
+            || lower.contains("gemini");
+
+        match api_kind {
+            ApiKind::AnthropicMessages => Self {
+                streaming: true,
+                tools: true,
+                parallel_tool_calls: false,
+                reasoning: is_reasoning,
+                vision_input: is_vision,
+                prompt_caching: true,
+                stream_usage: false,
+                supports_temperature: !is_reasoning,
+                supports_top_p: !is_reasoning,
+                supports_stop: true,
+            },
+            ApiKind::OpenAiResponses => Self {
+                streaming: true,
+                tools: true,
+                parallel_tool_calls: !is_o_series,
+                reasoning: is_reasoning,
+                vision_input: is_vision,
+                prompt_caching: false,
+                stream_usage: false,
+                supports_temperature: !is_o_series,
+                supports_top_p: !is_o_series,
+                supports_stop: false,
+            },
+            ApiKind::GeminiGenerateContent => Self {
+                streaming: true,
+                tools: true,
+                parallel_tool_calls: false,
+                reasoning: is_reasoning,
+                vision_input: true,
+                prompt_caching: false,
+                stream_usage: false,
+                supports_temperature: true,
+                supports_top_p: true,
+                supports_stop: true,
+            },
+            ApiKind::OpenAiChatCompletions => Self {
+                streaming: true,
+                tools: true,
+                parallel_tool_calls: !is_o_series && !lower.contains("deepseek-r1"),
+                reasoning: is_reasoning,
+                vision_input: is_vision,
+                prompt_caching: false,
+                stream_usage: !lower.contains("localhost") && !lower.contains("127.0.0.1"),
+                supports_temperature: !is_o_series,
+                supports_top_p: !is_o_series,
+                supports_stop: !is_o_series,
+            },
+        }
+    }
+}
+
+/// Serializable per-model pricing in micro-dollars per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPricingMeta {
+    /// Micro-dollars per million input tokens.
+    pub input_usd_micros_per_million: i64,
+    /// Optional micro-dollars per million cached-input read tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_usd_micros_per_million: Option<i64>,
+    /// Optional micro-dollars per million cache-creation write tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_usd_micros_per_million: Option<i64>,
+    /// Micro-dollars per million output tokens.
+    pub output_usd_micros_per_million: i64,
+}
+
+impl ModelPricingMeta {
+    /// Returns `true` when all populated prices are non-negative.
+    pub const fn is_valid(self) -> bool {
+        self.input_usd_micros_per_million >= 0
+            && self.output_usd_micros_per_million >= 0
+            && match self.cached_input_usd_micros_per_million {
+                Some(v) => v >= 0,
+                None => true,
+            }
+            && match self.cache_write_usd_micros_per_million {
+                Some(v) => v >= 0,
+                None => true,
+            }
     }
 }
 
@@ -670,15 +998,43 @@ pub struct ModelConfig {
     pub id: String,
     /// Human-readable display label.
     pub name: String,
-    /// Owning provider display name.
+    /// Owning provider display name (legacy label, kept for display only).
     #[serde(default)]
     pub provider: String,
-    /// Optional context length in tokens.
+    /// Stable owning provider identifier; sessions and billing bind to this,
+    /// not the display name, so renaming a provider cannot break bindings.
+    #[serde(default)]
+    pub provider_id: ProviderId,
+    /// Optional context length in tokens reported by provider discovery.
     #[serde(default)]
     pub context_length: Option<u64>,
+    /// Optional maximum output tokens reported by provider discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// Optional user-configured context window override for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit_override: Option<u64>,
+    /// Capability flags inferred from discovery and conservative defaults.
+    #[serde(default)]
+    pub capabilities: ModelCapabilities,
+    /// Optional per-model micro-dollar pricing (`None` = explicit unpriced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricingMeta>,
     /// Whether this model is favorited.
     #[serde(default)]
     pub is_favorite: bool,
+}
+
+impl ModelConfig {
+    /// Resolves effective context limit with precedence:
+    /// `context_limit_override` -> `context_length` -> `gateway_fallback` -> `128_000`.
+    pub fn effective_context_limit(&self, gateway_fallback: u32) -> u64 {
+        self.context_limit_override
+            .filter(|v| *v > 0)
+            .or_else(|| self.context_length.filter(|v| *v > 0))
+            .or_else(|| (gateway_fallback > 0).then_some(u64::from(gateway_fallback)))
+            .unwrap_or(128_000)
+    }
 }
 
 /// Connection lifecycle state of an MCP server.
@@ -1083,7 +1439,7 @@ pub struct AutomationTask {
 }
 
 /// Context window utilization breakdown computed from current session state.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextMetrics {
     /// Estimated tokens used by system prompt and tool definitions.
@@ -1105,6 +1461,18 @@ pub struct ContextMetrics {
 
 const fn default_context_window() -> u64 {
     128_000
+}
+
+impl Default for ContextMetrics {
+    fn default() -> Self {
+        Self {
+            system_tokens: 0,
+            memory_tokens: 0,
+            message_tokens: 0,
+            tool_tokens: 0,
+            limit_tokens: default_context_window(),
+        }
+    }
 }
 
 impl ContextMetrics {
@@ -1349,6 +1717,7 @@ mod tests {
             branch: None,
             env: ExecutionEnv::Local,
             model: "gpt-test".to_owned(),
+            provider_id: None,
             permission_mode: PermissionMode::Ask,
             effort: EffortLevel::Medium,
             pinned: false,
@@ -1631,5 +2000,48 @@ mod tests {
         assert_eq!(interrupted, Some(AgentExecutionState::Interrupted));
         assert_eq!(AgentExecutionState::Interrupted.label(), "Interrupted");
         assert!(!AgentExecutionState::Interrupted.is_active());
+    }
+
+    #[test]
+    fn permission_response_defaults_missing_fields() -> Result<(), String> {
+        let decoded = serde_json::from_str::<PermissionResponse>(r#"{"decision":"deny"}"#)
+            .map_err(|err| err.to_string())?;
+
+        assert_eq!(decoded.decision, PermissionDecision::Deny);
+        assert_eq!(decoded.policy_generation, None);
+        assert!(!decoded.confirmed);
+        Ok(())
+    }
+
+    #[test]
+    fn permission_response_round_trips_confirmed_allow_always() -> Result<(), String> {
+        let raw = r#"{"decision":"allow_always","policyGeneration":1,"confirmed":true}"#;
+        let decoded =
+            serde_json::from_str::<PermissionResponse>(raw).map_err(|err| err.to_string())?;
+
+        assert_eq!(decoded.decision, PermissionDecision::AllowAlways);
+        assert_eq!(decoded.policy_generation, Some(PolicyGeneration::INITIAL));
+        assert!(decoded.confirmed);
+        assert_eq!(
+            decoded,
+            PermissionResponse::confirmed(
+                PermissionDecision::AllowAlways,
+                Some(PolicyGeneration::INITIAL)
+            )
+        );
+
+        let encoded = serde_json::to_string(&decoded).map_err(|err| err.to_string())?;
+        assert_eq!(encoded, raw);
+        let redecoded =
+            serde_json::from_str::<PermissionResponse>(&encoded).map_err(|err| err.to_string())?;
+        assert_eq!(redecoded, decoded);
+
+        let unconfirmed = PermissionResponse::new(PermissionDecision::AllowOnce, None);
+        assert!(!unconfirmed.confirmed);
+        assert_eq!(
+            unconfirmed,
+            PermissionResponse::new(PermissionDecision::AllowOnce, None)
+        );
+        Ok(())
     }
 }

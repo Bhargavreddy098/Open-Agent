@@ -7,8 +7,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, CursorStyle, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 use openagent_theme::subtle_shadow;
 use std::rc::Rc;
@@ -81,6 +82,8 @@ pub struct CommandPaletteView {
     search_input: Entity<InputState>,
     query: String,
     items: Vec<PaletteItem>,
+    selected_index: usize,
+    list_scroll: ScrollHandle,
     on_select: Option<SelectHandler>,
     on_close: Option<CloseHandler>,
     _subscriptions: Vec<Subscription>,
@@ -99,11 +102,17 @@ impl CommandPaletteView {
                 |this, state, event, window, cx| match event {
                     InputEvent::Change => {
                         this.query = state.read(cx).value().to_string();
+                        this.selected_index = 0;
+                        this.list_scroll.scroll_to_item(0);
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => {
-                        if let Some(first) = this.filtered_items().first().cloned() {
-                            this.trigger(first.command, window, cx);
+                        let filtered = this.filtered_items();
+                        if let Some(last) = filtered.len().checked_sub(1) {
+                            let idx = this.selected_index.min(last);
+                            if let Some(selected) = filtered.get(idx).cloned() {
+                                this.trigger(selected.command, window, cx);
+                            }
                         }
                     }
                     InputEvent::Focus | InputEvent::Blur => {}
@@ -113,21 +122,26 @@ impl CommandPaletteView {
             search_input,
             query: String::new(),
             items: Vec::new(),
+            selected_index: 0,
+            list_scroll: ScrollHandle::new(),
             on_select: None,
             on_close: None,
             _subscriptions: vec![sub],
         }
     }
 
-    /// Replaces the displayed items list and clears any stale query.
+    /// Replaces the displayed items list and clamps the selection to the new bounds.
     pub fn set_items(&mut self, items: Vec<PaletteItem>, cx: &mut Context<Self>) {
         self.items = items;
+        self.clamp_selection();
         cx.notify();
     }
 
     /// Focuses and clears the search field when opening the palette.
     pub fn prepare_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
+        self.selected_index = 0;
+        self.list_scroll.scroll_to_item(0);
         self.search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
@@ -156,6 +170,36 @@ impl CommandPaletteView {
         }
     }
 
+    fn clamp_selection(&mut self) {
+        self.selected_index = self
+            .filtered_items()
+            .len()
+            .checked_sub(1)
+            .map_or(0, |last| self.selected_index.min(last));
+    }
+
+    fn select_prev(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.filtered_items().len().checked_sub(1) else {
+            self.selected_index = 0;
+            return;
+        };
+        let current = self.selected_index.min(last);
+        self.selected_index = current.checked_sub(1).unwrap_or(last);
+        self.list_scroll.scroll_to_item(self.selected_index);
+        cx.notify();
+    }
+
+    fn select_next(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.filtered_items().len().checked_sub(1) else {
+            self.selected_index = 0;
+            return;
+        };
+        let current = self.selected_index.min(last);
+        self.selected_index = if current >= last { 0 } else { current + 1 };
+        self.list_scroll.scroll_to_item(self.selected_index);
+        cx.notify();
+    }
+
     fn filtered_items(&self) -> Vec<PaletteItem> {
         let needle = self.query.trim().to_lowercase();
         self.items
@@ -179,9 +223,15 @@ impl Render for CommandPaletteView {
         let border = cx.theme().border;
         let bg = cx.theme().popover;
         let hover_bg = cx.theme().list_hover;
+        let active_bg = cx.theme().list_active;
         let on_close = self.on_close.clone();
         let on_select = self.on_select.clone();
         let filtered = self.filtered_items();
+        let selected_index = filtered
+            .len()
+            .checked_sub(1)
+            .map_or(0, |last| self.selected_index.min(last));
+        self.selected_index = selected_index;
 
         div()
             .id("command-palette-backdrop")
@@ -210,6 +260,24 @@ impl Render for CommandPaletteView {
                     .border_color(border)
                     .bg(bg)
                     .shadow(subtle_shadow())
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        match event.keystroke.key.as_str() {
+                            "up" => {
+                                this.select_prev(cx);
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
+                            "down" => {
+                                this.select_next(cx);
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
+                            _ => {}
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -249,6 +317,7 @@ impl Render for CommandPaletteView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.list_scroll)
                             .p_2()
                             .gap_0p5()
                             .when(filtered.is_empty(), |col| {
@@ -261,7 +330,8 @@ impl Render for CommandPaletteView {
                                         .child("No matching commands or sessions."),
                                 )
                             })
-                            .children(filtered.into_iter().map(|item| {
+                            .children(filtered.into_iter().enumerate().map(|(ix, item)| {
+                                let is_selected = ix == selected_index;
                                 let cmd = item.command.clone();
                                 let cb = on_select.clone();
                                 h_flex()
@@ -274,17 +344,16 @@ impl Render for CommandPaletteView {
                                     .justify_between()
                                     .rounded(px(7.))
                                     .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(hover_bg))
+                                    .when(is_selected, |el| el.bg(active_bg))
+                                    .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
                                     .child(
                                         h_flex()
                                             .gap_2p5()
                                             .items_center()
                                             .min_w_0()
-                                            .child(
-                                                Icon::new(item.icon)
-                                                    .size(px(14.))
-                                                    .text_color(muted_fg),
-                                            )
+                                            .child(Icon::new(item.icon).size(px(14.)).text_color(
+                                                if is_selected { fg } else { muted_fg },
+                                            ))
                                             .child(
                                                 div()
                                                     .text_size(px(13.))

@@ -1,0 +1,134 @@
+//! Audited Win32 leaf crate for Windows `AppContainer` process sandboxing,
+//! Job Object process-tree cleanup, and `CurrentUser` DPAPI decryption.
+//!
+//! # Why `unsafe` lives here
+//!
+//! The rest of the `openagent` workspace enforces `unsafe_code = "forbid"`.
+//! Creating an `AppContainer` profile, launching a child process with
+//! `STARTUPINFOEXW` / `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and a
+//! `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, updating directory DACLs via Win32
+//! authorization APIs, managing a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job
+//! Object, and calling `CryptUnprotectData` directly (without spawning
+//! PowerShell) all require Win32 FFI that safe Rust cannot express.
+//!
+//! Every `unsafe` call is isolated inside this crate with:
+//! - `#![deny(unsafe_op_in_unsafe_fn)]` enforced at the crate root.
+//! - A `// SAFETY:` proof comment on every `unsafe` block.
+//! - RAII `Drop` wrappers for every Win32 handle, SID, ACL, attribute list,
+//!   and DPAPI output buffer.
+//! - A strictly safe public API; no `unsafe fn` is exported.
+//!
+//! On non-Windows targets this crate compiles cleanly with stubbed
+//! implementations that report unsupported.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+#[cfg(windows)]
+mod acl;
+mod dpapi;
+#[cfg(windows)]
+mod handles;
+#[cfg(windows)]
+mod process;
+
+#[cfg(test)]
+mod tests;
+
+/// Stable `AppContainer` profile name shared per user install.
+#[cfg(windows)]
+pub(crate) const APPCONTAINER_PROFILE_NAME: &str = "openagent.sandbox.v1";
+
+/// Result of probing whether the Windows `AppContainer` sandbox backend is usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxProbe {
+    /// Whether the `AppContainer` sandbox backend is available on this host.
+    pub available: bool,
+    /// Human-readable diagnostic detail (never contains secrets).
+    pub detail: String,
+}
+
+/// Specification for launching a command inside the Windows `AppContainer` sandbox.
+#[derive(Debug, Clone)]
+pub struct ScopedCommand {
+    /// Executable path or name to launch via `CreateProcessW`.
+    pub program: String,
+    /// Arguments passed to the executable (quoted per `CommandLineToArgvW`).
+    pub args: Vec<String>,
+    /// Working directory for the child; must lie within a granted read or write root.
+    pub cwd: PathBuf,
+    /// Paths granted read/execute (`(OI)(CI)RX` on directories) when not also in `write_roots`.
+    pub read_roots: Vec<PathBuf>,
+    /// Paths granted full access (`(OI)(CI)F` on directories).
+    pub write_roots: Vec<PathBuf>,
+    /// Complete environment passed to the child (`KEY=VALUE` pairs); parent env is NOT inherited.
+    pub env: Vec<(String, String)>,
+    /// When `false`, zero capability SIDs are attached (blocks internet and loopback).
+    /// When `true`, attaches the `internetClient` capability SID (`S-1-15-3-1`).
+    pub allow_network: bool,
+    /// Maximum wall-clock runtime before the Job Object terminates the process tree.
+    pub timeout: Duration,
+    /// Optional cooperative cancellation flag polled alongside `timeout`.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Combined byte cap across captured stdout and stderr (pipes keep draining after cap).
+    pub output_cap_bytes: usize,
+}
+
+/// Captured outcome of running a [`ScopedCommand`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedOutput {
+    /// Captured standard output bytes (bounded by `output_cap_bytes`).
+    pub stdout: Vec<u8>,
+    /// Captured standard error bytes (bounded by `output_cap_bytes`).
+    pub stderr: Vec<u8>,
+    /// Process exit code when the process terminated and reported one.
+    pub exit_code: Option<i32>,
+    /// `true` when `timeout` elapsed and the Job Object was terminated.
+    pub timed_out: bool,
+    /// `true` when `cancel` was observed and the Job Object was terminated.
+    pub cancelled: bool,
+    /// `true` when combined output exceeded `output_cap_bytes` and extra bytes were discarded.
+    pub truncated: bool,
+}
+
+/// Probes whether `AppContainer` profile creation or SID derivation works on this host.
+pub fn probe() -> SandboxProbe {
+    #[cfg(windows)]
+    {
+        process::probe()
+    }
+    #[cfg(not(windows))]
+    {
+        SandboxProbe {
+            available: false,
+            detail: "Windows AppContainer sandbox is only supported on Windows".to_string(),
+        }
+    }
+}
+
+/// Runs `cmd` inside the Windows `AppContainer` sandbox with explicit ACL grants,
+/// an isolated environment block, pipe redirection, and a Job Object kill-on-close guard.
+pub fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
+    #[cfg(windows)]
+    {
+        process::run_scoped(cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+        Err("Windows AppContainer sandbox is only supported on Windows".to_string())
+    }
+}
+
+/// Decrypts a Windows DPAPI blob protected with `CurrentUser` scope.
+///
+/// Calls Win32 `CryptUnprotectData` directly with `CRYPTPROTECT_UI_FORBIDDEN`
+/// and without `CRYPTPROTECT_LOCAL_MACHINE`. Never spawns PowerShell and never
+/// includes plaintext or raw blob bytes in error messages.
+pub fn dpapi_unprotect_current_user(blob: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi::unprotect_current_user(blob)
+}

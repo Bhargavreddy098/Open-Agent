@@ -1,16 +1,23 @@
 //! Git repository inspection, diff statistics, commits, staging, and worktree management.
 
+use crate::policy::baseline_host_env_allowlist;
+use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
+use openagent_protocol::policy::{
+    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
+    WorkspaceRoot,
+};
 use openagent_protocol::{
     GitCommitInfo, GitFileStatus, GitInspectorSnapshot, GitStatusInfo, GitWorktreeInfo,
 };
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Wall-clock budget for a single `git` invocation before it is killed.
 const GIT_TIMEOUT_SECS: u64 = 120;
+
+/// Maximum combined stdout + stderr bytes captured per `git` invocation.
+const GIT_OUTPUT_CAP_BYTES: usize = 8 * 1024 * 1024;
 
 /// Why a `git` invocation could not produce a successful result.
 enum GitRunError {
@@ -22,60 +29,48 @@ enum GitRunError {
     NonZero(String),
 }
 
-/// Runs `git` with `args` inside `root`, enforcing a wall-clock timeout and
-/// draining both pipes on helper threads so large outputs cannot deadlock.
+/// Runs `git` with `args` inside `root` through [`ProcessService`], enforcing
+/// a wall-clock timeout and bounded output capture.
 /// Returns lossy stdout on success; stderr is folded into [`GitRunError::NonZero`].
 fn run_git(root: &Path, args: &[&str]) -> Result<String, GitRunError> {
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| GitRunError::Spawn(err.to_string()))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_reader = std::thread::spawn(move || read_pipe(stdout_pipe));
-    let err_reader = std::thread::spawn(move || read_pipe(stderr_pipe));
-    let deadline = Instant::now() + Duration::from_secs(GIT_TIMEOUT_SECS);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(GitRunError::Timeout);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(err) => break Err(GitRunError::Spawn(err.to_string())),
-        }
+    let ws_root = WorkspaceRoot::new(root).map_err(GitRunError::Spawn)?;
+    let policy = EffectivePolicy {
+        generation: PolicyGeneration::initial(),
+        fs_read_roots: vec![ws_root.clone()],
+        fs_write_roots: vec![ws_root.clone()],
+        network: NetworkPolicy::Deny,
+        env: baseline_host_env_allowlist(),
+        host_execution: HostExecution::Allowed,
+        sandbox_required: SandboxRequirement::NotRequired,
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
-    match status {
-        Ok(status) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
-        Ok(_) => {
-            let detail = String::from_utf8_lossy(&stderr);
-            let detail = detail.trim();
-            Err(GitRunError::NonZero(if detail.is_empty() {
-                format!("git {} failed", args.join(" "))
-            } else {
-                detail.to_owned()
-            }))
-        }
-        Err(err) => Err(err),
+    let mut extra_env = BTreeMap::new();
+    extra_env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
+    let request = ProcessRequest {
+        program: "git".to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        cwd: ws_root.as_path().to_path_buf(),
+        timeout: Duration::from_secs(GIT_TIMEOUT_SECS),
+        output_cap_bytes: GIT_OUTPUT_CAP_BYTES,
+        extra_env,
+    };
+    let outcome = ProcessService::new()
+        .run(&request, &policy, None)
+        .map_err(|err| match err {
+            ProcessError::Spawn { source, .. } => GitRunError::Spawn(source.to_string()),
+            other => GitRunError::Spawn(other.to_string()),
+        })?;
+    if outcome.timed_out {
+        return Err(GitRunError::Timeout);
     }
-}
-
-/// Drains a piped child stream to EOF, yielding an empty buffer when absent.
-fn read_pipe<R: Read>(pipe: Option<R>) -> Vec<u8> {
-    let mut buf = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut buf);
+    if outcome.exit_code == Some(0) {
+        return Ok(outcome.stdout);
     }
-    buf
+    let detail = outcome.stderr.trim();
+    Err(GitRunError::NonZero(if detail.is_empty() {
+        format!("git {} failed", args.join(" "))
+    } else {
+        detail.to_owned()
+    }))
 }
 
 /// Parses `git status --short --branch` text into branch, tracking counts, and

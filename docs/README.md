@@ -33,6 +33,7 @@ Pick the path that matches your task.
 | [`development/guardrails-and-testing.md`](development/guardrails-and-testing.md) | Reference and how-to | `scripts/guardrails/`, `.github/workflows/ci.yml`, `Cargo.toml`, config files |
 | [`development/observability.md`](development/observability.md) | Reference and how-to | `telemetry.rs`, `secrets.rs`, `apps/desktop/src/lib.rs` |
 | [`development/policy.md`](development/policy.md) | Reference and explanation | `crates/openagent-protocol/src/policy.rs`, `crates/openagent-runtime/src/policy.rs` |
+| [`development/runtime-services.md`](development/runtime-services.md) | Reference | Phases 2, 3, 4, 6, 7, 9 modules: `db.rs`, `billing.rs`, `recovery.rs`, `lease.rs`, `attempt.rs`, `process_service.rs`, `harness.rs`, `terminal.rs`, `review.rs`, `update.rs`, `messages.rs` |
 | [`development/benchmarks.md`](development/benchmarks.md) | Reference and how-to | `crates/openagent-runtime/benches/baseline.rs`, `scripts/bench/gate.mjs`, `scripts/cua-smoke.ps1` |
 | [`known-gaps.md`](known-gaps.md) | Reference | Verified discrepancies, unwired features, and risks |
 | [`audit-and-roadmap.md`](audit-and-roadmap.md) | Explanation and plan | 25-concept architecture audit, competitive comparison, and phased roadmap |

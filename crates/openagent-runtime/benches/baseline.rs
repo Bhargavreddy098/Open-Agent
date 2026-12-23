@@ -15,7 +15,9 @@ use openagent_protocol::{
 };
 use openagent_runtime::{
     LocalStore, PersistedData, compact_messages, compact_transcript, estimate_tokens,
-    parse_openai_sse_data, validate_transcript,
+    parse_openai_sse_data,
+    review::{ApplyReport, ChangeOrigin, FileChange, UnifiedDiffFile, parse_git_diff, sha256_hex},
+    validate_transcript,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -86,6 +88,8 @@ struct Fixtures {
     persisted: PersistedData,
     diff_original: String,
     diff_patch: String,
+    diff_base_hash: String,
+    diff_observed_hash: String,
     session_id: SessionId,
 }
 
@@ -249,9 +253,9 @@ fn render_json(cases: &[CaseResult]) -> Result<String, String> {
                  after 2 warm-up passes; iterations are auto-calibrated to a ~5 ms sample target \
                  (at least 3 per sample). Compare runs with scripts/bench/gate.mjs: it flags a \
                  case for review only when the current median exceeds the baseline median by more \
-                 than k combined standard deviations (k = 3). diff_hunk_apply measures a bench-local \
-                 reference hunk applier because no public hunk-apply API exists in the workspace yet \
-                 (Phase 7 deliverable); see docs/development/benchmarks.md.",
+                 than k combined standard deviations (k = 3). diff_hunk_apply measures the \
+                 production openagent_runtime::review API (parse_git_diff + \
+                 FileChange::apply_hunks); see docs/development/benchmarks.md.",
         "machine": {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -371,11 +375,24 @@ fn store_case(fixtures: &Fixtures) -> Result<CaseResult, String> {
 fn diff_case(fixtures: &Fixtures) -> Result<CaseResult, String> {
     measure(
         "diff_hunk_apply",
-        "unified diff parse + hunk apply over a 400-line file with 12 hunks \
-         (bench-local reference implementation; no production hunk-apply API exists yet)",
+        "unified diff parse + hash-guarded hunk apply over a 400-line file with 12 hunks \
+         via openagent_runtime::review (parse_git_diff + FileChange::apply_hunks)",
         || {
-            let applied = apply_hunks(&fixtures.diff_original, &fixtures.diff_patch)?;
-            Ok(applied.len() as u64)
+            let report = apply_review_diff(
+                &fixtures.diff_original,
+                &fixtures.diff_patch,
+                &fixtures.diff_base_hash,
+                &fixtures.diff_observed_hash,
+            )?;
+            if !report.complete {
+                return Err(format!(
+                    "diff apply incomplete: {} applied, {} conflicts",
+                    report.applied_hunks.len(),
+                    report.conflicts.len()
+                ));
+            }
+            let len = report.bytes.as_ref().map_or(0, Vec::len);
+            Ok(len as u64)
         },
     )
 }
@@ -413,14 +430,39 @@ fn build_fixtures() -> Result<Fixtures, String> {
     let transcript_value = build_transcript(&mut lcg);
     let chat_messages = build_chat_messages(&mut lcg, &session_id);
     let persisted = build_persisted(&chat_messages)?;
-    let (diff_original, diff_patch) = build_diff_fixture();
+    let (diff_original, diff_expected, diff_patch) = build_diff_fixture();
+    let diff_base_hash = sha256_hex(diff_original.as_bytes());
+    let diff_observed_hash = sha256_hex(diff_expected.as_bytes());
 
-    let applied = apply_hunks(&diff_original, &diff_patch)?;
+    let report = apply_review_diff(
+        &diff_original,
+        &diff_patch,
+        &diff_base_hash,
+        &diff_observed_hash,
+    )?;
+    if !report.complete || report.applied_hunks.len() != DIFF_HUNKS || !report.conflicts.is_empty()
+    {
+        return Err(format!(
+            "diff fixture self-check failed: complete={}, applied={}, conflicts={}",
+            report.complete,
+            report.applied_hunks.len(),
+            report.conflicts.len()
+        ));
+    }
+    let applied = report
+        .bytes
+        .as_deref()
+        .ok_or_else(|| "diff fixture self-check produced no bytes".to_owned())?;
+    if applied != diff_expected.as_bytes() {
+        return Err("diff fixture self-check output differed from expected bytes".to_owned());
+    }
+    let applied_text = std::str::from_utf8(applied)
+        .map_err(|err| format!("diff fixture output was not UTF-8: {err}"))?;
     let expected_lines = DIFF_FILE_LINES - DIFF_HUNKS + DIFF_HUNKS * 2;
-    if applied.lines().count() != expected_lines {
+    if applied_text.lines().count() != expected_lines {
         return Err(format!(
             "diff fixture self-check failed: {} lines, expected {expected_lines}",
-            applied.lines().count()
+            applied_text.lines().count()
         ));
     }
 
@@ -438,6 +480,8 @@ fn build_fixtures() -> Result<Fixtures, String> {
         persisted,
         diff_original,
         diff_patch,
+        diff_base_hash,
+        diff_observed_hash,
         session_id,
     })
 }
@@ -642,11 +686,19 @@ fn build_sse_stream() -> String {
     stream
 }
 
-/// Builds a 400-line source file and a 12-hunk unified diff that applies cleanly to it.
-fn build_diff_fixture() -> (String, String) {
+/// Builds a 400-line source file, its expected post-patch content, and a 12-hunk unified diff.
+fn build_diff_fixture() -> (String, String, String) {
     let mut original = String::with_capacity(DIFF_FILE_LINES * 32);
+    let mut expected = String::with_capacity((DIFF_FILE_LINES + DIFF_HUNKS) * 32);
     for index in 0..DIFF_FILE_LINES {
         let _ = writeln!(original, "let value_{index} = compute({index});");
+        let is_replaced = index >= 12 && (index - 12) % 30 == 0 && (index - 12) / 30 < DIFF_HUNKS;
+        if is_replaced {
+            let _ = writeln!(expected, "let value_{index} = compute_v2({index});");
+            let _ = writeln!(expected, "let checksum_{index} = checksum({index});");
+        } else {
+            let _ = writeln!(expected, "let value_{index} = compute({index});");
+        }
     }
 
     let mut patch = String::from("--- a/bench.rs\n+++ b/bench.rs\n");
@@ -679,119 +731,40 @@ fn build_diff_fixture() -> (String, String) {
         }
         shift += new_len - old_len;
     }
-    (original, patch)
+    (original, expected, patch)
 }
 
-/// One parsed unified-diff hunk: 1-based old start line plus tagged body lines.
-struct Hunk {
-    old_start: usize,
-    lines: Vec<(char, String)>,
-}
-
-fn parse_patch(patch: &str) -> Result<Vec<Hunk>, String> {
-    let mut hunks: Vec<Hunk> = Vec::new();
-    let mut current: Option<Hunk> = None;
-    for line in patch.lines() {
-        if let Some(rest) = line.strip_prefix("@@ ") {
-            if let Some(hunk) = current.take() {
-                hunks.push(hunk);
-            }
-            current = Some(Hunk {
-                old_start: parse_hunk_old_start(rest)?,
-                lines: Vec::new(),
-            });
-        } else if line.starts_with("--- ") || line.starts_with("+++ ") {
-            // Diff header lines are not hunk content; skip them.
-        } else if let Some(hunk) = current.as_mut() {
-            let mut chars = line.chars();
-            let tag = chars.next().unwrap_or(' ');
-            let body = chars.as_str().to_owned();
-            match tag {
-                ' ' | '-' | '+' => hunk.lines.push((tag, body)),
-                '\\' => {}
-                other => return Err(format!("unsupported patch line prefix `{other}`")),
-            }
-        } else if !line.trim().is_empty() {
-            return Err(format!("unexpected patch line before first hunk: `{line}`"));
-        }
+/// Parses a single-file unified diff via [`openagent_runtime::review`] and applies its hunks
+/// against `original` with precomputed base and observed SHA-256 guards.
+fn apply_review_diff(
+    original: &str,
+    patch: &str,
+    base_hash: &str,
+    observed_hash: &str,
+) -> Result<ApplyReport, String> {
+    let mut files: Vec<UnifiedDiffFile> = parse_git_diff(patch.as_bytes())
+        .map_err(|err| format!("parse unified diff failed: {err}"))?;
+    if files.len() != 1 {
+        return Err(format!(
+            "expected a single-file diff, found {} files",
+            files.len()
+        ));
     }
-    if let Some(hunk) = current.take() {
-        hunks.push(hunk);
-    }
-    if hunks.is_empty() {
-        return Err("patch contains no hunks".to_owned());
-    }
-    Ok(hunks)
-}
-
-fn parse_hunk_old_start(rest: &str) -> Result<usize, String> {
-    let spec = rest
-        .split_whitespace()
-        .next()
-        .ok_or("hunk header missing range")?;
-    let old = spec
-        .strip_prefix('-')
-        .ok_or_else(|| format!("hunk header missing old range: `{spec}`"))?;
-    let start = old
-        .split(',')
-        .next()
-        .ok_or("hunk header missing old start")?;
-    start
-        .parse::<usize>()
-        .map_err(|err| format!("invalid hunk old start `{start}`: {err}"))
-}
-
-/// Applies a unified diff by exact context match. This is a bench-local reference
-/// implementation: the workspace has no public hunk-apply API yet.
-fn apply_hunks(original: &str, patch: &str) -> Result<String, String> {
-    let original_lines: Vec<&str> = original.lines().collect();
-    let hunks = parse_patch(patch)?;
-    let mut out: Vec<String> = Vec::with_capacity(original_lines.len() + hunks.len() * 2);
-    let mut cursor = 0_usize;
-
-    for hunk in &hunks {
-        let start = hunk.old_start.saturating_sub(1);
-        if start < cursor || start > original_lines.len() {
-            return Err(format!(
-                "hunk start {} is out of order or out of range",
-                hunk.old_start
-            ));
-        }
-        for line in &original_lines[cursor..start] {
-            out.push((*line).to_owned());
-        }
-        cursor = start;
-        for (tag, body) in &hunk.lines {
-            match tag {
-                ' ' => {
-                    let expected = original_lines
-                        .get(cursor)
-                        .ok_or_else(|| "hunk context past end of file".to_owned())?;
-                    if expected != &body.as_str() {
-                        return Err(format!("hunk context mismatch at line {}", cursor + 1));
-                    }
-                    out.push(body.clone());
-                    cursor += 1;
-                }
-                '-' => {
-                    let expected = original_lines
-                        .get(cursor)
-                        .ok_or_else(|| "hunk removal past end of file".to_owned())?;
-                    if expected != &body.as_str() {
-                        return Err(format!("hunk removal mismatch at line {}", cursor + 1));
-                    }
-                    cursor += 1;
-                }
-                '+' => out.push(body.clone()),
-                other => return Err(format!("unsupported hunk tag `{other}`")),
-            }
-        }
-    }
-
-    for line in &original_lines[cursor..] {
-        out.push((*line).to_owned());
-    }
-    let mut result = out.join("\n");
-    result.push('\n');
-    Ok(result)
+    let file = files
+        .pop()
+        .ok_or_else(|| "unified diff contained no file entries".to_owned())?;
+    let change = FileChange {
+        path: file.path,
+        kind: file.kind,
+        base_hash: Some(base_hash.to_owned()),
+        observed_hash: Some(observed_hash.to_owned()),
+        origin: ChangeOrigin::AgentTool {
+            run_id: "bench-run".to_owned(),
+            tool_call_id: "bench-call".to_owned(),
+        },
+        hunks: file.hunks,
+    };
+    change
+        .apply_hunks(Some(original.as_bytes()))
+        .map_err(|err| format!("apply hunks failed: {err}"))
 }

@@ -24,6 +24,9 @@ use openagent_theme::{OpenAgentAssets, apply_appearance};
 pub fn run_native() {
     let data_dir = openagent_runtime::default_data_dir();
     let _telemetry_guard = init_telemetry(&data_dir, &TelemetryConfig::default());
+    // `CURRENT_SCHEMA_VERSION` serves as the startup fallback until live SQLite
+    // initialization registers `openagent_runtime::db::APP_SCHEMA_VERSION` via
+    // `openagent_runtime::telemetry::set_crash_schema_version`.
     install_panic_hook(&data_dir, env!("CARGO_PKG_VERSION"), CURRENT_SCHEMA_VERSION);
     gpui_kit::application()
         .with_assets(OpenAgentAssets)

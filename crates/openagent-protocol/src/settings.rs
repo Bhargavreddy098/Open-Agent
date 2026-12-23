@@ -1,5 +1,6 @@
 //! Settings and UI navigation enums shared across openagent crates.
 
+use crate::ids::ProviderId;
 use serde::{Deserialize, Serialize};
 
 /// Visual theme preference matching the `OpenAI` monochromatic light/dark system.
@@ -378,8 +379,113 @@ impl Default for FreehandConfig {
     }
 }
 
+/// Explicit `(provider_id, model_id)` target used in fallback routing chains.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRouteTarget {
+    /// Owning provider identifier.
+    pub provider_id: ProviderId,
+    /// Model identifier served by that provider.
+    pub model_id: String,
+}
+
+impl ModelRouteTarget {
+    /// Creates a new route target.
+    pub fn new(provider_id: ProviderId, model_id: impl Into<String>) -> Self {
+        Self {
+            provider_id,
+            model_id: model_id.into(),
+        }
+    }
+}
+
+/// Reason a pre-delta request failed over to the next fallback route target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FallbackReason {
+    /// Provider returned HTTP 429 rate-limit response.
+    RateLimited,
+    /// Provider returned HTTP 5xx server error.
+    ServerError,
+    /// TCP/DNS/TLS connection failure before any bytes were streamed.
+    ConnectError,
+    /// Missing credential or HTTP 401/403 authentication failure.
+    AuthOrMissingKey,
+    /// Model not found or unavailable (HTTP 404/410).
+    ModelUnavailable,
+    /// Request timed out before any content delta arrived.
+    Timeout,
+}
+
+impl FallbackReason {
+    /// Human-readable short label for UI notices.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RateLimited => "rate limited",
+            Self::ServerError => "server error",
+            Self::ConnectError => "connection error",
+            Self::AuthOrMissingKey => "missing or rejected credentials",
+            Self::ModelUnavailable => "model unavailable",
+            Self::Timeout => "request timed out",
+        }
+    }
+}
+
+/// Capability-gated generation parameter defaults applied to provider requests.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationParams {
+    /// Optional sampling temperature (`0.0..=2.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    /// Optional nucleus sampling mass (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    /// Optional maximum generated output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// Optional reasoning effort hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<EffortLevel>,
+    /// Optional custom stop sequences (max 16 non-empty entries).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
+}
+
+impl GenerationParams {
+    /// Returns a copy with non-finite values dropped and bounded ranges clamped.
+    #[must_use]
+    pub fn validated(&self) -> Self {
+        let temperature = self
+            .temperature
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 2.0));
+        let top_p = self
+            .top_p
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0));
+        let max_output_tokens = self.max_output_tokens.filter(|v| *v > 0);
+        let stop_sequences = self
+            .stop_sequences
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(16)
+            .map(str::to_owned)
+            .collect();
+        Self {
+            temperature,
+            top_p,
+            max_output_tokens,
+            reasoning_effort: self.reasoning_effort,
+            stop_sequences,
+        }
+    }
+}
+
 /// Gateway runtime settings mirrored from the backend SQLite store.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct GatewaySettings {
@@ -388,6 +494,9 @@ pub struct GatewaySettings {
     /// Default model identifier.
     #[serde(default)]
     pub default_model: String,
+    /// Stable default provider identifier, when one is recorded.
+    #[serde(default)]
+    pub default_provider_id: Option<ProviderId>,
     /// Request timeout in milliseconds.
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
@@ -403,6 +512,12 @@ pub struct GatewaySettings {
     /// Whether to enable parallel readonly tool execution.
     #[serde(default = "default_true")]
     pub enable_parallel_tool_calls: bool,
+    /// Ordered fallback targets tried only on pre-delta failure.
+    #[serde(default)]
+    pub fallback_chain: Vec<ModelRouteTarget>,
+    /// Default generation parameters gated by model capabilities.
+    #[serde(default)]
+    pub generation_defaults: GenerationParams,
 }
 
 const fn default_timeout_ms() -> u64 {
@@ -426,11 +541,14 @@ impl Default for GatewaySettings {
         Self {
             url: "http://127.0.0.1:8080/v1".to_owned(),
             default_model: String::new(),
+            default_provider_id: None,
             timeout_ms: default_timeout_ms(),
             max_retries: default_max_retries(),
             context_window_limit: default_context_limit(),
             stream_reasoning: true,
             enable_parallel_tool_calls: true,
+            fallback_chain: Vec::new(),
+            generation_defaults: GenerationParams::default(),
         }
     }
 }

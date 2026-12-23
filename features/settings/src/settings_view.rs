@@ -2,22 +2,54 @@
 //! with live provider saving, OpenRouter/DeepSeek preset, model discovery, and permissions.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, CursorStyle, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+use openagent_protocol::messages::ApiKind;
 use openagent_protocol::{
-    AppSettings, BuiltinToolInfo, FreehandConfig, HookConfig, McpServerConfig, McpServerStatus,
-    ModelConfig, PermissionMode, ProviderConnection, SettingsSection, SkillInfo, ThemeAppearance,
-    UsageSummary,
+    AppSettings, AuthHeaderMode, BuiltinToolInfo, FreehandConfig, HookConfig, McpServerConfig,
+    McpServerStatus, ModelConfig, ModelRouteTarget, PermissionMode, ProviderConnection, ProviderId,
+    ProviderSaveRequest, SettingsSection, SkillInfo, ThemeAppearance, UsageSummary,
 };
-use openagent_theme::format_tokens;
+use openagent_theme::{card_shadow, format_tokens};
 use std::rc::Rc;
+
+const SETTINGS_GROUPS: &[(&str, &[SettingsSection])] = &[
+    (
+        "Personal",
+        &[
+            SettingsSection::General,
+            SettingsSection::Appearance,
+            SettingsSection::Shortcuts,
+        ],
+    ),
+    (
+        "Workspace",
+        &[
+            SettingsSection::Gateway,
+            SettingsSection::Permissions,
+            SettingsSection::Environment,
+            SettingsSection::Memory,
+        ],
+    ),
+    (
+        "Extensions",
+        &[
+            SettingsSection::Mcp,
+            SettingsSection::OpenAiPlugins,
+            SettingsSection::Skills,
+            SettingsSection::Hooks,
+        ],
+    ),
+    ("System", &[SettingsSection::About]),
+];
 
 const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl + K", "Open command palette & session switcher"),
@@ -32,6 +64,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
 type BackCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 type ThemeCallback = Rc<dyn Fn(ThemeAppearance, &mut Window, &mut App)>;
 type SaveProviderCallback = Rc<dyn Fn(&str, &str, &str, &mut Window, &mut App)>;
+type SaveProviderRequestCallback = Rc<dyn Fn(&ProviderSaveRequest, &mut Window, &mut App)>;
+type ModelTargetCallback = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 type StrCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type SettingsCallback = Rc<dyn Fn(AppSettings, &mut Window, &mut App)>;
 type MemorySaveCallback = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
@@ -53,36 +87,35 @@ fn section_icon(section: SettingsSection) -> IconName {
     }
 }
 
-fn black_checkbox(
+fn toggle_switch(
     id: impl Into<ElementId>,
     checked: bool,
     cx: &Context<SettingsView>,
     on_toggle: impl Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>) + 'static,
 ) -> impl IntoElement {
     let primary = cx.theme().primary;
-    let primary_fg = cx.theme().primary_foreground;
-    let border = cx.theme().border;
     let bg = cx.theme().background;
+    let muted = cx.theme().muted;
 
-    div()
+    h_flex()
         .id(id.into())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(16.))
+        .w(px(36.))
+        .h(px(20.))
+        .p(px(2.))
         .flex_shrink_0()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if checked { primary } else { border })
-        .bg(if checked { primary } else { bg })
+        .items_center()
+        .when(checked, gpui_kit::Styled::justify_end)
+        .when(!checked, gpui_kit::Styled::justify_start)
+        .rounded_full()
+        .bg(if checked { primary } else { muted })
         .cursor(CursorStyle::PointingHand)
-        .when(checked, |box_el| {
-            box_el.child(
-                Icon::new(IconName::Check)
-                    .size(px(12.))
-                    .text_color(primary_fg),
-            )
-        })
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(bg)
+                .shadow(card_shadow()),
+        )
         .on_click(cx.listener(move |this, _, window, cx| {
             on_toggle(this, window, cx);
         }))
@@ -115,11 +148,14 @@ fn set_input_value(
 /// Stateful Settings view owning provider form inputs, models, permissions, and active section state.
 pub struct SettingsView {
     active_section: SettingsSection,
+    search_input: Entity<InputState>,
+    search_query: String,
     settings: AppSettings,
     providers: Vec<ProviderConnection>,
     models: Vec<ModelConfig>,
     allow_rules: Vec<String>,
     deny_rules: Vec<String>,
+    trusted_workspaces: Vec<String>,
     tools: Vec<BuiltinToolInfo>,
     pub(crate) mcp_servers: Vec<McpServerConfig>,
     pub(crate) mcp_statuses: Vec<McpServerStatus>,
@@ -133,7 +169,8 @@ pub struct SettingsView {
     usage: UsageSummary,
     db_path: String,
     app_version: String,
-    dpapi_active: bool,
+    keychain_active: bool,
+    credential_warning: Option<String>,
     provider_status: Option<String>,
     pub(crate) mcp_status_msg: Option<String>,
     memory_status_msg: Option<String>,
@@ -142,7 +179,13 @@ pub struct SettingsView {
     provider_name: Entity<InputState>,
     provider_base_url: Entity<InputState>,
     provider_api_key: Entity<InputState>,
+    provider_api_kind: ApiKind,
+    provider_auth_mode: AuthHeaderMode,
+    provider_preset: Option<String>,
     model_search_input: Entity<InputState>,
+    gw_timeout_input: Entity<InputState>,
+    gw_max_retries_input: Entity<InputState>,
+    gw_context_limit_input: Entity<InputState>,
     pub(crate) mcp_name_input: Entity<InputState>,
     pub(crate) mcp_command_input: Entity<InputState>,
     pub(crate) mcp_args_input: Entity<InputState>,
@@ -161,12 +204,15 @@ pub struct SettingsView {
     on_back: Option<BackCallback>,
     on_theme_change: Option<ThemeCallback>,
     on_save_provider: Option<SaveProviderCallback>,
+    on_save_provider_request: Option<SaveProviderRequestCallback>,
     on_delete_provider: Option<StrCallback>,
     on_fetch_models: Option<StrCallback>,
     on_select_model: Option<StrCallback>,
+    on_select_model_target: Option<ModelTargetCallback>,
     on_settings_change: Option<SettingsCallback>,
     on_remove_allow_rule: Option<StrCallback>,
     on_remove_deny_rule: Option<StrCallback>,
+    on_revoke_trust: Option<StrCallback>,
     pub(crate) on_add_mcp: Option<SaveProviderCallback>,
     pub(crate) on_probe_mcp: Option<StrCallback>,
     pub(crate) on_toggle_mcp: Option<StrCallback>,
@@ -184,6 +230,7 @@ pub struct SettingsView {
 impl SettingsView {
     /// Creates a new settings screen bound to the given window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let provider_name = cx.new(|cx| {
             InputState::new(window, cx).placeholder("e.g. OpenRouter, DeepSeek, Bifrost")
         });
@@ -247,7 +294,24 @@ impl SettingsView {
             input_with_value(window, cx, freehand.output_usd_per_mtok.to_string(), "0.0");
         let freehand_max_output_input =
             input_with_value(window, cx, freehand.max_output_bytes.to_string(), "524288");
+        let default_gw = openagent_protocol::GatewaySettings::default();
+        let gw_timeout_input =
+            input_with_value(window, cx, default_gw.timeout_ms.to_string(), "120000");
+        let gw_max_retries_input =
+            input_with_value(window, cx, default_gw.max_retries.to_string(), "2");
+        let gw_context_limit_input = input_with_value(
+            window,
+            cx,
+            default_gw.context_window_limit.to_string(),
+            "128000",
+        );
 
+        let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search_query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
         let name_sub = cx.subscribe_in(&provider_name, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -363,9 +427,49 @@ impl SettingsView {
                 }
             },
         );
+        let gw_timeout_sub = cx.subscribe_in(
+            &gw_timeout_input,
+            window,
+            |this, state, event, window, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(parsed) = state.read(cx).value().trim().parse::<u64>()
+                {
+                    this.settings.gateway.timeout_ms = parsed.clamp(5_000, 600_000);
+                    this.emit_settings(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let gw_max_retries_sub = cx.subscribe_in(
+            &gw_max_retries_input,
+            window,
+            |this, state, event, window, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(parsed) = state.read(cx).value().trim().parse::<u32>()
+                {
+                    this.settings.gateway.max_retries = parsed.min(6);
+                    this.emit_settings(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let gw_context_limit_sub = cx.subscribe_in(
+            &gw_context_limit_input,
+            window,
+            |this, state, event, window, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(parsed) = state.read(cx).value().trim().parse::<u32>()
+                {
+                    this.settings.gateway.context_window_limit = parsed.max(1_024);
+                    this.emit_settings(window, cx);
+                    cx.notify();
+                }
+            },
+        );
 
         let (extensions, mut ext_subs) = crate::extensions_view::ExtensionsState::new(window, cx);
         let mut subscriptions = vec![
+            search_sub,
             name_sub,
             model_search_sub,
             freehand_timeout_sub,
@@ -375,16 +479,22 @@ impl SettingsView {
             freehand_cached_price_sub,
             freehand_output_price_sub,
             freehand_max_output_sub,
+            gw_timeout_sub,
+            gw_max_retries_sub,
+            gw_context_limit_sub,
         ];
         subscriptions.append(&mut ext_subs);
 
         Self {
             active_section: SettingsSection::General,
+            search_input,
+            search_query: String::new(),
             settings: AppSettings::default(),
             providers: Vec::new(),
             models: Vec::new(),
             allow_rules: Vec::new(),
             deny_rules: Vec::new(),
+            trusted_workspaces: Vec::new(),
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             mcp_statuses: Vec::new(),
@@ -398,7 +508,8 @@ impl SettingsView {
             usage: UsageSummary::default(),
             db_path: String::new(),
             app_version: "2.0.0".to_owned(),
-            dpapi_active: cfg!(target_os = "windows"),
+            keychain_active: false,
+            credential_warning: None,
             provider_status: None,
             mcp_status_msg: None,
             memory_status_msg: None,
@@ -407,7 +518,13 @@ impl SettingsView {
             provider_name,
             provider_base_url,
             provider_api_key,
+            provider_api_kind: ApiKind::OpenAiChatCompletions,
+            provider_auth_mode: AuthHeaderMode::Bearer,
+            provider_preset: None,
             model_search_input,
+            gw_timeout_input,
+            gw_max_retries_input,
+            gw_context_limit_input,
             mcp_name_input,
             mcp_command_input,
             mcp_args_input,
@@ -426,12 +543,15 @@ impl SettingsView {
             on_back: None,
             on_theme_change: None,
             on_save_provider: None,
+            on_save_provider_request: None,
             on_delete_provider: None,
             on_fetch_models: None,
             on_select_model: None,
+            on_select_model_target: None,
             on_settings_change: None,
             on_remove_allow_rule: None,
             on_remove_deny_rule: None,
+            on_revoke_trust: None,
             on_add_mcp: None,
             on_probe_mcp: None,
             on_toggle_mcp: None,
@@ -468,6 +588,48 @@ impl SettingsView {
         self.usage = usage;
         self.app_version = app_version;
         self.db_path = db_path;
+        cx.notify();
+    }
+
+    /// Sets the credential storage status shown in the Providers and About
+    /// sections: whether the OS keychain is active and any user-visible
+    /// warning (for example session-only memory when the keychain is locked).
+    pub fn set_credential_storage(
+        &mut self,
+        keychain_active: bool,
+        warning: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.keychain_active = keychain_active;
+        self.credential_warning = warning;
+        cx.notify();
+    }
+
+    /// Hydrates the gateway runtime inputs from persisted settings.
+    pub fn set_gateway_config(
+        &mut self,
+        gw: &openagent_protocol::GatewaySettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        set_input_value(
+            &self.gw_timeout_input,
+            gw.timeout_ms.to_string(),
+            window,
+            cx,
+        );
+        set_input_value(
+            &self.gw_max_retries_input,
+            gw.max_retries.to_string(),
+            window,
+            cx,
+        );
+        set_input_value(
+            &self.gw_context_limit_input,
+            gw.context_window_limit.to_string(),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -544,6 +706,12 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Updates the trusted workspace paths shown in Permissions.
+    pub fn set_trusted_workspaces(&mut self, workspaces: Vec<String>, cx: &mut Context<Self>) {
+        self.trusted_workspaces = workspaces;
+        cx.notify();
+    }
+
     /// Updates built-in tool metadata and environment diagnostics shown in Environment.
     pub fn set_environment_tools(
         &mut self,
@@ -598,6 +766,14 @@ impl SettingsView {
         self.on_save_provider = Some(Rc::new(handler));
     }
 
+    /// Registers callback invoked when saving a provider with explicit API kind and auth header mode.
+    pub fn set_on_save_provider_request(
+        &mut self,
+        handler: impl Fn(&ProviderSaveRequest, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_save_provider_request = Some(Rc::new(handler));
+    }
+
     /// Registers callback invoked when deleting a saved provider.
     pub fn set_on_delete_provider(
         &mut self,
@@ -614,6 +790,14 @@ impl SettingsView {
     /// Registers callback invoked when selecting a default model.
     pub fn set_on_select_model(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
         self.on_select_model = Some(Rc::new(handler));
+    }
+
+    /// Registers callback invoked when selecting a `(provider_id, model_id)` default model.
+    pub fn set_on_select_model_target(
+        &mut self,
+        handler: impl Fn(&str, &str, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_select_model_target = Some(Rc::new(handler));
     }
 
     /// Registers callback invoked when persisting updated settings.
@@ -772,6 +956,11 @@ impl SettingsView {
         self.on_remove_deny_rule = Some(Rc::new(handler));
     }
 
+    /// Registers callback invoked when revoking trust for a workspace path.
+    pub fn set_on_revoke_trust(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
+        self.on_revoke_trust = Some(Rc::new(handler));
+    }
+
     fn emit_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(cb) = self.on_settings_change.clone() {
             let settings = self.settings.clone();
@@ -893,7 +1082,7 @@ impl SettingsView {
 
         match self.active_section {
             SettingsSection::General => v_flex()
-                .gap_5()
+                .gap_6()
                 .child(Self::section_header(
                     "General",
                     Some("Core workflow defaults and host bash execution limits."),
@@ -901,140 +1090,158 @@ impl SettingsView {
                 ))
                 .child(
                     v_flex()
-                        .p_4()
-                        .gap_4()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(bg)
+                        .gap_2()
                         .child(
-                            h_flex()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
-                                .child(
-                                    v_flex()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(fg)
-                                                .child("Send on Enter"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(muted_fg)
-                                                .child("Use Shift+Enter for a newline"),
-                                        ),
-                                )
-                                .child(black_checkbox(
-                                    "setting-send-on-enter",
-                                    self.settings.send_on_enter,
-                                    cx,
-                                    |this, window, cx| {
-                                        this.settings.send_on_enter = !this.settings.send_on_enter;
-                                        this.emit_settings(window, cx);
-                                        cx.notify();
-                                    },
-                                )),
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(muted_fg)
+                                .child("Composer"),
                         )
                         .child(
-                            h_flex()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
+                            v_flex()
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg)
+                                .overflow_hidden()
                                 .child(
-                                    v_flex()
-                                        .gap_0p5()
+                                    h_flex()
+                                        .px_4()
+                                        .py_3()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_4()
+                                        .border_b_1()
+                                        .border_color(border)
                                         .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(fg)
-                                                .child("Auto-scroll transcript"),
+                                            v_flex()
+                                                .gap_0p5()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .child("Send on Enter"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(muted_fg)
+                                                        .child("Use Shift+Enter for a newline"),
+                                                ),
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(muted_fg)
-                                                .child("Keep latest streaming output in view"),
-                                        ),
+                                        .child(toggle_switch(
+                                            "setting-send-on-enter",
+                                            self.settings.send_on_enter,
+                                            cx,
+                                            |this, window, cx| {
+                                                this.settings.send_on_enter =
+                                                    !this.settings.send_on_enter;
+                                                this.emit_settings(window, cx);
+                                                cx.notify();
+                                            },
+                                        )),
                                 )
-                                .child(black_checkbox(
-                                    "setting-auto-scroll",
-                                    self.settings.auto_scroll,
-                                    cx,
-                                    |this, window, cx| {
-                                        this.settings.auto_scroll = !this.settings.auto_scroll;
-                                        this.emit_settings(window, cx);
-                                        cx.notify();
-                                    },
-                                )),
+                                .child(
+                                    h_flex()
+                                        .px_4()
+                                        .py_3()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_4()
+                                        .child(
+                                            v_flex()
+                                                .gap_0p5()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .child("Auto-scroll transcript"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(muted_fg)
+                                                        .child("Keep latest streaming output in view"),
+                                                ),
+                                        )
+                                        .child(toggle_switch(
+                                            "setting-auto-scroll",
+                                            self.settings.auto_scroll,
+                                            cx,
+                                            |this, window, cx| {
+                                                this.settings.auto_scroll =
+                                                    !this.settings.auto_scroll;
+                                                this.emit_settings(window, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                ),
                         ),
                 )
                 .child(
                     v_flex()
-                        .p_4()
-                        .gap_3()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(bg)
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(muted_fg)
+                                .child("Execution & budgets"),
+                        )
                         .child(
                             v_flex()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg)
-                                        .child("Execution & budgets"),
-                                )
+                                .p_4()
+                                .gap_3()
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg)
                                 .child(
                                     div()
                                         .text_size(px(12.))
                                         .text_color(muted_fg)
                                         .child("Direct host bash timeout, session budgets, output cap, and per-million-token pricing."),
-                                ),
-                        )
-                        .child(
-                            Form::new()
-                                .child(
-                                    Field::new()
-                                        .label("Default timeout (seconds, 1..=86400)")
-                                        .child(Input::new(&self.freehand_timeout_input)),
                                 )
                                 .child(
-                                    Field::new()
-                                        .label("Max session tokens")
-                                        .child(Input::new(&self.freehand_max_tokens_input)),
-                                )
-                                .child(
-                                    Field::new()
-                                        .label("Max session cost USD (optional)")
-                                        .child(Input::new(&self.freehand_max_cost_input)),
-                                )
-                                .child(
-                                    Field::new()
-                                        .label("Input USD per Mtok")
-                                        .child(Input::new(&self.freehand_input_price_input)),
-                                )
-                                .child(
-                                    Field::new()
-                                        .label("Cached input USD per Mtok")
-                                        .child(Input::new(&self.freehand_cached_price_input)),
-                                )
-                                .child(
-                                    Field::new()
-                                        .label("Output USD per Mtok")
-                                        .child(Input::new(&self.freehand_output_price_input)),
-                                )
-                                .child(
-                                    Field::new()
-                                        .label("Max output bytes")
-                                        .child(Input::new(&self.freehand_max_output_input)),
+                                    Form::new()
+                                        .child(
+                                            Field::new()
+                                                .label("Default timeout (seconds, 1..=86400)")
+                                                .child(Input::new(&self.freehand_timeout_input)),
+                                        )
+                                        .child(
+                                            Field::new()
+                                                .label("Max session tokens")
+                                                .child(Input::new(&self.freehand_max_tokens_input)),
+                                        )
+                                        .child(
+                                            Field::new()
+                                                .label("Max session cost USD (optional)")
+                                                .child(Input::new(&self.freehand_max_cost_input)),
+                                        )
+                                        .child(
+                                            Field::new()
+                                                .label("Input USD per Mtok")
+                                                .child(Input::new(&self.freehand_input_price_input)),
+                                        )
+                                        .child(
+                                            Field::new()
+                                                .label("Cached input USD per Mtok")
+                                                .child(Input::new(&self.freehand_cached_price_input)),
+                                        )
+                                        .child(
+                                            Field::new()
+                                                .label("Output USD per Mtok")
+                                                .child(Input::new(&self.freehand_output_price_input)),
+                                        )
+                                        .child(
+                                            Field::new()
+                                                .label("Max output bytes")
+                                                .child(Input::new(&self.freehand_max_output_input)),
+                                        ),
                                 ),
                         ),
                 )
@@ -1118,9 +1325,11 @@ impl SettingsView {
             }
             SettingsSection::Gateway => {
                 let on_save = self.on_save_provider.clone();
+                let on_save_req = self.on_save_provider_request.clone();
                 let on_delete = self.on_delete_provider.clone();
                 let on_fetch = self.on_fetch_models.clone();
                 let on_select = self.on_select_model.clone();
+                let on_select_target = self.on_select_model_target.clone();
                 let needle = self.model_filter.trim().to_lowercase();
                 let filtered_models: Vec<&ModelConfig> = self
                     .models
@@ -1129,74 +1338,145 @@ impl SettingsView {
                         needle.is_empty()
                             || m.id.to_lowercase().contains(&needle)
                             || m.name.to_lowercase().contains(&needle)
+                            || m.provider.to_lowercase().contains(&needle)
                     })
                     .take(80)
                     .collect();
 
+                type PresetSpec = (
+                    &'static str,
+                    &'static str,
+                    &'static str,
+                    ApiKind,
+                    AuthHeaderMode,
+                    Option<&'static str>,
+                );
+                let presets: &[PresetSpec] = &[
+                    (
+                        "preset-openai",
+                        "OpenAI",
+                        "https://api.openai.com/v1",
+                        ApiKind::OpenAiResponses,
+                        AuthHeaderMode::Bearer,
+                        Some("OpenAI"),
+                    ),
+                    (
+                        "preset-anthropic",
+                        "Anthropic",
+                        "https://api.anthropic.com",
+                        ApiKind::AnthropicMessages,
+                        AuthHeaderMode::ApiKeyHeader,
+                        Some("Anthropic"),
+                    ),
+                    (
+                        "preset-gemini",
+                        "Gemini",
+                        "https://generativelanguage.googleapis.com",
+                        ApiKind::GeminiGenerateContent,
+                        AuthHeaderMode::GoogleApiKeyHeader,
+                        Some("Gemini"),
+                    ),
+                    (
+                        "preset-openrouter",
+                        "OpenRouter",
+                        "https://openrouter.ai/api/v1",
+                        ApiKind::OpenAiChatCompletions,
+                        AuthHeaderMode::Bearer,
+                        Some("OpenRouter"),
+                    ),
+                    (
+                        "preset-bifrost",
+                        "Bifrost Local",
+                        "http://127.0.0.1:8080/v1",
+                        ApiKind::OpenAiChatCompletions,
+                        AuthHeaderMode::BifrostVirtualKey,
+                        Some("Bifrost Local"),
+                    ),
+                    (
+                        "preset-custom",
+                        "Custom",
+                        "",
+                        ApiKind::OpenAiChatCompletions,
+                        AuthHeaderMode::Bearer,
+                        None,
+                    ),
+                ];
+
+                let api_kinds: &[(ApiKind, &str)] = &[
+                    (ApiKind::OpenAiChatCompletions, "Chat Completions"),
+                    (ApiKind::OpenAiResponses, "Responses"),
+                    (ApiKind::AnthropicMessages, "Anthropic Messages"),
+                    (ApiKind::GeminiGenerateContent, "Gemini"),
+                ];
+                let auth_modes: &[(AuthHeaderMode, &str)] = &[
+                    (AuthHeaderMode::Bearer, "Bearer"),
+                    (AuthHeaderMode::BifrostVirtualKey, "x-bf-vk"),
+                    (AuthHeaderMode::ApiKeyHeader, "x-api-key"),
+                    (AuthHeaderMode::GoogleApiKeyHeader, "x-goog-api-key"),
+                    (AuthHeaderMode::None, "None"),
+                ];
+                let fallback_chain = self.settings.gateway.fallback_chain.clone();
+                let gw_stream_reasoning = self.settings.gateway.stream_reasoning;
+                let gw_parallel_tools = self.settings.gateway.enable_parallel_tool_calls;
+
                 v_flex()
-                    .gap_5()
+                    .gap_6()
                     .child(Self::section_header(
                         "Providers & Models",
-                        Some("Connect OpenRouter (DeepSeek) or any OpenAI-compatible gateway. Keys are encrypted via Windows DPAPI."),
+                        Some("Use Bifrost Local with BIFROST_VIRTUAL_KEY or add direct/custom providers stored in the OS keychain."),
                         cx,
                     ))
                     .child(
                         h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("preset-openrouter")
-                                    .px_3p5()
-                                    .py_1p5()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(border)
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(fg)
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .child("Preset: OpenRouter (DeepSeek)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.provider_name.update(cx, |i, cx| {
-                                            i.set_value("OpenRouter", window, cx);
-                                        });
-                                        this.provider_base_url.update(cx, |i, cx| {
-                                            i.set_value("https://openrouter.ai/api/v1", window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("preset-bifrost")
-                                    .px_3p5()
-                                    .py_1p5()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(border)
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(muted_fg)
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                    .child("Preset: Bifrost Local")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.provider_name.update(cx, |i, cx| {
-                                            i.set_value("Bifrost", window, cx);
-                                        });
-                                        this.provider_base_url.update(cx, |i, cx| {
-                                            i.set_value("http://127.0.0.1:8080/v1", window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                            ),
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(presets.iter().map(
+                                |(id, label, url, api_kind, auth_mode, preset)| {
+                                    let active = self.provider_preset.as_deref() == *preset
+                                        && preset.is_some();
+                                    let lbl = (*label).to_owned();
+                                    let u = (*url).to_owned();
+                                    let ak = *api_kind;
+                                    let am = *auth_mode;
+                                    let pr = preset.map(str::to_owned);
+                                    div()
+                                        .id(ElementId::from(*id))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(if active { fg } else { border })
+                                        .bg(if active { active_bg } else { bg })
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active { fg } else { muted_fg })
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                        .child(*label)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.provider_name.update(cx, |i, cx| {
+                                                i.set_value(
+                                                    if lbl == "Custom" { "" } else { &lbl },
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                            this.provider_base_url.update(cx, |i, cx| {
+                                                i.set_value(&u, window, cx);
+                                            });
+                                            this.provider_api_kind = ak;
+                                            this.provider_auth_mode = am;
+                                            this.provider_preset.clone_from(&pr);
+                                            cx.notify();
+                                        }))
+                                },
+                            )),
                     )
                     .child(
                         v_flex()
                             .p_4()
                             .gap_3()
-                            .rounded(px(8.))
+                            .rounded(px(12.))
                             .border_1()
                             .border_color(border)
                             .bg(bg)
@@ -1214,7 +1494,100 @@ impl SettingsView {
                                     )
                                     .child(
                                         Field::new()
-                                            .label("API Key (DPAPI encrypted, never stored in plaintext)")
+                                            .label("API Format")
+                                            .child(
+                                                h_flex().flex_wrap().gap_1p5().children(
+                                                    api_kinds.iter().map(|(kind, label)| {
+                                                        let selected =
+                                                            self.provider_api_kind == *kind;
+                                                        let k = *kind;
+                                                        div()
+                                                            .id(ElementId::from(format!(
+                                                                "prov-api-kind-{}",
+                                                                kind.as_str()
+                                                            )))
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(px(8.))
+                                                            .border_1()
+                                                            .border_color(if selected {
+                                                                fg
+                                                            } else {
+                                                                border
+                                                            })
+                                                            .bg(if selected {
+                                                                active_bg
+                                                            } else {
+                                                                bg
+                                                            })
+                                                            .text_size(px(11.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if selected {
+                                                                fg
+                                                            } else {
+                                                                muted_fg
+                                                            })
+                                                            .cursor(CursorStyle::PointingHand)
+                                                            .child(*label)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.provider_api_kind = k;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                    }),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        Field::new()
+                                            .label("Auth Header")
+                                            .child(
+                                                h_flex().flex_wrap().gap_1p5().children(
+                                                    auth_modes.iter().map(|(mode, label)| {
+                                                        let selected =
+                                                            self.provider_auth_mode == *mode;
+                                                        let m = *mode;
+                                                        div()
+                                                            .id(ElementId::from(format!(
+                                                                "prov-auth-mode-{label}"
+                                                            )))
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(px(8.))
+                                                            .border_1()
+                                                            .border_color(if selected {
+                                                                fg
+                                                            } else {
+                                                                border
+                                                            })
+                                                            .bg(if selected {
+                                                                active_bg
+                                                            } else {
+                                                                bg
+                                                            })
+                                                            .text_size(px(11.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if selected {
+                                                                fg
+                                                            } else {
+                                                                muted_fg
+                                                            })
+                                                            .cursor(CursorStyle::PointingHand)
+                                                            .child(*label)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.provider_auth_mode = m;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                    }),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        Field::new()
+                                            .label("API Key (optional when using env e.g. BIFROST_VIRTUAL_KEY; otherwise stored in OS keychain)")
                                             .child(Input::new(&self.provider_api_key)),
                                     )
                                     .footer(
@@ -1229,7 +1602,7 @@ impl SettingsView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor(CursorStyle::PointingHand)
                                             .child(if self.fetching_models {
-                                                "Fetching models..."
+                                                "Fetching models…"
                                             } else {
                                                 "Save & Fetch Models"
                                             })
@@ -1259,7 +1632,23 @@ impl SettingsView {
                                                     cx.notify();
                                                     return;
                                                 }
-                                                if let Some(cb) = on_save.clone() {
+                                                let mut req = ProviderSaveRequest::new(
+                                                    name.clone(),
+                                                    base_url.clone(),
+                                                    this.provider_api_kind,
+                                                    this.provider_auth_mode,
+                                                );
+                                                if let Some(ref preset) = this.provider_preset {
+                                                    req = req.with_provider_preset(preset.clone());
+                                                }
+                                                if !api_key.is_empty() {
+                                                    req = req.with_api_key(api_key.clone());
+                                                }
+                                                if let Some(cb) = on_save_req.clone() {
+                                                    window.defer(cx, move |window, cx| {
+                                                        cb(&req, window, cx);
+                                                    });
+                                                } else if let Some(cb) = on_save.clone() {
                                                     window.defer(cx, move |window, cx| {
                                                         cb(&name, &base_url, &api_key, window, cx);
                                                     });
@@ -1271,7 +1660,7 @@ impl SettingsView {
                                 col.child(
                                     div()
                                         .p_2p5()
-                                        .rounded(px(6.))
+                                        .rounded(px(8.))
                                         .bg(muted)
                                         .text_size(px(12.))
                                         .text_color(fg)
@@ -1283,14 +1672,14 @@ impl SettingsView {
                         v_flex()
                             .p_4()
                             .gap_2p5()
-                            .rounded(px(8.))
+                            .rounded(px(12.))
                             .border_1()
                             .border_color(border)
                             .bg(bg)
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(format!(
                                         "Saved Providers ({}) · Recorded Requests ({})",
@@ -1303,9 +1692,17 @@ impl SettingsView {
                                 let pid_del = prov.id.as_str().to_owned();
                                 let cb_fetch = on_fetch.clone();
                                 let cb_del = on_delete.clone();
+                                let auth_badge = match prov.auth_header_mode {
+                                    AuthHeaderMode::BifrostVirtualKey => "x-bf-vk",
+                                    AuthHeaderMode::ApiKeyHeader => "x-api-key",
+                                    AuthHeaderMode::GoogleApiKeyHeader => "x-goog-api-key",
+                                    AuthHeaderMode::None => "No auth",
+                                    _ => "Bearer",
+                                };
+                                let source_label = prov.credential_source.label();
                                 h_flex()
                                     .p_2p5()
-                                    .rounded(px(6.))
+                                    .rounded(px(8.))
                                     .border_1()
                                     .border_color(border)
                                     .justify_between()
@@ -1315,25 +1712,56 @@ impl SettingsView {
                                         v_flex()
                                             .min_w_0()
                                             .flex_1()
-                                            .gap_0p5()
+                                            .gap_1()
                                             .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(fg)
-                                                    .child(prov.name.clone()),
+                                                h_flex()
+                                                    .flex_wrap()
+                                                    .gap_1p5()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(fg)
+                                                            .child(prov.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(muted)
+                                                            .text_size(px(10.))
+                                                            .text_color(muted_fg)
+                                                            .child(prov.api_kind.as_str()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(muted)
+                                                            .text_size(px(10.))
+                                                            .text_color(muted_fg)
+                                                            .child(auth_badge),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .border_1()
+                                                            .border_color(border)
+                                                            .text_size(px(10.))
+                                                            .text_color(fg)
+                                                            .child(source_label),
+                                                    ),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(11.))
                                                     .text_color(muted_fg)
-                                                    .child(format!(
-                                                        "{} · {}",
-                                                        prov.base_url,
-                                                        prov.masked_api_key
-                                                            .as_deref()
-                                                            .unwrap_or("No key set")
-                                                    )),
+                                                    .child(prov.base_url.clone()),
                                             ),
                                     )
                                     .child(
@@ -1382,12 +1810,236 @@ impl SettingsView {
                                     )
                             })),
                     )
+                    // Gateway Runtime & Fallback Card
+                    .child(
+                        v_flex()
+                            .p_4()
+                            .gap_3()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child("Gateway Runtime & Fallback"),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        v_flex()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(fg)
+                                                    .child("Stream reasoning"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted_fg)
+                                                    .child("Request and display thinking traces when supported"),
+                                            ),
+                                    )
+                                    .child(toggle_switch(
+                                        "gw-stream-reasoning",
+                                        gw_stream_reasoning,
+                                        cx,
+                                        |this, window, cx| {
+                                            this.settings.gateway.stream_reasoning =
+                                                !this.settings.gateway.stream_reasoning;
+                                            this.emit_settings(window, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        v_flex()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(fg)
+                                                    .child("Parallel tool calls"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(muted_fg)
+                                                    .child("Allow supported models to invoke multiple tools per turn"),
+                                            ),
+                                    )
+                                    .child(toggle_switch(
+                                        "gw-parallel-tools",
+                                        gw_parallel_tools,
+                                        cx,
+                                        |this, window, cx| {
+                                            this.settings.gateway.enable_parallel_tool_calls =
+                                                !this.settings.gateway.enable_parallel_tool_calls;
+                                            this.emit_settings(window, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Form::new()
+                                    .child(
+                                        Field::new()
+                                            .label("Request timeout (ms)")
+                                            .child(Input::new(&self.gw_timeout_input)),
+                                    )
+                                    .child(
+                                        Field::new()
+                                            .label("Max retries before fallback")
+                                            .child(Input::new(&self.gw_max_retries_input)),
+                                    )
+                                    .child(
+                                        Field::new()
+                                            .label("Fallback context window (tokens)")
+                                            .child(Input::new(&self.gw_context_limit_input)),
+                                    ),
+                            )
+                            .when(!fallback_chain.is_empty(), |col| {
+                                col.child(
+                                    v_flex()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(muted_fg)
+                                                .child(format!(
+                                                    "Fallback chain ({})",
+                                                    fallback_chain.len()
+                                                )),
+                                        )
+                                        .children(fallback_chain.iter().enumerate().map(
+                                            |(idx, target)| {
+                                                let total = fallback_chain.len();
+                                                let prov_name = self
+                                                    .providers
+                                                    .iter()
+                                                    .find(|p| p.id == target.provider_id)
+                                                    .map_or_else(
+                                                        || target.provider_id.as_str().to_owned(),
+                                                        |p| p.name.clone(),
+                                                    );
+                                                h_flex()
+                                                    .px_2p5()
+                                                    .py_1p5()
+                                                    .rounded(px(8.))
+                                                    .border_1()
+                                                    .border_color(border)
+                                                    .justify_between()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(fg)
+                                                            .child(format!(
+                                                                "{}. {} / {}",
+                                                                idx + 1,
+                                                                prov_name,
+                                                                target.model_id
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap_1()
+                                                            .when(idx > 0, |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .id(ElementId::from(format!(
+                                                                            "fb-up-{idx}"
+                                                                        )))
+                                                                        .px_1p5()
+                                                                        .py_0p5()
+                                                                        .rounded(px(6.))
+                                                                        .border_1()
+                                                                        .border_color(border)
+                                                                        .text_size(px(10.5))
+                                                                        .cursor(CursorStyle::PointingHand)
+                                                                        .child("Up")
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, window, cx| {
+                                                                                let chain = &mut this.settings.gateway.fallback_chain;
+                                                                                if idx > 0 && idx < chain.len() {
+                                                                                    chain.swap(idx, idx - 1);
+                                                                                    this.emit_settings(window, cx);
+                                                                                    cx.notify();
+                                                                                }
+                                                                            },
+                                                                        )),
+                                                                )
+                                                            })
+                                                            .when(idx + 1 < total, |r| {
+                                                                r.child(
+                                                                    div()
+                                                                        .id(ElementId::from(format!(
+                                                                            "fb-down-{idx}"
+                                                                        )))
+                                                                        .px_1p5()
+                                                                        .py_0p5()
+                                                                        .rounded(px(6.))
+                                                                        .border_1()
+                                                                        .border_color(border)
+                                                                        .text_size(px(10.5))
+                                                                        .cursor(CursorStyle::PointingHand)
+                                                                        .child("Down")
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, window, cx| {
+                                                                                let chain = &mut this.settings.gateway.fallback_chain;
+                                                                                if idx + 1 < chain.len() {
+                                                                                    chain.swap(idx, idx + 1);
+                                                                                    this.emit_settings(window, cx);
+                                                                                    cx.notify();
+                                                                                }
+                                                                            },
+                                                                        )),
+                                                                )
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .id(ElementId::from(format!(
+                                                                        "fb-rm-{idx}"
+                                                                    )))
+                                                                    .p_1()
+                                                                    .cursor(CursorStyle::PointingHand)
+                                                                    .text_color(muted_fg)
+                                                                    .child(Icon::new(IconName::X).size(px(12.)))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            let chain = &mut this.settings.gateway.fallback_chain;
+                                                                            if idx < chain.len() {
+                                                                                chain.remove(idx);
+                                                                                this.emit_settings(window, cx);
+                                                                                cx.notify();
+                                                                            }
+                                                                        },
+                                                                    )),
+                                                            ),
+                                                    )
+                                            },
+                                        )),
+                                )
+                            }),
+                    )
                     .when(!self.models.is_empty(), |col| {
                         col.child(
                             v_flex()
                                 .p_4()
                                 .gap_2p5()
-                                .rounded(px(8.))
+                                .rounded(px(12.))
                                 .border_1()
                                 .border_color(border)
                                 .bg(bg)
@@ -1398,7 +2050,7 @@ impl SettingsView {
                                         .child(
                                             div()
                                                 .text_size(px(13.))
-                                                .font_weight(FontWeight::MEDIUM)
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(fg)
                                                 .child(format!(
                                                     "Available Models ({})",
@@ -1424,7 +2076,7 @@ impl SettingsView {
                                     div()
                                         .px_3()
                                         .py_1()
-                                        .rounded_full()
+                                        .rounded(px(8.))
                                         .border_1()
                                         .border_color(border)
                                         .child(Input::new(&self.model_search_input).appearance(false)),
@@ -1434,20 +2086,50 @@ impl SettingsView {
                                         .gap_1()
                                         .children(filtered_models.into_iter().map(|model| {
                                             let selected =
-                                                self.settings.gateway.default_model == model.id;
+                                                self.settings.gateway.default_model == model.id
+                                                    && self
+                                                        .settings
+                                                        .gateway
+                                                        .default_provider_id
+                                                        .as_ref()
+                                                        .is_none_or(|pid| *pid == model.provider_id);
                                             let mid = model.id.clone();
+                                            let pid = model.provider_id.as_str().to_owned();
+                                            let fb_pid = model.provider_id.clone();
+                                            let fb_mid = model.id.clone();
                                             let cb = on_select.clone();
+                                            let cb_target = on_select_target.clone();
+                                            let ctx_label = format!(
+                                                "{}k ctx",
+                                                model.effective_context_limit(
+                                                    self.settings.gateway.context_window_limit
+                                                ) / 1000
+                                            );
+                                            let price_label = model.pricing.map_or_else(
+                                                || "Unpriced".to_owned(),
+                                                |p| {
+                                                    format!(
+                                                        "${:.2}/${:.2}",
+                                                        p.input_usd_micros_per_million as f64
+                                                            / 1_000_000.0,
+                                                        p.output_usd_micros_per_million as f64
+                                                            / 1_000_000.0
+                                                    )
+                                                },
+                                            );
                                             h_flex()
                                                 .id(ElementId::from(format!(
-                                                    "pick-model-{}",
+                                                    "pick-model-{}-{}",
+                                                    model.provider_id.as_str(),
                                                     model.id
                                                 )))
                                                 .px_3()
                                                 .py_2()
-                                                .rounded(px(6.))
+                                                .rounded(px(8.))
                                                 .border_1()
                                                 .justify_between()
                                                 .items_center()
+                                                .gap_2()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .when(selected, |el| {
                                                     el.border_color(fg).bg(active_bg)
@@ -1460,29 +2142,133 @@ impl SettingsView {
                                                     v_flex()
                                                         .min_w_0()
                                                         .flex_1()
+                                                        .gap_0p5()
                                                         .child(
-                                                            div()
-                                                                .text_size(px(12.))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(fg)
-                                                                .child(model.name.clone()),
+                                                            h_flex()
+                                                                .flex_wrap()
+                                                                .gap_1p5()
+                                                                .items_center()
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(12.))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(fg)
+                                                                        .child(model.name.clone()),
+                                                                )
+                                                                .when(!model.provider.is_empty(), |r| {
+                                                                    r.child(
+                                                                        div()
+                                                                            .px_1p5()
+                                                                            .py_0p5()
+                                                                            .rounded_full()
+                                                                            .bg(muted)
+                                                                            .text_size(px(10.))
+                                                                            .text_color(muted_fg)
+                                                                            .child(model.provider.clone()),
+                                                                    )
+                                                                })
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(10.))
+                                                                        .text_color(muted_fg)
+                                                                        .child(ctx_label),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(10.))
+                                                                        .text_color(muted_fg)
+                                                                        .child(price_label),
+                                                                ),
                                                         )
                                                         .child(
-                                                            div()
-                                                                .text_size(px(11.))
-                                                                .text_color(muted_fg)
-                                                                .child(model.id.clone()),
+                                                            h_flex()
+                                                                .flex_wrap()
+                                                                .gap_1()
+                                                                .items_center()
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(11.))
+                                                                        .text_color(muted_fg)
+                                                                        .child(model.id.clone()),
+                                                                )
+                                                                .when(model.capabilities.tools, |r| {
+                                                                    r.child(div().text_size(px(9.5)).text_color(muted_fg).child("· tools"))
+                                                                })
+                                                                .when(model.capabilities.reasoning, |r| {
+                                                                    r.child(div().text_size(px(9.5)).text_color(muted_fg).child("· reasoning"))
+                                                                })
+                                                                .when(model.capabilities.vision_input, |r| {
+                                                                    r.child(div().text_size(px(9.5)).text_color(muted_fg).child("· vision"))
+                                                                })
+                                                                .when(model.capabilities.prompt_caching, |r| {
+                                                                    r.child(div().text_size(px(9.5)).text_color(muted_fg).child("· cache"))
+                                                                }),
                                                         ),
                                                 )
-                                                .when(selected, |el| {
-                                                    el.child(
-                                                        Icon::new(IconName::Check)
-                                                            .size(px(14.))
-                                                            .text_color(fg),
-                                                    )
-                                                })
+                                                .child(
+                                                    h_flex()
+                                                        .gap_1p5()
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .id(ElementId::from(format!(
+                                                                    "fb-add-{}-{}",
+                                                                    model.provider_id.as_str(),
+                                                                    model.id
+                                                                )))
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_full()
+                                                                .border_1()
+                                                                .border_color(border)
+                                                                .text_size(px(10.))
+                                                                .text_color(muted_fg)
+                                                                .cursor(CursorStyle::PointingHand)
+                                                                .hover(move |s| {
+                                                                    s.bg(hover_bg).text_color(fg)
+                                                                })
+                                                                .child("+ Fallback")
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        cx.stop_propagation();
+                                                                        let target = ModelRouteTarget::new(
+                                                                            if fb_pid.is_empty() {
+                                                                                ProviderId::new("")
+                                                                            } else {
+                                                                                fb_pid.clone()
+                                                                            },
+                                                                            fb_mid.clone(),
+                                                                        );
+                                                                        if !this
+                                                                            .settings
+                                                                            .gateway
+                                                                            .fallback_chain
+                                                                            .contains(&target)
+                                                                        {
+                                                                            this.settings
+                                                                                .gateway
+                                                                                .fallback_chain
+                                                                                .push(target);
+                                                                            this.emit_settings(
+                                                                                window, cx,
+                                                                            );
+                                                                            cx.notify();
+                                                                        }
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .when(selected, |el| {
+                                                            el.child(
+                                                                Icon::new(IconName::Check)
+                                                                    .size(px(14.))
+                                                                    .text_color(fg),
+                                                            )
+                                                        }),
+                                                )
                                                 .on_click(move |_, window, cx| {
-                                                    if let Some(handler) = &cb {
+                                                    if let Some(handler) = &cb_target {
+                                                        handler(&pid, &mid, window, cx);
+                                                    } else if let Some(handler) = &cb {
                                                         handler(&mid, window, cx);
                                                     }
                                                 })
@@ -1495,6 +2281,7 @@ impl SettingsView {
             SettingsSection::Permissions => {
                 let on_remove = self.on_remove_allow_rule.clone();
                 let on_remove_deny = self.on_remove_deny_rule.clone();
+                let on_revoke_trust = self.on_revoke_trust.clone();
                 v_flex()
                     .gap_5()
                     .child(Self::section_header(
@@ -1652,6 +2439,71 @@ impl SettingsView {
                                             .on_click(move |_, window, cx| {
                                                 if let Some(handler) = &cb {
                                                     handler(&pat, window, cx);
+                                                }
+                                            }),
+                                    )
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .p_4()
+                            .gap_2()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child(format!(
+                                        "Trusted Workspaces ({})",
+                                        self.trusted_workspaces.len()
+                                    )),
+                            )
+                            .when(self.trusted_workspaces.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(muted_fg)
+                                        .child("No trusted workspaces."),
+                                )
+                            })
+                            .children(self.trusted_workspaces.iter().map(|workspace| {
+                                let path = workspace.clone();
+                                let cb = on_revoke_trust.clone();
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_3()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(px(6.))
+                                    .bg(muted)
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(fg)
+                                            .child(workspace.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(ElementId::from(format!("revoke-trust-{workspace}")))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(border)
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.text_color(fg))
+                                            .child("Revoke")
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(handler) = &cb {
+                                                    handler(&path, window, cx);
                                                 }
                                             }),
                                     )
@@ -1892,11 +2744,17 @@ impl SettingsView {
                             div()
                                 .text_size(px(12.))
                                 .text_color(muted_fg)
-                                .child(if self.dpapi_active {
-                                    "API Key Storage: Windows DPAPI encrypted"
+                                .child(if self.keychain_active {
+                                    "API Key Storage: OS keychain"
                                 } else {
-                                    "API Key Storage: In-memory only (DPAPI unavailable)"
+                                    "API Key Storage: In-memory only (OS keychain unavailable)"
                                 }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(muted_fg)
+                                .child(self.credential_warning.clone().unwrap_or_default()),
                         ),
                 )
                 .into_any_element(),
@@ -2179,110 +3037,369 @@ impl Render for SettingsView {
             }
         }
         let on_back = self.on_back.clone();
+        let on_back_crumb = self.on_back.clone();
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
-        let sidebar_border = cx.theme().sidebar_border;
+        let border = cx.theme().border;
+        let bg = cx.theme().background;
+        let sidebar_bg = cx.theme().sidebar;
         let hover_bg = cx.theme().list_hover;
         let active_bg = cx.theme().list_active;
+        let is_maximized = window.is_maximized();
+        let needle = self.search_query.trim().to_lowercase();
 
         h_flex()
             .items_stretch()
             .size_full()
-            .bg(cx.theme().background)
+            .p_3()
+            .gap_3()
+            .bg(sidebar_bg)
+            // Left Settings Navigation Sidebar (matches Stitch Screen 3)
             .child(
                 v_flex()
-                    .w(px(236.))
+                    .w(px(240.))
                     .h_full()
                     .flex_shrink_0()
-                    .p_3()
-                    .gap_0p5()
-                    .border_r_1()
-                    .border_color(sidebar_border)
+                    .py_1()
+                    .px_1()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .id("settings-back")
+                                    .px_1()
+                                    .py_1()
+                                    .gap_1()
+                                    .items_center()
+                                    .rounded(px(8.))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(muted_fg)
+                                    .hover(move |s| s.text_color(fg))
+                                    .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Back to app"),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(cb) = &on_back {
+                                            cb(window, cx);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child("Settings"),
+                            )
+                            .child(
+                                h_flex()
+                                    .h(px(32.))
+                                    .px_2()
+                                    .gap_2()
+                                    .items_center()
+                                    .rounded(px(8.))
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .child(
+                                        Icon::new(IconName::Search)
+                                            .size(px(14.))
+                                            .text_color(muted_fg),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.search_input).appearance(false),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("settings-nav-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .gap_3()
+                                    .children(SETTINGS_GROUPS.iter().filter_map(
+                                        |(group_label, sections)| {
+                                            let visible: Vec<SettingsSection> = sections
+                                                .iter()
+                                                .copied()
+                                                .filter(|s| {
+                                                    needle.is_empty()
+                                                        || s.label().to_lowercase().contains(&needle)
+                                                })
+                                                .collect();
+                                            if visible.is_empty() {
+                                                return None;
+                                            }
+                                            Some(
+                                                v_flex()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .px_2()
+                                                            .pb_0p5()
+                                                            .text_size(px(11.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(muted_fg)
+                                                            .child(*group_label),
+                                                    )
+                                                    .children(visible.into_iter().map(|section| {
+                                                        let active = section == self.active_section;
+                                                        h_flex()
+                                                            .id(ElementId::from(format!(
+                                                                "settings-nav-{}",
+                                                                section.label()
+                                                            )))
+                                                            .w_full()
+                                                            .px_2()
+                                                            .py_1p5()
+                                                            .gap_2()
+                                                            .items_center()
+                                                            .rounded(px(8.))
+                                                            .cursor(CursorStyle::PointingHand)
+                                                            .when(active, |el| {
+                                                                el.bg(active_bg).text_color(fg)
+                                                            })
+                                                            .when(!active, |el| {
+                                                                el.text_color(fg).hover(move |s| {
+                                                                    s.bg(active_bg)
+                                                                })
+                                                            })
+                                                            .child(
+                                                                Icon::new(section_icon(section))
+                                                                    .size(px(14.5))
+                                                                    .text_color(if active {
+                                                                        fg
+                                                                    } else {
+                                                                        muted_fg
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.))
+                                                                    .font_weight(if active {
+                                                                        FontWeight::MEDIUM
+                                                                    } else {
+                                                                        FontWeight::NORMAL
+                                                                    })
+                                                                    .child(section.label()),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.active_section = section;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                    })),
+                                            )
+                                        },
+                                    )),
+                            ),
+                    )
+                    // Bottom identity row matching Stitch Screen 3
                     .child(
                         h_flex()
-                            .id("settings-back")
-                            .w_full()
-                            .px_2p5()
-                            .py_1p5()
-                            .mb_2()
+                            .pt_3()
+                            .px_1()
                             .gap_2()
                             .items_center()
-                            .rounded(px(8.))
-                            .cursor(CursorStyle::PointingHand)
-                            .text_color(muted_fg)
-                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                            .child(Icon::new(IconName::ArrowLeft).size(px(14.)))
+                            .border_t_1()
+                            .border_color(border)
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Back to session"),
-                            )
-                            .on_click(move |_, window, cx| {
-                                if let Some(cb) = &on_back {
-                                    cb(window, cx);
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .px_2p5()
-                            .pt_1()
-                            .pb_1p5()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted_fg)
-                            .child("SETTINGS"),
-                    )
-                    .children(SettingsSection::ALL.iter().copied().map(|section| {
-                        let active = section == self.active_section;
-                        h_flex()
-                            .id(ElementId::from(format!("settings-nav-{}", section.label())))
-                            .w_full()
-                            .px_2p5()
-                            .py_2()
-                            .gap_2p5()
-                            .items_center()
-                            .rounded(px(8.))
-                            .cursor(CursorStyle::PointingHand)
-                            .when(active, |el| el.bg(active_bg).text_color(fg))
-                            .when(!active, |el| {
-                                el.text_color(muted_fg)
-                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                            })
-                            .child(
-                                Icon::new(section_icon(section))
-                                    .size(px(15.))
-                                    .text_color(if active { fg } else { muted_fg }),
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(active_bg)
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child("OA"),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .font_weight(if active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .child(section.label()),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child("openagent"),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_section = section;
-                                cx.notify();
-                            }))
-                    })),
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(muted_fg)
+                                    .child(format!("v{}", self.app_version)),
+                            ),
+                    ),
             )
+            // Floating Main Settings Content Panel (matches Stitch Screen 3)
             .child(
                 v_flex()
-                    .id("settings-content-scroll")
                     .flex_1()
                     .min_w_0()
-                    .overflow_y_scroll()
-                    .p_8()
+                    .min_h_0()
+                    .h_full()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .shadow(card_shadow())
+                    .overflow_hidden()
+                    // Breadcrumb header + frameless drag spacer + window controls
                     .child(
-                        div()
+                        h_flex()
                             .w_full()
-                            .max_w(px(660.))
-                            .child(self.render_section_content(cx)),
+                            .h(px(46.))
+                            .px_4()
+                            .gap_2()
+                            .items_center()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(border)
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .id("settings-crumb-root")
+                                            .text_size(px(13.))
+                                            .text_color(muted_fg)
+                                            .cursor(CursorStyle::PointingHand)
+                                            .hover(move |s| s.text_color(fg))
+                                            .child("Settings")
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(cb) = &on_back_crumb {
+                                                    cb(window, cx);
+                                                }
+                                            }),
+                                    )
+                                    .child(div().text_size(px(13.)).text_color(muted_fg).child("/"))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(fg)
+                                            .child(self.active_section.label()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-drag-spacer")
+                                    .flex_1()
+                                    .h_full()
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.start_window_move();
+                                    })
+                                    .on_double_click(|_, window, _| {
+                                        window.zoom_window();
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_0p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .id("settings-win-minimize")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(26.))
+                                            .rounded(px(6.))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                            .child(Icon::new(IconName::Minus).size(px(13.)))
+                                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(|_, window, cx| {
+                                                cx.stop_propagation();
+                                                window.minimize_window();
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-win-maximize")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(26.))
+                                            .rounded(px(6.))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                            .child(
+                                                Icon::new(if is_maximized {
+                                                    IconName::Copy
+                                                } else {
+                                                    IconName::Square
+                                                })
+                                                .size(px(11.)),
+                                            )
+                                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(|_, window, cx| {
+                                                cx.stop_propagation();
+                                                window.zoom_window();
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-win-close")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(26.))
+                                            .rounded(px(6.))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.bg(active_bg).text_color(fg))
+                                            .child(Icon::new(IconName::X).size(px(13.)))
+                                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(|_, window, cx| {
+                                                cx.stop_propagation();
+                                                window.remove_window();
+                                            }),
+                                    ),
+                            ),
+                    )
+                    // Centered scrollable settings form body
+                    .child(
+                        v_flex()
+                            .id("settings-content-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .items_center()
+                            .px_6()
+                            .py_8()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(600.))
+                                    .child(self.render_section_content(cx)),
+                            ),
                     ),
             )
     }

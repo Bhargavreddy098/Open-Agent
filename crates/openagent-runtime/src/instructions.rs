@@ -130,6 +130,22 @@ pub fn workspace_instructions_from_file(
     ))
 }
 
+/// Returns the bundle to persist for a session: when `previous` has identical
+/// content (every field except the version), the previous bundle is returned
+/// unchanged so the version is stable; otherwise `candidate` is rebuilt with
+/// `previous.version + 1` (or its own version when there is no previous
+/// bundle).
+pub fn versioned_bundle(
+    previous: Option<&InstructionBundle>,
+    candidate: &InstructionBundle,
+) -> InstructionBundle {
+    match previous {
+        Some(previous) if same_bundle_content(previous, candidate) => previous.clone(),
+        Some(previous) => rebuild_with_version(candidate, previous.version().saturating_add(1)),
+        None => rebuild_with_version(candidate, candidate.version().max(1)),
+    }
+}
+
 fn rebuild_with_version(candidate: &InstructionBundle, version: u32) -> InstructionBundle {
     InstructionBundle::new(
         candidate.bundle_id().to_owned(),
@@ -480,10 +496,10 @@ fn bundle_system_messages(bundle: &InstructionBundle) -> Vec<Value> {
         out.push(system_message(bundle.system_prompt()));
     }
     if !bundle.global_memory().trim().is_empty() {
-        out.push(system_message(&format!(
-            "## Global Memory\n{}",
-            bundle.global_memory().trim()
-        )));
+        // The global memory field carries the assembled trusted instruction
+        // block (memory, extra instructions, skills), which already contains
+        // its own section headers, so it is emitted verbatim.
+        out.push(system_message(bundle.global_memory().trim()));
     }
     if !bundle.policy_summary().trim().is_empty() {
         out.push(system_message(&format!(
@@ -739,6 +755,29 @@ mod tests {
             transcript_revision(&transcript_before),
             Some(7),
             "transcript revision must not move on a bundle change"
+        );
+    }
+
+    #[test]
+    fn versioned_bundle_keeps_version_for_identical_content_and_bumps_otherwise() {
+        let first = expected().assemble();
+        let kept = versioned_bundle(None, &first);
+        assert_eq!(kept.version(), 1);
+        let same = versioned_bundle(Some(&first), &expected().assemble());
+        assert_eq!(same, first);
+        let mut changed = expected();
+        changed.global_memory = "Updated memory note.".to_owned();
+        let bumped = versioned_bundle(Some(&first), &changed.assemble());
+        assert_eq!(bumped.version(), 2);
+        assert_ne!(bumped.content_hash(), first.content_hash());
+        // Reverting the content with a higher previous version still moves the
+        // version forward (append-log semantics) and restores the content.
+        let restored = versioned_bundle(Some(&bumped), &first);
+        assert_eq!(restored.version(), 3);
+        assert_eq!(restored.global_memory(), first.global_memory());
+        assert_ne!(
+            restored, first,
+            "the version differs even when content matches"
         );
     }
 

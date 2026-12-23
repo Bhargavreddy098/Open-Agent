@@ -54,5 +54,17 @@
   { "doc": "docs/development/policy.md", "symbol": "resolve_policy", "source": "crates/openagent-runtime/src/policy.rs" },
   { "doc": "docs/development/policy.md", "symbol": "resolve_tool_permission", "source": "crates/openagent-runtime/src/policy.rs" },
   { "doc": "docs/development/policy.md", "symbol": "PolicyDecision", "source": "crates/openagent-runtime/src/policy.rs" },
-  { "doc": "docs/development/policy.md", "symbol": "Precedence", "source": "crates/openagent-runtime/src/policy.rs" }
+  { "doc": "docs/development/policy.md", "symbol": "Precedence", "source": "crates/openagent-runtime/src/policy.rs" },
+
+  { "doc": "docs/development/runtime-services.md", "symbol": "SqliteStore", "source": "crates/openagent-runtime/src/db.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "BillingService", "source": "crates/openagent-runtime/src/billing.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "RecoveryEngine", "source": "crates/openagent-runtime/src/recovery.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "ProcessService", "source": "crates/openagent-runtime/src/process_service.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "WorkspaceLeaseManager", "source": "crates/openagent-runtime/src/lease.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "AttemptRecord", "source": "crates/openagent-runtime/src/attempt.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "compile_request", "source": "crates/openagent-runtime/src/harness.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "TerminalEmulator", "source": "crates/openagent-runtime/src/terminal.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "FileChange", "source": "crates/openagent-runtime/src/review.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "SignedUpdateManifest", "source": "crates/openagent-runtime/src/update.rs" },
+  { "doc": "docs/development/runtime-services.md", "symbol": "OpaqueBlock", "source": "crates/openagent-protocol/src/messages.rs" }
 ]

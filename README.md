@@ -5,7 +5,7 @@ Native desktop AI coding assistant built with Rust and GPUI Kit (`gpui-kit`), or
 ## Quick start
 
 ```powershell
-cd d:\craft\claude-code-desktop
+cd d:\craft\code-desktop
 cargo run -p openagent-desktop
 ```
 
@@ -13,7 +13,7 @@ cargo run -p openagent-desktop
 
 1. Launch the app with `cargo run -p openagent-desktop`.
 2. Open **Settings -> Providers & Models** (`Ctrl+,`).
-3. Choose a preset (`Preset: OpenRouter (DeepSeek)` or `Preset: Bifrost Local`) or enter a Name, Base URL, and API Key. On Windows, keys are encrypted via DPAPI into `%APPDATA%\openagent\provider-secrets.json`.
+3. Choose a preset (`Preset: OpenRouter (DeepSeek)` or `Preset: Bifrost Local`) or enter a Name, Base URL, and API Key. Provider keys are stored in the operating system keychain (Windows Credential Manager, macOS Keychain, or Linux Secret Service); when the keychain is unavailable they stay in memory for the session only and the app shows a warning.
 4. Click **Save & Fetch Models** and pick a default model.
 
 Optional environment variable fallbacks live in `.env.example`: `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, and `BIFROST_VIRTUAL_KEY`.
@@ -53,7 +53,7 @@ Start at [`docs/README.md`](docs/README.md) for reading paths across the full sy
 - [`docs/runtime/freehand.md`](docs/runtime/freehand.md) documents the active direct host Freehand harness.
 - [`docs/runtime/agent-loop.md`](docs/runtime/agent-loop.md) documents shared HTTP/SSE helpers, model discovery, `AgentEvent`, and hooks in `agent.rs`.
 - [`docs/runtime/tools-and-permissions.md`](docs/runtime/tools-and-permissions.md) documents the 3 core built-in tools, extension tool routing, path containment, and permission evaluation.
-- [`docs/runtime/persistence-and-security.md`](docs/runtime/persistence-and-security.md) documents `store.json`, DPAPI secrets, context compaction, and git helpers.
+- [`docs/runtime/persistence-and-security.md`](docs/runtime/persistence-and-security.md) documents `store.json`, OS keychain secrets, context compaction, and git helpers.
 - [`docs/protocol-and-theme.md`](docs/protocol-and-theme.md) documents `openagent-protocol` and `openagent-theme`.
 - [`docs/desktop/shell-and-wiring.md`](docs/desktop/shell-and-wiring.md) documents `OpenAgentShell`, event pumping, extensions wiring, and the command palette.
 - [`docs/desktop/feature-crates.md`](docs/desktop/feature-crates.md) documents the four Tier 2 feature crates.

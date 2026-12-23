@@ -408,6 +408,48 @@ pub struct ResolvedPolicy {
     pub decision: PolicyDecision,
 }
 
+/// Returns the baseline allowlist of inherited variable NAMES for ordinary
+/// host shell commands.
+///
+/// The list covers the variables a normal shell needs on Windows, macOS, and
+/// Linux: `PATH`, `PATHEXT`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
+/// `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `TEMP`,
+/// `TMP`, `SYSTEMROOT`, `COMSPEC`, `WINDIR`, `APPDATA`, `LOCALAPPDATA`,
+/// `PROGRAMDATA`, `PROGRAMFILES`, and `OS`.
+///
+/// Credential-like variables (API keys, tokens, secrets, provider keys) are
+/// deliberately excluded: they never enter a child environment through the
+/// baseline. Only names are listed; values are only read from the parent
+/// environment at spawn time when present. Callers may extend the returned
+/// policy for a specific request.
+pub fn baseline_host_env_allowlist() -> EnvPolicy {
+    EnvPolicy::new([
+        "PATH",
+        "PATHEXT",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "WINDIR",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "OS",
+    ])
+}
+
 /// Resolves the effective policy for `request`.
 ///
 /// Pure: no IO, no globals, no clock reads. The returned generation is
@@ -1611,5 +1653,90 @@ mod tests {
             decision(DecisionOutcome::Deny, PolicySource::HardDeny)
         );
         Ok(())
+    }
+
+    #[test]
+    fn baseline_host_env_allowlist_allows_ordinary_shell_variables() {
+        let policy = baseline_host_env_allowlist();
+        assert!(!policy.is_empty());
+        let expected = [
+            "PATH",
+            "PATHEXT",
+            "HOME",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "SYSTEMROOT",
+            "COMSPEC",
+            "WINDIR",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMDATA",
+            "PROGRAMFILES",
+            "OS",
+        ];
+        for name in expected {
+            assert!(policy.allows(name), "baseline must allow {name}");
+        }
+        assert_eq!(policy.names().len(), expected.len());
+        assert!(policy.allows("PATH"));
+    }
+
+    #[test]
+    fn baseline_host_env_allowlist_matches_case_insensitively_on_windows() {
+        let policy = baseline_host_env_allowlist();
+        assert_eq!(
+            policy.allows("Path"),
+            cfg!(windows),
+            "EnvPolicy::allows is ASCII case-insensitive on Windows and exact elsewhere"
+        );
+        assert_eq!(
+            policy.allows("systemroot"),
+            cfg!(windows),
+            "EnvPolicy::allows is ASCII case-insensitive on Windows and exact elsewhere"
+        );
+    }
+
+    #[test]
+    fn baseline_host_env_allowlist_rejects_credential_like_variables() {
+        let policy = baseline_host_env_allowlist();
+        let denied = [
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "OPENAGENT_TEST_CANARY",
+            "GITHUB_TOKEN",
+            "DEEPSEEK_API_KEY",
+        ];
+        for name in denied {
+            assert!(
+                !policy.allows(name),
+                "baseline must exclude credential-like variable {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_policy_carries_baseline_host_env_allowlist() {
+        let mut req = request(
+            WorkspaceTrust::trusted(1),
+            PermissionMode::Ask,
+            no_sandbox(),
+        );
+        req.user_settings.env_allowlist = baseline_host_env_allowlist();
+        let policy = resolve_policy(&req);
+        assert!(policy.env.allows("PATH"));
+        assert!(policy.env.allows("HOME"));
+        assert!(!policy.env.allows("OPENAI_API_KEY"));
+        assert!(!policy.env.allows("OPENAGENT_TEST_CANARY"));
     }
 }

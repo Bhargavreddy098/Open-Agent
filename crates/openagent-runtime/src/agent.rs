@@ -1,16 +1,21 @@
 //! Shared OpenAI-compatible HTTP helpers, SSE chunk parsing, runtime event types,
 //! provider model discovery, and lifecycle shell hooks.
 
-use crate::secrets::redact_secrets;
+use crate::policy::baseline_host_env_allowlist;
+use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
+use openagent_protocol::policy::{
+    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
+    WorkspaceRoot,
+};
 use openagent_protocol::{
     AgentExecutionState, AuthHeaderMode, ChatMessage, HookConfig, HookExecutionRecord, HookTrigger,
-    MessageId, ModelConfig, PermissionRequest, PlanStep, RunUsage, SubagentRecord, ToolCallRecord,
+    MessageId, ModelConfig, PermissionRequest, PlanStep, ProviderId, RunUsage, SubagentRecord,
+    ToolCallRecord,
 };
 use reqwest::blocking::Client;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -60,6 +65,43 @@ pub(crate) fn build_stream_client() -> Result<Client, String> {
 
 pub(crate) fn retry_delay(attempt: u32) -> Duration {
     Duration::from_millis(600 * u64::from(attempt))
+}
+
+/// Outcome of classifying a provider HTTP or stream failure for automatic retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderRetryDecision {
+    /// Safe to retry automatically before any response content or tool call was emitted.
+    Retry,
+    /// Stop without replaying because partial content or reasoning was already emitted.
+    StopAfterDelta,
+    /// Stop without replaying because a tool call fragment or call was already emitted.
+    StopAfterToolCall,
+    /// Stop without retrying because the failure is non-retryable.
+    StopNonRetryable,
+}
+
+/// Classifies whether a failed provider request or stream may be retried automatically.
+///
+/// Automatic replay is forbidden once any tool call fragment or text/reasoning delta
+/// has been emitted. Before output begins, connect errors, HTTP 429, and HTTP 5xx
+/// responses are eligible for retry.
+#[must_use]
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn classify_provider_retry(
+    status_code: Option<u16>,
+    is_connect_error: bool,
+    emitted_delta: bool,
+    emitted_tool_call: bool,
+) -> ProviderRetryDecision {
+    if emitted_tool_call {
+        ProviderRetryDecision::StopAfterToolCall
+    } else if emitted_delta {
+        ProviderRetryDecision::StopAfterDelta
+    } else if is_connect_error || matches!(status_code, Some(429 | 500..=599)) {
+        ProviderRetryDecision::Retry
+    } else {
+        ProviderRetryDecision::StopNonRetryable
+    }
 }
 
 pub(crate) fn is_context_overflow_error(status: u16, body: &str) -> bool {
@@ -114,6 +156,7 @@ pub(crate) fn apply_auth(
     match auth_mode {
         AuthHeaderMode::BifrostVirtualKey => builder.header("x-bf-vk", key),
         AuthHeaderMode::ApiKeyHeader => builder.header("x-api-key", key),
+        AuthHeaderMode::GoogleApiKeyHeader => builder.header("x-goog-api-key", key),
         AuthHeaderMode::None => builder,
         AuthHeaderMode::Bearer | _ => builder.bearer_auth(key),
     }
@@ -123,58 +166,19 @@ pub(crate) fn apply_auth(
 /// Prioritizes `DeepSeek` models at the top for convenient selection on `OpenRouter`.
 pub fn fetch_provider_models(
     provider_name: &str,
+    provider_id: &ProviderId,
     base_url: &str,
     api_key: Option<&str>,
     auth_mode: AuthHeaderMode,
 ) -> Result<Vec<ModelConfig>, String> {
-    let client = build_client(25)?;
-    let url = format!("{}/models", normalize_api_base(base_url));
-    let span = tracing::info_span!("provider_request", provider = %provider_name, endpoint = %url);
-    let _span_guard = span.enter();
-    let req = apply_auth(client.get(&url), api_key, auth_mode, base_url);
-    let resp = req
-        .send()
-        .map_err(|e| redact_secrets(&format!("Failed to reach {url}: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        tracing::warn!(status = status.as_u16(), provider = %provider_name, "provider models rejected");
-        let body = resp.text().unwrap_or_default();
-        return Err(redact_secrets(&format!(
-            "HTTP {status}: {}",
-            body.chars().take(240).collect::<String>()
-        )));
-    }
-    let payload: Value = resp
-        .json()
-        .map_err(|e| format!("Invalid /models JSON payload: {e}"))?;
-    let mut models = Vec::new();
-    if let Some(items) = payload.get("data").and_then(Value::as_array) {
-        for item in items {
-            let Some(id) = item.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(id)
-                .to_owned();
-            let context_length = item.get("context_length").and_then(Value::as_u64);
-            models.push(ModelConfig {
-                id: id.to_owned(),
-                name,
-                provider: provider_name.to_owned(),
-                context_length,
-                is_favorite: id.to_lowercase().contains("deepseek"),
-            });
-        }
-    }
-    models.sort_by(|a, b| {
-        let a_ds = a.id.to_lowercase().contains("deepseek");
-        let b_ds = b.id.to_lowercase().contains("deepseek");
-        b_ds.cmp(&a_ds).then_with(|| a.id.cmp(&b.id))
-    });
-    tracing::debug!(models = models.len(), "provider models loaded");
-    Ok(models)
+    crate::gateway::discovery::discover_provider_models(
+        provider_name,
+        provider_id,
+        base_url,
+        openagent_protocol::messages::ApiKind::OpenAiChatCompletions,
+        api_key,
+        auth_mode,
+    )
 }
 
 /// Real-time events emitted by the background harness worker thread to the GPUI UI.
@@ -261,6 +265,9 @@ pub fn run_session_start_hooks(
     execute_hooks(hooks, HookTrigger::OnSessionStart, "", workspace_root)
 }
 
+/// Maximum combined stdout + stderr bytes captured per lifecycle hook run.
+const HOOK_OUTPUT_CAP_BYTES: usize = 256 * 1024;
+
 /// Executes enabled lifecycle hooks matching `trigger` and `tool_name` with a timeout.
 pub fn execute_hooks_with_timeout(
     hooks: &[HookConfig],
@@ -279,61 +286,7 @@ pub fn execute_hooks_with_timeout(
             continue;
         }
         let start = Instant::now();
-        #[cfg(target_os = "windows")]
-        let mut cmd = {
-            use std::os::windows::process::CommandExt as _;
-            let mut c = Command::new("powershell.exe");
-            c.creation_flags(0x0800_0000);
-            c.args(["-NoProfile", "-Command", &hook.command]);
-            c
-        };
-        #[cfg(not(target_os = "windows"))]
-        let mut cmd = {
-            let mut c = Command::new("sh");
-            c.args(["-c", &hook.command]);
-            c
-        };
-        cmd.current_dir(workspace_root)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-
-        let (ok, output) = match cmd.spawn() {
-            Ok(mut child) => {
-                let deadline = Instant::now() + timeout;
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => {
-                            let res = child.wait_with_output();
-                            break match res {
-                                Ok(out) => {
-                                    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                                    let e = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                                    let combined = if s.is_empty() { e } else { s };
-                                    (
-                                        out.status.success(),
-                                        combined.chars().take(400).collect::<String>(),
-                                    )
-                                }
-                                Err(err) => (false, format!("Hook failed: {err}")),
-                            };
-                        }
-                        Ok(None) => {
-                            if Instant::now() >= deadline {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                break (
-                                    false,
-                                    format!("Hook timed out after {} ms.", timeout.as_millis()),
-                                );
-                            }
-                            std::thread::sleep(Duration::from_millis(25));
-                        }
-                        Err(err) => break (false, format!("Hook wait failed: {err}")),
-                    }
-                }
-            }
-            Err(err) => (false, format!("Hook failed: {err}")),
-        };
+        let (ok, output) = run_single_hook(&hook.command, workspace_root, timeout);
         let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         records.push(HookExecutionRecord {
             hook_id: hook.id.clone(),
@@ -345,6 +298,61 @@ pub fn execute_hooks_with_timeout(
         });
     }
     records
+}
+
+fn run_single_hook(command: &str, workspace_root: &Path, timeout: Duration) -> (bool, String) {
+    let root = match WorkspaceRoot::new(workspace_root) {
+        Ok(root) => root,
+        Err(err) => return (false, format!("Hook failed: {err}")),
+    };
+    let policy = EffectivePolicy {
+        generation: PolicyGeneration::initial(),
+        fs_read_roots: vec![root.clone()],
+        fs_write_roots: vec![root.clone()],
+        network: NetworkPolicy::Deny,
+        env: baseline_host_env_allowlist(),
+        host_execution: HostExecution::Allowed,
+        sandbox_required: SandboxRequirement::NotRequired,
+    };
+    #[cfg(target_os = "windows")]
+    let (program, args) = (
+        "powershell.exe".to_owned(),
+        vec![
+            "-NoProfile".to_owned(),
+            "-Command".to_owned(),
+            command.to_owned(),
+        ],
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (program, args) = ("sh".to_owned(), vec!["-c".to_owned(), command.to_owned()]);
+
+    let request = ProcessRequest {
+        program,
+        args,
+        cwd: root.as_path().to_path_buf(),
+        timeout,
+        output_cap_bytes: HOOK_OUTPUT_CAP_BYTES,
+        extra_env: BTreeMap::new(),
+    };
+    match ProcessService::new().run(&request, &policy, None) {
+        Ok(outcome) if outcome.timed_out => (
+            false,
+            format!("Hook timed out after {} ms.", timeout.as_millis()),
+        ),
+        Ok(outcome) if outcome.cancelled => (false, "Hook cancelled.".to_owned()),
+        Ok(outcome) => {
+            let s = outcome.stdout.trim();
+            let e = outcome.stderr.trim();
+            let combined = if s.is_empty() { e } else { s };
+            (
+                outcome.exit_code == Some(0),
+                combined.chars().take(400).collect::<String>(),
+            )
+        }
+        Err(ProcessError::Io(err)) => (false, format!("Hook wait failed: {err}")),
+        Err(ProcessError::Spawn { source, .. }) => (false, format!("Hook failed: {source}")),
+        Err(err) => (false, format!("Hook failed: {err}")),
+    }
 }
 
 fn execute_hooks(
@@ -365,8 +373,8 @@ fn execute_hooks(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_context_overflow_error, is_stream_options_error, parse_openai_sse_data,
-        run_session_start_hooks, sleep_with_cancel,
+        ProviderRetryDecision, classify_provider_retry, is_context_overflow_error,
+        is_stream_options_error, parse_openai_sse_data, run_session_start_hooks, sleep_with_cancel,
     };
     use crate::store::new_id;
     use openagent_protocol::{HookConfig, HookId, HookTrigger};
@@ -512,6 +520,66 @@ mod tests {
                 .and_then(|v| v.pointer("/choices/0/delta/content"))
                 .and_then(serde_json::Value::as_str),
             Some("hi")
+        );
+    }
+
+    #[test]
+    fn classify_provider_retry_handles_all_variants_and_edge_cases() {
+        // Pre-delta retryable HTTP status codes.
+        assert_eq!(
+            classify_provider_retry(Some(429), false, false, false),
+            ProviderRetryDecision::Retry
+        );
+        assert_eq!(
+            classify_provider_retry(Some(500), false, false, false),
+            ProviderRetryDecision::Retry
+        );
+        assert_eq!(
+            classify_provider_retry(Some(503), false, false, false),
+            ProviderRetryDecision::Retry
+        );
+        assert_eq!(
+            classify_provider_retry(Some(599), false, false, false),
+            ProviderRetryDecision::Retry
+        );
+
+        // Pre-delta connect error retries even without an HTTP status.
+        assert_eq!(
+            classify_provider_retry(None, true, false, false),
+            ProviderRetryDecision::Retry
+        );
+
+        // Pre-delta non-retryable statuses and non-connect transport errors stop.
+        for status in [400, 401, 404, 499, 600] {
+            assert_eq!(
+                classify_provider_retry(Some(status), false, false, false),
+                ProviderRetryDecision::StopNonRetryable,
+                "status {status} should not retry"
+            );
+        }
+        assert_eq!(
+            classify_provider_retry(None, false, false, false),
+            ProviderRetryDecision::StopNonRetryable
+        );
+
+        // Once any text or reasoning delta is emitted, never replay.
+        assert_eq!(
+            classify_provider_retry(Some(503), false, true, false),
+            ProviderRetryDecision::StopAfterDelta
+        );
+        assert_eq!(
+            classify_provider_retry(None, true, true, false),
+            ProviderRetryDecision::StopAfterDelta
+        );
+
+        // Once any tool call is emitted, never replay — takes precedence over deltas and connect errors.
+        assert_eq!(
+            classify_provider_retry(Some(500), false, false, true),
+            ProviderRetryDecision::StopAfterToolCall
+        );
+        assert_eq!(
+            classify_provider_retry(Some(503), true, true, true),
+            ProviderRetryDecision::StopAfterToolCall
         );
     }
 }

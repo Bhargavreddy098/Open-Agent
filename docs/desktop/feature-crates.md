@@ -13,9 +13,14 @@ Exports `SidebarView`, `TitleBar`, and `TitleBarProps`. No unit tests.
 
 ## `openagent-feature-chat` (`features/chat/`)
 
-Exports `ChatWorkspaceView`. No unit tests.
+Exports `ChatWorkspaceView`, `ModelPicker`, `ModelPickerState`, `ModelSelection`, `ChatComposer`, `Composer`, `Submission`, `AttachedFile`, `AttachmentKind`, `ApprovalCard`, `ApprovalCardState`, `ApprovalRequest`, `Decision`, `Risk`, `StreamingMarkdown`, `linkify_citations`, `ReasoningBlock`, and `ReasoningStatus`.
 
-- **`src/chat_view.rs`:** Welcome view, composer (`TextareaState`, file attachments, permission/effort cycle pills, inline model picker capped at 40 models), transcript, inline permission approval card (including scoped MCP rules), and context footer. The enabled skill readiness badge now displays in Freehand mode (the old `!is_freehand` gate was removed).
+- **`src/chat_view.rs`:** Welcome view, composer (`TextareaState`, file attachments, permission/effort cycle pills, searchable `ModelPicker` popover, inline `ApprovalCard`, `ReasoningBlock`, `StreamingMarkdown`, `VerbCycler` + `ElapsedTimer`, `Skeleton` loading lines, and context footer). The enabled skill readiness badge displays in Freehand mode.
+- **`src/model_picker.rs`:** `ModelPicker`, `ModelPickerState`, and `ModelSelection` (`Auto` / `Model(id)`) with search filtering, highlight wrap-around, capability icons, context length badge, and pinned favorites.
+- **`src/composer.rs`:** Standalone `Composer`, `ChatComposer`, `AttachedFile`, `AttachmentKind`, and `Submission` integrating `ModelPicker`, context usage bar, `VerbCycler`, `ElapsedTimer`, attachment triggers, and app toggle tray.
+- **`src/approval_card.rs`:** `ApprovalCard`, `ApprovalCardState`, `ApprovalRequest`, `Risk`, and `Decision` with risk-tinted chrome, key-value detail rows, and hover-paused expiration countdown (`expires_in`).
+- **`src/streaming_markdown.rs`:** `StreamingMarkdown` wrapping `TextView::markdown().stream_fade(...)` with TTFT/elapsed timing metadata and clickable inline `[n]` citations via `linkify_citations()`.
+- **`src/reasoning_block.rs`:** Collapsible `ReasoningBlock` and `ReasoningStatus` (`Thinking`, `Completed`, `Stopped`, `Failed`) with shimmer header, duration seconds, and inline stop button.
 - **`src/tool_cards.rs`:** `render_tool_card()` and `render_plan_timeline()` with category badges (`Mcp`, `Skill`, `Verification`, `Subagent`, `Planning`, etc.), MCP pulsing dot, diff preview, output preview, and retry button.
 
 ## `openagent-feature-inspector` (`features/inspector/`)
@@ -41,4 +46,4 @@ Exports `SettingsView` and `ExtensionsTab` across two cohesive modules (`src/set
 | Hooks | `Hooks` | `settings_view.rs` + `extensions_view.rs` | Trigger selector across all 4 `HookTrigger` variants, hook form, toggle, delete, and recent `HookExecuted` history panel |
 | Memory (`AGENTS.md`) | `Memory` | `settings_view.rs` | Global memory (`store.json`) and project `<workspace>/AGENTS.md` |
 | Keyboard shortcuts | `Shortcuts` | `settings_view.rs` | Static table of 7 shortcuts |
-| About | `About` | `settings_view.rs` | Version (`2.0.0`), `store.json` path, DPAPI status |
+| About | `About` | `settings_view.rs` | Version (`2.0.0`), `store.json` path, OS keychain status and credential warning (`set_credential_storage`) |

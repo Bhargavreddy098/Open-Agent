@@ -1,23 +1,27 @@
 //! Official `OpenAI` plugins marketplace sync and installation (`openai/plugins`).
 
 use crate::plugins::{install_staged_from_dir, load_plugin_manifest, validate_plugin_id};
+use crate::policy::baseline_host_env_allowlist;
+use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
 use crate::store::LocalStore;
+use openagent_protocol::policy::{
+    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
+    WorkspaceRoot,
+};
 use openagent_protocol::{
     CredentialSpec, InstalledPlugin, McpTransportKind, OpenAiMarketplaceEntry, PluginSource,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Default official `OpenAI` plugins repository URL.
 pub const OPENAI_PLUGINS_REPO_URL: &str = "https://github.com/openai/plugins.git";
 const OPENAI_REPO_DIR: &str = "openai-plugins-repo";
 const MARKETPLACE_REL_PATH: &str = ".agents/plugins/marketplace.json";
 const GIT_TIMEOUT_SECS: u64 = 120;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const GIT_OUTPUT_CAP_BYTES: usize = 1024 * 1024;
 
 /// Returns the local sparse-checkout cache directory for `openai/plugins`.
 pub fn openai_marketplace_repo_dir(data_dir: &Path) -> PathBuf {
@@ -132,57 +136,61 @@ pub fn sync_openai_marketplace_repo(
     let timeout = Duration::from_secs(GIT_TIMEOUT_SECS);
 
     if repo_dir.join(".git").is_dir() {
-        let mut fetch = git_cmd();
-        fetch.current_dir(&repo_dir).args([
-            "-c",
-            "core.longpaths=true",
-            "fetch",
-            "--depth",
-            "1",
-            "origin",
-        ]);
-        run_git_with_timeout(fetch, timeout)?;
-
-        let mut reset = git_cmd();
-        reset.current_dir(&repo_dir).args([
-            "-c",
-            "core.longpaths=true",
-            "reset",
-            "--hard",
-            "FETCH_HEAD",
-        ]);
-        run_git_with_timeout(reset, timeout)?;
+        run_git_with_timeout(
+            &repo_dir,
+            &[
+                "-c",
+                "core.longpaths=true",
+                "fetch",
+                "--depth",
+                "1",
+                "origin",
+            ],
+            timeout,
+        )?;
+        run_git_with_timeout(
+            &repo_dir,
+            &["-c", "core.longpaths=true", "reset", "--hard", "FETCH_HEAD"],
+            timeout,
+        )?;
     } else {
-        if let Some(parent) = repo_dir.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating data directory: {e}"))?;
-        }
+        let parent = repo_dir
+            .parent()
+            .ok_or_else(|| "OpenAI plugins cache directory has no parent.".to_owned())?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating data directory: {e}"))?;
         if repo_dir.exists() {
             let _ = std::fs::remove_dir_all(&repo_dir);
         }
-        let mut clone = git_cmd();
-        clone.args([
-            "-c",
-            "core.longpaths=true",
-            "clone",
-            "--depth",
-            "1",
-            "--filter=blob:none",
-            "--sparse",
-            OPENAI_PLUGINS_REPO_URL,
-        ]);
-        clone.arg(&repo_dir);
-        run_git_with_timeout(clone, timeout)?;
-
-        let mut sparse = git_cmd();
-        sparse.current_dir(&repo_dir).args([
-            "-c",
-            "core.longpaths=true",
-            "sparse-checkout",
-            "set",
-            ".agents/plugins",
-        ]);
-        run_git_with_timeout(sparse, timeout)?;
+        let repo_dir_str = repo_dir
+            .to_str()
+            .ok_or_else(|| "OpenAI plugins repository path must be valid UTF-8.".to_owned())?;
+        run_git_with_timeout(
+            parent,
+            &[
+                "-c",
+                "core.longpaths=true",
+                "clone",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--sparse",
+                OPENAI_PLUGINS_REPO_URL,
+                repo_dir_str,
+            ],
+            timeout,
+        )?;
+        run_git_with_timeout(
+            &repo_dir,
+            &[
+                "-c",
+                "core.longpaths=true",
+                "sparse-checkout",
+                "set",
+                ".agents/plugins",
+            ],
+            timeout,
+        )?;
     }
 
     let manifest_path = repo_dir.join(MARKETPLACE_REL_PATH);
@@ -205,15 +213,17 @@ pub fn install_openai_plugin(
     }
 
     let rel_plugin = format!("plugins/{trimmed}");
-    let mut sparse = git_cmd();
-    sparse.current_dir(&repo_dir).args([
-        "-c",
-        "core.longpaths=true",
-        "sparse-checkout",
-        "add",
-        &rel_plugin,
-    ]);
-    run_git_with_timeout(sparse, Duration::from_secs(GIT_TIMEOUT_SECS))?;
+    run_git_with_timeout(
+        &repo_dir,
+        &[
+            "-c",
+            "core.longpaths=true",
+            "sparse-checkout",
+            "add",
+            &rel_plugin,
+        ],
+        Duration::from_secs(GIT_TIMEOUT_SECS),
+    )?;
 
     let plugin_dir = repo_dir.join("plugins").join(trimmed);
     if !plugin_dir.is_dir() {
@@ -268,48 +278,51 @@ fn humanize_slug(slug: &str) -> String {
         .join(" ")
 }
 
-fn git_cmd() -> Command {
-    let mut cmd = Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+fn run_git_with_timeout(cwd: &Path, args: &[&str], timeout: Duration) -> Result<(), String> {
+    let root = WorkspaceRoot::new(cwd)?;
+    let policy = EffectivePolicy {
+        generation: PolicyGeneration::initial(),
+        fs_read_roots: vec![root.clone()],
+        fs_write_roots: vec![root.clone()],
+        network: NetworkPolicy::AllowAll,
+        env: baseline_host_env_allowlist(),
+        host_execution: HostExecution::Allowed,
+        sandbox_required: SandboxRequirement::NotRequired,
+    };
+    let mut extra_env = BTreeMap::new();
+    extra_env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
+    let request = ProcessRequest {
+        program: "git".to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        cwd: root.as_path().to_path_buf(),
+        timeout,
+        output_cap_bytes: GIT_OUTPUT_CAP_BYTES,
+        extra_env,
+    };
+    let outcome = ProcessService::new()
+        .run(&request, &policy, None)
+        .map_err(|err| match err {
+            ProcessError::Spawn { source, .. } => format!("Failed to spawn git: {source}"),
+            ProcessError::Io(source) => format!("git wait failed: {source}"),
+            other => format!("Failed to run git: {other}"),
+        })?;
+    if outcome.timed_out {
+        return Err(format!("git timed out after {} s", timeout.as_secs()));
     }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd
-}
-
-fn run_git_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(), String> {
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn git: {e}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output();
-                if status.success() {
-                    return Ok(());
-                }
-                let stderr = output
-                    .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_owned())
-                    .unwrap_or_default();
-                return Err(if stderr.is_empty() {
-                    format!("git exited with status {status}")
-                } else {
-                    stderr
-                });
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("git timed out after {} s", timeout.as_secs()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("git wait failed: {e}")),
-        }
+    if outcome.cancelled {
+        return Err("git cancelled".to_owned());
+    }
+    if outcome.exit_code == Some(0) {
+        return Ok(());
+    }
+    let stderr = outcome.stderr.trim();
+    if stderr.is_empty() {
+        let code = outcome
+            .exit_code
+            .map_or_else(|| "unknown".to_owned(), |c| c.to_string());
+        Err(format!("git exited with status {code}"))
+    } else {
+        Err(stderr.to_owned())
     }
 }
 

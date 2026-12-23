@@ -4,7 +4,7 @@
 use openagent_protocol::policy::WorkspaceTrust;
 use openagent_protocol::{
     AgentExecutionState, AppSettings, AutomationTask, ChatMessage, HookConfig, InstalledPlugin,
-    McpServerConfig, ModelConfig, PluginPermissionPolicy, ProviderConnection, Session,
+    McpServerConfig, ModelConfig, PluginPermissionPolicy, ProviderConnection, ProviderId, Session,
     SessionCheckpoint, SessionUsage, SubagentStatus, UsageSummary, Workspace,
 };
 use serde::{Deserialize, Serialize};
@@ -708,6 +708,10 @@ impl LocalStore {
             }
         }
 
+        if migrate_provider_identity(&mut self.data) {
+            mutated = true;
+        }
+
         let session_count = u64::try_from(self.data.sessions.len()).unwrap_or(u64::MAX);
         if self.data.usage.total_sessions < session_count {
             self.data.usage.total_sessions = session_count;
@@ -716,6 +720,19 @@ impl LocalStore {
 
         let known_ids: BTreeSet<&str> = self.data.sessions.iter().map(|s| s.id.as_str()).collect();
         warnings.extend(collect_orphaned_freehand_dirs(&self.data_dir, &known_ids));
+
+        let unowned: Vec<String> = self
+            .data
+            .models
+            .iter()
+            .filter(|m| m.provider_id.is_empty() && !m.provider.trim().is_empty())
+            .map(|m| m.id.clone())
+            .collect();
+        if !unowned.is_empty() {
+            warnings.push(format!(
+                "Legacy models {unowned:?} have no owning provider recorded; re-fetch them to bind a stable provider ID."
+            ));
+        }
 
         if mutated && let Err(err) = self.save() {
             warnings.push(format!(
@@ -729,6 +746,37 @@ impl LocalStore {
         );
         warnings
     }
+}
+
+/// One-time backwards-compatible migration resolving legacy
+/// `ModelConfig.provider` display names to stable `ProviderId` values.
+///
+/// A legacy model is bound to the provider whose display name matches when
+/// that name is unique across saved providers. Ambiguous names (zero or
+/// multiple providers) are left explicitly unowned (`provider_id` empty)
+/// rather than guessed, so renaming a provider can never silently rebind a
+/// model to the wrong owner.
+fn migrate_provider_identity(data: &mut PersistedData) -> bool {
+    let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for prov in &data.providers {
+        *name_counts.entry(prov.name.clone()).or_default() += 1;
+    }
+    let unique_providers: BTreeMap<&str, &ProviderId> = data
+        .providers
+        .iter()
+        .filter(|prov| name_counts[prov.name.as_str()] == 1)
+        .map(|prov| (prov.name.as_str(), &prov.id))
+        .collect();
+    let mut mutated = false;
+    for model in &mut data.models {
+        if model.provider_id.is_empty() && !model.provider.trim().is_empty() {
+            if let Some(&pid) = unique_providers.get(model.provider.trim()) {
+                model.provider_id = pid.clone();
+                mutated = true;
+            }
+        }
+    }
+    mutated
 }
 
 #[cfg(test)]
@@ -772,6 +820,7 @@ mod tests {
             branch: None,
             env: ExecutionEnv::Local,
             model: "test-model".to_owned(),
+            provider_id: None,
             permission_mode: PermissionMode::Ask,
             effort: EffortLevel::Medium,
             pinned: false,

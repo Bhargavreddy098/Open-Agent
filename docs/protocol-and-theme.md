@@ -43,3 +43,7 @@ Sole owner of raw hex and RGBA color literals, brand assets, iconography, and mo
 - `apply_appearance(appearance, cx)` maps `Dark` to `ThemeMode::Dark`, while `Light` and `System` both map to `ThemeMode::Light`.
 - `icons.rs` exports `FileIconTone`, `file_icon_for`, `tool_category_icon`, `tool_status_icon`, `tool_status_color`, `agent_state_icon`, and `agent_state_color`.
 - `motion.rs` exports `pulse_dot`, `live_beacon`, `agent_state_pill`, `fade_reveal`, `format_duration_ms`, and `format_tokens`.
+- `skeleton.rs` exports `Skeleton`, `SkeletonShape`, and `skeleton_line_width` wrapping `gpui_kit::component::skeleton::Skeleton`.
+- `timer.rs` exports `ElapsedClock`, `ElapsedTimer`, and `format_elapsed` (automatically pausing while `AgentExecutionState::ToolPendingApproval`).
+- `reveal.rs` exports `TextReveal`, `TextRevealState`, and `REVEAL_CHUNK_FADE` for append-only progressive reveal.
+- `verbs.rs` exports `VerbCycler`, `VerbPack`, `VERB_CYCLE_INTERVAL`, `deterministic_verb_order`, and `select_verb`.

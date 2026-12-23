@@ -34,12 +34,13 @@ When `extensions` contains discovered MCP tools or enabled skills, `run_freehand
 
 ## Host execution (`HostShellExecutor`)
 
-`HostShellExecutor::new(config, workspace_root, session_dir)` runs `bash -lc <command>` directly with `current_dir(&workspace_root)` and `FREEHAND_SESSION=<session_dir>`.
+`HostShellExecutor::new(config, workspace_root, session_dir)` runs `bash -lc <command>` through the policy-scoped `ProcessService` with `cwd = workspace_root`, `FREEHAND_SESSION=<session_dir>` passed as request-scoped `extra_env`, and an `EffectivePolicy` that carries the baseline host env allowlist (`baseline_host_env_allowlist()`, which excludes provider API keys and other credential-like variables).
 
+- `BashExecutor` has defaulted `execute_with_policy` and `execute_in_context_with_policy` methods; the main-loop bash tool and the subagent bash path call them with the run's resolved policy, adding the subagent worktree and session directory to the read/write roots. `execute` and `execute_in_context` build a default host policy rooted at their workspace root for direct/test callers.
+- A policy that forbids host execution returns a denial before any spawn; a policy that requires a sandbox fails closed with `Unavailable` because no sandbox backend is admitted yet.
 - On Windows, `resolve_host_bash()` checks Git for Windows paths before searching `PATH` and skips WSL stubs (`system32\bash.exe`, `sysnative\bash.exe`, `windowsapps\bash.exe`).
 - On Unix, it checks `/bin/bash` and then `PATH`.
-- Known provider API key env vars (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `BIFROST_VIRTUAL_KEY`) are stripped.
-- Timeout or cancellation terminates the process tree (`taskkill /T /F /PID` on Windows, `child.kill()` on Unix).
+- Timeout or cancellation kills the child and process tree through the service (best-effort `taskkill /T /F` on Windows, terminate/kill on Unix), and stdout/stderr are capped at `max_output_bytes`.
 
 ## Permission checks and timed hooks
 

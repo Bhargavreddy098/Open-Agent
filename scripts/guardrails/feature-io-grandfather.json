@@ -1,5 +1,1 @@
-{
-  "features/chat/src/chat_view.rs": {
-    "std::fs": 1
-  }
-}
+{}

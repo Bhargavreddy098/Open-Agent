@@ -51,8 +51,8 @@ Implemented in `features/settings/src/settings_view.rs` and `features/settings/s
 | --- | --- | --- |
 | General | `General` | `Send on Enter`, `Auto-scroll transcript`, `Max agent steps per turn`, `Extra system prompt instructions`, `FreehandConfig` timeouts/budgets/pricing. |
 | Appearance | `Appearance` | `Light`, `Dark`, `System` (`System` resolves to `Light`). |
-| Providers & Models | `Gateway` | Presets (`Preset: OpenRouter (DeepSeek)`, `Preset: Bifrost Local`), DPAPI-backed provider keys on Windows, `Save & Fetch Models`, saved provider cards, searchable model list (top 80). |
-| Permissions | `Permissions` | Default mode pills (`Ask`, `Accept edits`, `Plan`, `Auto`) and saved allow rules list. |
+| Providers & Models | `Gateway` | Presets (`Preset: OpenRouter (DeepSeek)`, `Preset: Bifrost Local`), OS-keychain-backed provider keys, `Save & Fetch Models`, saved provider cards, searchable model list (top 80). |
+| Permissions | `Permissions` | Default mode pills (`Ask`, `Accept edits`, `Plan`, `Auto`), saved allow rules list, and a Trusted Workspaces list with per-workspace Revoke. |
 | Environment | `Environment` | Resolved host `bash` path, `rg` check, path boundary info, `store.json` path, and active 3 core built-in tools from `builtin_tools()`. |
 | Plugins & MCP | `Mcp` | Unified home for plugins and MCP servers. **Installed & Servers** tab manages local/Git/catalog plugins (embedded MCP `Handshake`, policy pills, encrypted secret inputs, update, enable/disable, remove) alongside standalone custom Stdio and Streamable HTTP MCP servers. **Catalog** tab lists 11 real integration categories with host prerequisite checks. |
 | OpenAI Plugins | `OpenAiPlugins` | Dedicated section synced from `https://github.com/openai/plugins.git` via Windows-safe sparse checkout. Search, 10-category filter, Install, Update, On/Off, MCP `Handshake`, and Remove. Runs on the same unified runtime. |
@@ -60,7 +60,7 @@ Implemented in `features/settings/src/settings_view.rs` and `features/settings/s
 | Hooks | `Hooks` | Trigger selector (`Pre-tool use`, `Post-tool use`, `Session start`, `Turn end`), hook form, toggle, delete, and recent `HookExecuted` history panel. |
 | Memory (`AGENTS.md`) | `Memory` | Edit and save `Global memory` (`store.json`) and `Project AGENTS.md` (`<workspace>/AGENTS.md`). |
 | Keyboard shortcuts | `Shortcuts` | Static reference table of 7 shortcuts. |
-| About | `About` | Version (`2.0.0`), `store.json` path, DPAPI status. |
+| About | `About` | Version (`2.0.0`), `store.json` path, OS keychain status plus any session-only credential warning. |
 
 ## 5. Active runtime capabilities
 

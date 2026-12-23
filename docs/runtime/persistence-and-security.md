@@ -47,11 +47,13 @@ All operations error on invalid paths instead of guessing. Callers own persisten
 
 ## Secret storage and redaction (`secrets.rs`)
 
-`SecretStore` persists encrypted secrets in `<data_dir>/provider-secrets.json` using envelope `{ "dpapi": true, "payload": "<base64>" }`.
+`SecretStore` persists secrets in the operating system keychain through `keyring` 3.6.3 (Windows Credential Manager, macOS Keychain, Linux Secret Service; per-OS features in `crates/openagent-runtime/Cargo.toml`). No PowerShell child process is ever spawned for secrets.
 
-- **Windows:** `powershell.exe -NoProfile -NonInteractive` with `CREATE_NO_WINDOW` invokes `System.Security.Cryptography.ProtectedData` (`CurrentUser`). Persists via `atomic_write_file()`.
-- **Non-Windows:** `dpapi_available = false`. Secrets stay in memory only and `persist()` returns an error explaining DPAPI is unavailable.
-- **`Debug` safety:** Custom `fmt::Debug` prints `path`, `key_count`, and `dpapi_available` only (never raw secret values).
+- **Probe on open:** `open(data_dir)` probes the keychain once (`reload()`); a successful probe with no index entry still counts as available (`is_keychain_active()`), while a locked or absent keychain sets the store to session-only memory and `storage_warning()` explains that credentials will not persist after exit. Every `set_*` save returns an explicit error in session-only mode; nothing is written in plaintext as a fallback.
+- **Index entry:** an `__openagent_index__` account lists the scoped account names; each secret is one keychain entry under service `openagent`. `reload()` re-registers loaded values with the redaction registry.
+- **Legacy DPAPI file:** a pre-existing `<data_dir>/provider-secrets.json` is detected (`legacy_dpapi_present`) and left untouched. There is no automatic import yet, and no PowerShell decryption path; `storage_warning()` tells the user to re-enter those keys so they are stored in the OS keychain.
+- **`Debug` safety:** Custom `fmt::Debug` prints `path`, `service`, `key_count`, `persisted_key_count`, `keychain_state`, and `legacy_dpapi_present` only (never raw secret values).
+- **Unvalidated platforms:** the Phase 0.3 credential spike validated Windows Credential Manager only; macOS Keychain and Linux Secret Service behavior is unverified on this machine, so an unavailable backend fails closed to session-only memory.
 
 ### Scoped credentials
 
@@ -81,6 +83,6 @@ All 12 public functions shell out to `git` via `std::process::Command::new("git"
 - `trust.rs`: covers key normalization rejections (relative, `..`, bare roots), trusted/untrusted/clear semantics with `now_ms` recording, corrupted-entry fail-closed behavior, and Windows case-insensitive key matching (`windows_keys_match_case_insensitively`, skipped with a notice on non-Windows hosts).
 - `instructions.rs`: covers bundle assembly determinism, persistence in `PersistedData::instruction_bundles` (round-trip, legacy empty load, tampered stored bundle fails closed with a startup warning), memory changes creating a new bundle version without touching the transcript, v1 -> v2 migration extracting trusted system entries and recording tampered ones, request compilation after transcript tampering, untrusted workspace guidance labeling, and conversation role validation.
 - `workspace_fs.rs`: covers relative-path hazard rejection (empty, NUL, absolute, UNC, drive prefix, `.`/`..`, Windows-invalid names, reserved device names), symlink and junction escapes, hard-link write behavior, case variants and path injection, atomic version-checked writes leaving no temp files, and a swap-after-check race; platform-dependent fixtures skip with an explicit notice instead of a fake pass.
-- `secrets.rs`: covers redacted `Debug`, short-prefix scanning, multi-vendor/Bearer patterns, exact-value scrubbing, and scoped DPAPI atomic round-trips.
+- `secrets.rs`: covers redacted `Debug`, short-prefix scanning, multi-vendor/Bearer patterns, exact-value scrubbing, session-only fallback with an explicit save error, and keychain round-trips when a keychain is available.
 - `context.rs`: covers compaction, tool-pair preservation, Freehand metrics, and the 11-section summary.
 - `git.rs`: no inline unit tests.

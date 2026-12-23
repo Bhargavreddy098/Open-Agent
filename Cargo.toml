@@ -4,6 +4,7 @@ members = [
     # Tier 3: Foundational libraries & headless runtime
     "crates/openagent-protocol",
     "crates/openagent-theme",
+    "crates/openagent-sandbox-windows",
     "crates/openagent-runtime",
     # Tier 2: Decoupled feature crates (zero cross-feature dependencies)
     "features/workspace",
@@ -38,9 +39,22 @@ sha2 = "0.10"
 # Capability-handle filesystem containment (refactor-plan Phase 0.3 GO decision)
 cap-std = "4.0.3"
 
+# Cross-platform OS credential storage (refactor-plan Phase 2 GO decision)
+keyring = { version = "3.6.3", default-features = false }
+
+# Terminal screen model (refactor-plan Phase 0.3 PARTIAL GO decision)
+vt100 = "0.18.1"
+
+# SQLite authority for leases, recovery transactions, and immutable billing (Phase 4)
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+
+# Ed25519 signature verification for update manifests (Phase 9)
+ring = "0.17"
+
 # Internal workspace crates (strict DAG: crates/* -> features/* -> apps/*)
 openagent-protocol = { path = "crates/openagent-protocol" }
 openagent-theme = { path = "crates/openagent-theme" }
+openagent-sandbox-windows = { path = "crates/openagent-sandbox-windows" }
 openagent-runtime = { path = "crates/openagent-runtime" }
 openagent-feature-workspace = { path = "features/workspace" }
 openagent-feature-chat = { path = "features/chat" }

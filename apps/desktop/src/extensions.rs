@@ -4,7 +4,8 @@ use crate::app::OpenAgentShell;
 use gpui_kit::{Context, WeakEntity};
 use openagent_feature_settings::SettingsView;
 use openagent_protocol::{
-    HookConfig, HookId, HookTrigger, McpServerConfig, McpTransportKind, ToolApprovalDefault,
+    HookConfig, HookId, HookTrigger, McpServerConfig, McpTransportKind, SkillInfo,
+    ToolApprovalDefault,
 };
 use openagent_runtime::{
     FreehandExtensions, check_plugin_prerequisites_cached, install_openai_plugin,
@@ -15,6 +16,29 @@ use openagent_runtime::{
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+
+/// Filters discovered skills for the active workspace trust state.
+///
+/// Workspace-scoped skills are dropped when `trusted` is `false`; global and
+/// plugin-contributed skills remain available.
+pub(super) fn skills_for_workspace_trust(skills: Vec<SkillInfo>, trusted: bool) -> Vec<SkillInfo> {
+    if trusted {
+        skills
+    } else {
+        skills
+            .into_iter()
+            .filter(|skill| skill.scope != "workspace")
+            .collect()
+    }
+}
+
+/// Returns hooks only when the active workspace is trusted.
+///
+/// Hooks execute shell commands in the workspace (including plugin-contributed
+/// hooks), so they stay inactive until trust is granted.
+pub(super) fn hooks_for_workspace_trust(hooks: Vec<HookConfig>, trusted: bool) -> Vec<HookConfig> {
+    if trusted { hooks } else { Vec::new() }
+}
 
 impl OpenAgentShell {
     /// Reloads the bundled catalog and refreshes prerequisite status for catalog and installed plugins.
@@ -72,14 +96,19 @@ impl OpenAgentShell {
     }
 
     /// Builds an immutable extension snapshot passed into `run_freehand_turn()`.
+    ///
+    /// Untrusted workspaces receive no workspace-scoped skills and no hooks
+    /// (including plugin-contributed hooks), so hooks and workspace skills stay
+    /// inactive until trust is granted.
     pub(super) fn build_freehand_extensions(&self) -> FreehandExtensions {
+        let trusted = self.active_workspace_trusted();
         FreehandExtensions {
             mcp_servers: self.store.data().mcp_servers.clone(),
             mcp_statuses: self.mcp_statuses.clone(),
             mcp_pool: Some(Arc::clone(&self.mcp_pool)),
             secret_snapshot: self.secrets.secret_snapshot(),
-            skills: self.discovered_skills.clone(),
-            hooks: self.store.data().hooks.clone(),
+            skills: skills_for_workspace_trust(self.discovered_skills.clone(), trusted),
+            hooks: hooks_for_workspace_trust(self.store.data().hooks.clone(), trusted),
             plugin_permissions: self.store.data().plugin_permissions.clone(),
         }
     }
@@ -470,7 +499,7 @@ impl OpenAgentShell {
             format!("Set `{plugin_id}` default policy to {}.", policy.label()),
             cx,
         );
-        self.sync_views(cx);
+        self.bump_policy_generation(cx);
     }
 
     fn save_plugin_secret(
@@ -551,7 +580,7 @@ impl OpenAgentShell {
             srv.default_policy = policy;
         }
         self.save_store(cx);
-        self.sync_views(cx);
+        self.bump_policy_generation(cx);
     }
 
     /// Re-probes every enabled MCP server concurrently on background threads.
@@ -567,5 +596,79 @@ impl OpenAgentShell {
         for id in ids {
             self.probe_mcp_by_id(&id, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hooks_for_workspace_trust, skills_for_workspace_trust};
+    use openagent_protocol::{HookConfig, HookId, HookTrigger, SkillInfo, SkillMode};
+    use std::collections::BTreeMap;
+
+    fn skill(id: &str, scope: &str) -> SkillInfo {
+        SkillInfo {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            description: String::new(),
+            scope: scope.to_owned(),
+            path: String::new(),
+            enabled: true,
+            active: false,
+            mode: SkillMode::Auto,
+            plugin_id: None,
+            license: None,
+            compatibility: None,
+            metadata: BTreeMap::new(),
+            allowed_tools: Vec::new(),
+            has_scripts: false,
+            has_references: false,
+            has_assets: false,
+        }
+    }
+
+    fn hook(id: &str) -> HookConfig {
+        HookConfig {
+            id: HookId::new(id.to_owned()),
+            name: id.to_owned(),
+            trigger: HookTrigger::PostToolUse,
+            matcher: String::new(),
+            command: "echo test".to_owned(),
+            enabled: true,
+            plugin_id: None,
+        }
+    }
+
+    #[test]
+    fn untrusted_workspace_drops_workspace_skills_and_keeps_global() {
+        let input = vec![
+            skill("ws", "workspace"),
+            skill("global", "global"),
+            skill("plugin", "plugin"),
+        ];
+        let kept = skills_for_workspace_trust(input, false);
+        let ids: Vec<&str> = kept.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["global", "plugin"]);
+    }
+
+    #[test]
+    fn untrusted_workspace_drops_all_hooks() {
+        let input = vec![hook("hook-1"), hook("hook-2")];
+        let kept = hooks_for_workspace_trust(input, false);
+        assert_eq!(kept, Vec::<HookConfig>::new());
+    }
+
+    #[test]
+    fn trusted_workspace_keeps_skills_and_hooks_unchanged() {
+        let skills = vec![
+            skill("ws", "workspace"),
+            skill("global", "global"),
+            skill("plugin", "plugin"),
+        ];
+        let kept_skills = skills_for_workspace_trust(skills.clone(), true);
+        assert_eq!(kept_skills, skills);
+
+        let hooks = vec![hook("hook-1"), hook("hook-2")];
+        let kept_hooks = hooks_for_workspace_trust(hooks.clone(), true);
+        assert_eq!(kept_hooks, hooks);
     }
 }

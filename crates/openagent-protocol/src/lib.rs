@@ -10,6 +10,7 @@ mod models;
 mod settings;
 mod stream;
 
+pub mod messages;
 pub mod policy;
 
 pub use extensions::{
@@ -24,17 +25,20 @@ pub use ids::{
 };
 pub use models::{
     AppBootstrap, AuthHeaderMode, AutomationKind, AutomationTask, BearerToken, BuiltinToolInfo,
-    ChatMessage, ContextMetrics, ExecutionEnv, FileNode, GitCommitInfo, GitFileStatus,
-    GitInspectorSnapshot, GitStatusInfo, GitWorktreeInfo, HookConfig, HookExecutionRecord,
-    HookTrigger, MAX_APPLIED_RUN_IDS, MAX_SESSION_RUNS, MAX_SESSION_SUBAGENTS, McpConnectionState,
-    McpServerConfig, McpServerStatus, McpToolInfo, McpTransportKind, MessageRole, ModelConfig,
-    PermissionDecision, PermissionRequest, PlanStatus, PlanStep, ProviderConnection,
+    ChatMessage, ContextMetrics, CredentialSource, ExecutionEnv, FileNode, GitCommitInfo,
+    GitFileStatus, GitInspectorSnapshot, GitStatusInfo, GitWorktreeInfo, HookConfig,
+    HookExecutionRecord, HookTrigger, MAX_APPLIED_RUN_IDS, MAX_SESSION_RUNS, MAX_SESSION_SUBAGENTS,
+    McpConnectionState, McpServerConfig, McpServerStatus, McpToolInfo, McpTransportKind,
+    MessageRole, ModelCapabilities, ModelConfig, ModelPricingMeta, PermissionDecision,
+    PermissionRequest, PermissionResponse, PlanStatus, PlanStep, ProviderConnection,
     ProviderSaveRequest, RunUsage, Session, SessionCheckpoint, SessionUsage, SkillInfo,
     SubagentMode, SubagentRecord, SubagentStatus, ToolCallCategory, ToolCallRecord, ToolStatus,
     UsageSummary, Workspace,
 };
+pub use settings::ModelRouteTarget;
 pub use settings::{
-    AppSettings, ContextManagementConfig, DiffViewMode, EffortLevel, FreehandConfig,
-    GatewaySettings, HarnessMode, InspectorView, PermissionMode, SettingsSection, ThemeAppearance,
+    AppSettings, ContextManagementConfig, DiffViewMode, EffortLevel, FallbackReason,
+    FreehandConfig, GatewaySettings, GenerationParams, HarnessMode, InspectorView, PermissionMode,
+    SettingsSection, ThemeAppearance,
 };
 pub use stream::{AgentExecutionState, StreamEvent, StreamEventKind, parse_sse_line};

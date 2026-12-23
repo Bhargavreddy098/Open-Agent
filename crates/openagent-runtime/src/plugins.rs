@@ -1,7 +1,13 @@
 //! Plugin manifest parsing, atomic install/update/remove lifecycle, and registry helpers.
 
 use crate::mcp::McpConnectionPool;
+use crate::policy::baseline_host_env_allowlist;
+use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
 use crate::store::{LocalStore, atomic_write_file, new_id, now_ms};
+use openagent_protocol::policy::{
+    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
+    WorkspaceRoot,
+};
 use openagent_protocol::{
     HookConfig, HookId, HookTrigger, InstalledPlugin, McpServerConfig, McpTransportKind,
     PluginCatalogEntry, PluginManifest, PluginMcpSpec, PluginSource, ToolApprovalDefault,
@@ -9,14 +15,11 @@ use openagent_protocol::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PLUGINS_DIR: &str = "plugins";
 const GIT_CLONE_TIMEOUT_SECS: u64 = 120;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const GIT_OUTPUT_CAP_BYTES: usize = 1024 * 1024;
 
 /// Validates that a plugin ID is safe to use as a single directory name under `<data_dir>/plugins/`.
 pub fn validate_plugin_id(id: &str) -> Result<(), String> {
@@ -390,22 +393,26 @@ pub fn install_plugin_from_git(
         return Err("Unsupported Git URL scheme.".to_owned());
     }
     let stage = std::env::temp_dir().join(format!("openagent-plugin-git-{}", new_id("clone")));
-    let mut cmd = Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let stage_parent = stage
+        .parent()
+        .ok_or_else(|| "Git clone staging directory has no parent.".to_owned())?;
+    let Some(stage_str) = stage.to_str() else {
+        return Err("Git clone staging directory path must be valid UTF-8.".to_owned());
+    };
+    let mut args = vec!["clone", "--depth", "1"];
+    let trimmed_ref = git_ref.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(r) = trimmed_ref {
+        args.push("--branch");
+        args.push(r);
     }
-    cmd.args(["clone", "--depth", "1"]);
-    if let Some(r) = git_ref.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.args(["--branch", r]);
-    }
-    cmd.arg(trimmed_url)
-        .arg(&stage)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    args.push(trimmed_url);
+    args.push(stage_str);
 
-    let clone_res = run_command_with_timeout(cmd, Duration::from_secs(GIT_CLONE_TIMEOUT_SECS));
+    let clone_res = run_git_with_timeout(
+        stage_parent,
+        &args,
+        Duration::from_secs(GIT_CLONE_TIMEOUT_SECS),
+    );
     if let Err(err) = clone_res {
         let _ = std::fs::remove_dir_all(&stage);
         return Err(format!("Git clone failed: {err}"));
@@ -822,27 +829,51 @@ fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(), String> {
-    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if status.success() {
-                    return Ok(());
-                }
-                return Err(format!("exited with status {status}"));
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("timed out after {} s", timeout.as_secs()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("wait failed: {e}")),
-        }
+fn run_git_with_timeout(cwd: &Path, args: &[&str], timeout: Duration) -> Result<(), String> {
+    let root = WorkspaceRoot::new(cwd)?;
+    let policy = EffectivePolicy {
+        generation: PolicyGeneration::initial(),
+        fs_read_roots: vec![root.clone()],
+        fs_write_roots: vec![root.clone()],
+        network: NetworkPolicy::AllowAll,
+        env: baseline_host_env_allowlist(),
+        host_execution: HostExecution::Allowed,
+        sandbox_required: SandboxRequirement::NotRequired,
+    };
+    let mut extra_env = BTreeMap::new();
+    extra_env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
+    let request = ProcessRequest {
+        program: "git".to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        cwd: root.as_path().to_path_buf(),
+        timeout,
+        output_cap_bytes: GIT_OUTPUT_CAP_BYTES,
+        extra_env,
+    };
+    let outcome = ProcessService::new()
+        .run(&request, &policy, None)
+        .map_err(|err| match err {
+            ProcessError::Spawn { source, .. } => format!("spawn failed: {source}"),
+            ProcessError::Io(source) => format!("wait failed: {source}"),
+            other => other.to_string(),
+        })?;
+    if outcome.timed_out {
+        return Err(format!("timed out after {} s", timeout.as_secs()));
+    }
+    if outcome.cancelled {
+        return Err("cancelled".to_owned());
+    }
+    if outcome.exit_code == Some(0) {
+        return Ok(());
+    }
+    let detail = outcome.stderr.trim();
+    if detail.is_empty() {
+        let code = outcome
+            .exit_code
+            .map_or_else(|| "unknown".to_owned(), |c| c.to_string());
+        Err(format!("exited with status {code}"))
+    } else {
+        Err(detail.to_owned())
     }
 }
 

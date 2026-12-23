@@ -1,10 +1,14 @@
 //! Welcome screen, editorial composer, onboarding banner, and Markdown transcript
 //! matching Electron's `WelcomeView.tsx`, `Composer.tsx`, `OnboardingBanner.tsx`, and `ChatView.tsx`.
 
+use crate::approval_card::{ApprovalCard, ApprovalCardState, ApprovalRequest};
+use crate::composer::{AttachedFile, format_bytes};
+use crate::model_picker::{ModelPicker, ModelPickerState, ModelSelection};
+use crate::reasoning_block::{ReasoningBlock, ReasoningStatus};
+use crate::streaming_markdown::StreamingMarkdown;
 use crate::tool_cards::{render_plan_timeline, render_tool_card};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -15,65 +19,18 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use openagent_protocol::{
-    AgentExecutionState, ChatMessage, ContextMetrics, EffortLevel, ExecutionEnv, HarnessMode,
-    MessageRole, ModelConfig, PermissionDecision, PermissionMode, PermissionRequest, PlanStep,
+    AgentExecutionState, ChatMessage, ContextMetrics, EffortLevel, HarnessMode, MessageRole,
+    ModelConfig, PermissionDecision, PermissionMode, PermissionRequest, PlanStep,
 };
-use openagent_theme::{agent_state_pill, format_tokens, openagent_mark, subtle_shadow};
+use openagent_theme::{
+    ElapsedClock, ElapsedTimer, Skeleton, SkeletonShape, VerbCycler, VerbPack, card_shadow,
+    connect_app_badges, format_tokens, openagent_mark, subtle_shadow,
+};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-
-/// Metadata for a file attached to the current composer draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttachedFile {
-    path: PathBuf,
-    name: SharedString,
-    size_bytes: u64,
-}
-
-impl AttachedFile {
-    /// Creates an attachment entry from a local filesystem path.
-    pub fn from_path(path: PathBuf) -> Self {
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let size_bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-        Self {
-            path,
-            name: name.into(),
-            size_bytes,
-        }
-    }
-
-    /// Returns the attached file path.
-    pub fn path(&self) -> &PathBuf {
-        &self.path
-    }
-
-    /// Returns the display filename.
-    pub fn name(&self) -> &SharedString {
-        &self.name
-    }
-
-    /// Returns the file size in bytes.
-    pub const fn size_bytes(&self) -> u64 {
-        self.size_bytes
-    }
-}
-
-// Display-only formatting to one decimal place; u64 -> f64 precision loss is
-// irrelevant for realistic file sizes.
-#[allow(clippy::cast_precision_loss)]
-fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1_048_576 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
-}
+use std::sync::Arc;
+use std::time::Instant;
 
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     let n = needle.as_bytes();
@@ -84,32 +41,60 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
             .any(|w| w.eq_ignore_ascii_case(n))
 }
 
-const QUICK_PROMPTS: &[(&str, &str)] = &[
+const QUICK_ACTION_ROW_1: &[(IconName, &str, &str)] = &[
     (
-        "Explain repository",
-        "Map out this repository's architecture, key entry points, and how the main components fit together.",
+        IconName::BookOpen,
+        "Company knowledge",
+        "Search and summarize key knowledge, architecture, and documentation in this workspace.",
     ),
     (
-        "Find and fix bugs",
-        "Inspect the codebase for potential bugs, failing tests, or edge-case issues, then propose and apply fixes.",
+        IconName::FileText,
+        "Create document",
+        "Draft a well-structured document outlining the goals, design, and next steps.",
     ),
     (
-        "Plan a feature",
-        "Switch to planning carefully: list the concrete steps to implement a clean, well-tested new feature in this project.",
+        IconName::Presentation,
+        "Create presentation",
+        "Create a clear slide-by-slide presentation outline with key talking points.",
     ),
     (
-        "Review git changes",
-        "Use bash to run `git status` and `git diff` to review all current uncommitted changes and summarize risks and improvements.",
+        IconName::Table,
+        "Create table",
+        "Organize the key details and comparisons into a clean structured table.",
+    ),
+];
+
+const QUICK_ACTION_ROW_2: &[(IconName, &str, &str)] = &[
+    (
+        IconName::Image,
+        "Generate image",
+        "Help me design a concept and detailed prompt for a visual asset or diagram.",
+    ),
+    (
+        IconName::Telescope,
+        "Deep research",
+        "Perform a thorough investigation and synthesize findings with clear references.",
+    ),
+    (
+        IconName::ChartColumn,
+        "Visualize data",
+        "Analyze the available data and propose clear charts or visual summaries.",
     ),
 ];
 
 type SendCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type ActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 type PermissionCallback = Rc<dyn Fn(PermissionDecision, &mut Window, &mut App)>;
+type PermissionModeCallback = Rc<dyn Fn(PermissionMode, &mut Window, &mut App)>;
+type EffortCallback = Rc<dyn Fn(EffortLevel, &mut Window, &mut App)>;
+type ModelTargetCallback = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+type FileSizeCallback = Rc<dyn Fn(&Path) -> u64>;
+type CiteCallback = Arc<dyn Fn(u32, &mut Window, &mut App) + Send + Sync>;
 
 /// Retained chat surface supporting both the welcome prompt screen and active transcripts.
 pub struct ChatWorkspaceView {
     composer_input: Entity<TextareaState>,
+    model_search_input: Entity<InputState>,
     transcript_scroll: ScrollHandle,
     send_on_enter: bool,
     auto_scroll: bool,
@@ -119,32 +104,43 @@ pub struct ChatWorkspaceView {
     messages: Vec<ChatMessage>,
     active_plan: Vec<PlanStep>,
     pending_permission: Option<PermissionRequest>,
+    approval_card: Option<ApprovalCardState>,
     available_models: Vec<ModelConfig>,
-    model_picker_open: bool,
+    model_picker: ModelPickerState,
     provider_configured: bool,
     workspace_label: SharedString,
     model_label: SharedString,
     permission_mode: PermissionMode,
     effort: EffortLevel,
-    env: ExecutionEnv,
+    reasoning_supported: bool,
     streaming: bool,
     execution_state: AgentExecutionState,
+    run_clock: ElapsedClock,
+    run_seed: u64,
     context_metrics: ContextMetrics,
     expanded_tools: BTreeSet<String>,
     expanded_reasoning: BTreeSet<String>,
     plan_collapsed: bool,
     active_skill_names: Vec<String>,
+    subagents: Vec<(SharedString, SharedString, bool)>,
     on_send: Option<SendCallback>,
     on_stop: Option<ActionCallback>,
     on_compact: Option<ActionCallback>,
     on_retry_tool: Option<SendCallback>,
     on_attach_files: Option<ActionCallback>,
+    on_file_size: Option<FileSizeCallback>,
     on_open_providers: Option<ActionCallback>,
+    on_open_integrations: Option<ActionCallback>,
     on_open_folder: Option<ActionCallback>,
     on_trust_workspace: Option<ActionCallback>,
+    on_permission_mode_change: Option<PermissionModeCallback>,
+    on_effort_change: Option<EffortCallback>,
     on_resolve_permission: Option<PermissionCallback>,
     on_select_model: Option<SendCallback>,
+    on_select_model_target: Option<ModelTargetCallback>,
+    on_cite: Option<CiteCallback>,
     workspace_untrusted: bool,
+    write_lease_owner: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -153,10 +149,12 @@ impl ChatWorkspaceView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Plan, inspect, or edit code in this repository...")
-                .auto_grow(1, 8)
+                .placeholder("Help me think through…")
+                .auto_grow(2, 8)
                 .submit_on_enter(true)
         });
+        let model_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
         let subscription = cx.subscribe_in(
             &composer_input,
             window,
@@ -173,9 +171,18 @@ impl ChatWorkspaceView {
                 InputEvent::Focus | InputEvent::Blur => {}
             },
         );
+        let search_sub =
+            cx.subscribe_in(&model_search_input, window, |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = state.read(cx).value().to_string();
+                    this.model_picker.set_query(query);
+                    cx.notify();
+                }
+            });
 
         Self {
             composer_input,
+            model_search_input,
             transcript_scroll: ScrollHandle::new(),
             send_on_enter: true,
             auto_scroll: true,
@@ -185,33 +192,44 @@ impl ChatWorkspaceView {
             messages: Vec::new(),
             active_plan: Vec::new(),
             pending_permission: None,
+            approval_card: None,
             available_models: Vec::new(),
-            model_picker_open: false,
+            model_picker: ModelPickerState::new(),
             provider_configured: false,
             workspace_label: "No folder selected".into(),
             model_label: "Select model".into(),
             permission_mode: PermissionMode::Ask,
             effort: EffortLevel::Medium,
-            env: ExecutionEnv::Local,
+            reasoning_supported: false,
             streaming: false,
             execution_state: AgentExecutionState::Idle,
+            run_clock: ElapsedClock::new(),
+            run_seed: 1,
             context_metrics: ContextMetrics::default(),
             expanded_tools: BTreeSet::new(),
             expanded_reasoning: BTreeSet::new(),
             plan_collapsed: false,
             active_skill_names: Vec::new(),
+            subagents: Vec::new(),
             on_send: None,
             on_stop: None,
             on_compact: None,
             on_retry_tool: None,
             on_attach_files: None,
+            on_file_size: None,
             on_open_providers: None,
+            on_open_integrations: None,
             on_open_folder: None,
             on_trust_workspace: None,
+            on_permission_mode_change: None,
+            on_effort_change: None,
             on_resolve_permission: None,
             on_select_model: None,
+            on_select_model_target: None,
+            on_cite: None,
             workspace_untrusted: false,
-            _subscriptions: vec![subscription],
+            write_lease_owner: None,
+            _subscriptions: vec![subscription, search_sub],
         }
     }
 
@@ -284,6 +302,9 @@ impl ChatWorkspaceView {
         request: Option<PermissionRequest>,
         cx: &mut Context<Self>,
     ) {
+        self.approval_card = request.as_ref().map(|req| {
+            ApprovalCardState::new(ApprovalRequest::from_permission(req, Instant::now(), None))
+        });
         self.pending_permission = request;
         cx.notify();
     }
@@ -299,13 +320,41 @@ impl ChatWorkspaceView {
         self.permission_mode
     }
 
-    /// Returns the reasoning effort level recorded when creating new sessions.
-    ///
-    /// The composer effort pill is inert until a persistence callback lands the
-    /// selection into `AppSettings.default_effort`, so this stays at the default
-    /// level for now.
+    /// Returns the active reasoning effort level.
     pub const fn effort(&self) -> EffortLevel {
         self.effort
+    }
+
+    /// Updates the displayed reasoning effort level.
+    pub fn set_effort(&mut self, effort: EffortLevel, cx: &mut Context<Self>) {
+        if self.effort != effort {
+            self.effort = effort;
+            cx.notify();
+        }
+    }
+
+    /// Updates whether the active model supports reasoning effort control.
+    pub fn set_reasoning_supported(&mut self, supported: bool, cx: &mut Context<Self>) {
+        if self.reasoning_supported != supported {
+            self.reasoning_supported = supported;
+            cx.notify();
+        }
+    }
+
+    /// Registers reasoning effort change callback.
+    pub fn set_on_effort_change(
+        &mut self,
+        handler: impl Fn(EffortLevel, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_effort_change = Some(Rc::new(handler));
+    }
+
+    /// Registers `(provider_id, model_id)` model picker callback.
+    pub fn set_on_select_model_target(
+        &mut self,
+        handler: impl Fn(&str, &str, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_select_model_target = Some(Rc::new(handler));
     }
 
     /// Registers permission approval decision callback.
@@ -326,8 +375,24 @@ impl ChatWorkspaceView {
         self.on_send = Some(Rc::new(handler));
     }
 
-    /// Updates live agent execution state for morphing indicators.
+    /// Registers citation click callback for inline `[n]` markers in assistant Markdown.
+    pub fn set_on_cite(
+        &mut self,
+        handler: impl Fn(u32, &mut Window, &mut App) + Send + Sync + 'static,
+    ) {
+        self.on_cite = Some(Arc::new(handler));
+    }
+
+    /// Updates live agent execution state for morphing indicators and the elapsed clock.
     pub fn set_execution_state(&mut self, state: AgentExecutionState, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let was_active = self.execution_state.is_active();
+        if !was_active && state.is_active() {
+            self.run_seed = self.run_seed.wrapping_add(1).max(1);
+            self.run_clock.start(state, now);
+        } else {
+            self.run_clock.transition(state, now);
+        }
         self.execution_state = state;
         cx.notify();
     }
@@ -341,6 +406,16 @@ impl ChatWorkspaceView {
     /// Updates active skill badges shown near the composer.
     pub fn set_active_skills(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
         self.active_skill_names = names;
+        cx.notify();
+    }
+
+    /// Updates live subagent summaries displayed in the `Agents working` strip.
+    pub fn set_subagents(
+        &mut self,
+        subagents: Vec<(SharedString, SharedString, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.subagents = subagents;
         cx.notify();
     }
 
@@ -364,11 +439,19 @@ impl ChatWorkspaceView {
         self.on_attach_files = Some(Rc::new(handler));
     }
 
+    /// Registers the file-size probe callback used to measure composer attachments.
+    pub fn set_on_file_size(&mut self, handler: impl Fn(&Path) -> u64 + 'static) {
+        self.on_file_size = Some(Rc::new(handler));
+    }
+
     /// Appends local file paths selected by the user to the composer attachment list.
     pub fn add_attached_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let on_file_size = self.on_file_size.clone();
         for path in paths {
-            if !self.attached_files.iter().any(|f| f.path == path) {
-                self.attached_files.push(AttachedFile::from_path(path));
+            if !self.attached_files.iter().any(|f| f.path() == &path) {
+                let size_bytes = on_file_size.as_ref().map_or(0, |probe| probe(&path));
+                self.attached_files
+                    .push(AttachedFile::from_path(path, size_bytes));
             }
         }
         cx.notify();
@@ -384,6 +467,11 @@ impl ChatWorkspaceView {
         self.on_open_providers = Some(Rc::new(handler));
     }
 
+    /// Registers integrations / MCP navigation callback for `Connect apps`.
+    pub fn set_on_open_integrations(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_open_integrations = Some(Rc::new(handler));
+    }
+
     /// Registers workspace folder picker callback.
     pub fn set_on_open_folder(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
         self.on_open_folder = Some(Rc::new(handler));
@@ -394,10 +482,28 @@ impl ChatWorkspaceView {
         self.on_trust_workspace = Some(Rc::new(handler));
     }
 
+    /// Registers the permission-mode change callback fired after the composer
+    /// mode pill cycles to a new mode.
+    pub fn set_on_permission_mode_change(
+        &mut self,
+        handler: impl Fn(PermissionMode, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_permission_mode_change = Some(Rc::new(handler));
+    }
+
     /// Updates whether the active workspace is untrusted, showing the trust banner.
     pub fn set_workspace_untrusted(&mut self, untrusted: bool, cx: &mut Context<Self>) {
         if self.workspace_untrusted != untrusted {
             self.workspace_untrusted = untrusted;
+            cx.notify();
+        }
+    }
+
+    /// Updates the active workspace write-lease owner badge shown in the composer footer.
+    pub fn set_write_lease_owner(&mut self, owner: Option<String>, cx: &mut Context<Self>) {
+        let next = owner.map(SharedString::from);
+        if self.write_lease_owner != next {
+            self.write_lease_owner = next;
             cx.notify();
         }
     }
@@ -413,7 +519,7 @@ impl ChatWorkspaceView {
             let names: Vec<String> = self
                 .attached_files
                 .iter()
-                .map(|f| f.path.display().to_string())
+                .map(|f| f.path().display().to_string())
                 .collect();
             if trimmed.is_empty() {
                 format!("[Attached: {}]", names.join(", "))
@@ -574,11 +680,11 @@ impl ChatWorkspaceView {
             )
     }
 
-    fn render_composer(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_composer(&self, show_footer: bool, cx: &Context<Self>) -> impl IntoElement {
         let on_stop = self.on_stop.clone();
         let on_attach = self.on_attach_files.clone();
-        let is_freehand = self.harness_mode == HarnessMode::Freehand;
-        let effort_tooltip = "Reasoning effort is not wired yet — the default level is used.";
+        let on_folder = self.on_open_folder.clone();
+        let on_integrations = self.on_open_integrations.clone();
         let can_send =
             !self.draft_text.trim().is_empty() || !self.attached_files.is_empty() || self.streaming;
         let fg = cx.theme().foreground;
@@ -586,481 +692,598 @@ impl ChatWorkspaceView {
         let muted_fg = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let bg = cx.theme().background;
+        let tray_bg = cx.theme().sidebar;
+        let info = cx.theme().colors.info;
         let hover_bg = cx.theme().list_hover;
         let primary = cx.theme().primary;
         let primary_fg = cx.theme().primary_foreground;
         let primary_hover = cx.theme().primary_hover;
-        let send_bg = if can_send { primary } else { border };
+        let send_bg = if can_send { primary } else { muted };
+        let submit_icon_color = if can_send { primary_fg } else { muted_fg };
+        let permission_label = if self.permission_mode == PermissionMode::Ask {
+            "Request approval"
+        } else {
+            self.permission_mode.label()
+        };
+        let model_display = if self.model_label.as_ref() == "Select model"
+            || self.model_label.as_ref().is_empty()
+        {
+            SharedString::from("Auto")
+        } else {
+            self.model_label.clone()
+        };
+        let folder_label = if self.workspace_label.as_ref() == "No folder selected" {
+            SharedString::from("Work in a folder")
+        } else {
+            self.workspace_label.clone()
+        };
 
         v_flex()
             .w_full()
-            .gap_1p5()
-            .child(
-                v_flex()
-                    .w_full()
-                    .rounded(px(24.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(bg)
-                    .shadow(subtle_shadow())
-                    .when(!self.attached_files.is_empty(), |col| {
-                        col.child(h_flex().flex_wrap().gap_1p5().px_4().pt_3().children(
-                            self.attached_files.iter().map(|att| {
-                                let remove_path = att.path.clone();
-                                let size_label = format_bytes(att.size_bytes);
-                                h_flex()
-                                    .id(ElementId::from(format!("att-chip-{}", att.path.display())))
-                                    .gap_1p5()
-                                    .items_center()
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(muted)
-                                    .text_size(px(12.))
-                                    .text_color(fg)
-                                    .child(Icon::new(IconName::File).size(px(13.)))
-                                    .child(
-                                        div()
-                                            .max_w(px(160.))
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(att.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(muted_fg)
-                                            .child(size_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(ElementId::from(format!(
-                                                "att-remove-{}",
-                                                att.path.display()
-                                            )))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.text_color(fg))
-                                            .child(Icon::new(IconName::X).size(px(12.)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.attached_files
-                                                    .retain(|f| f.path != remove_path);
-                                                cx.notify();
-                                            })),
-                                    )
-                            }),
-                        ))
-                    })
-                    .child(
-                        div().px_5().pt_3p5().pb_2().child(
-                            Textarea::new(&self.composer_input)
-                                .appearance(false)
-                                .w_full(),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .px_2p5()
-                            .pb_2p5()
-                            .pt_1()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .id("composer-attach")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(px(30.))
-                                            .rounded_full()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                            .child(Icon::new(IconName::Paperclip).size(px(15.)))
-                                            .on_click(move |_, window, cx| {
-                                                if let Some(cb) = &on_attach {
-                                                    cb(window, cx);
-                                                }
-                                            }),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .id("composer-permission-mode")
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .rounded_full()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                            .child(Icon::new(IconName::Shield).size(px(14.)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(self.permission_mode.label()),
-                                            )
-                                            .child(Icon::new(IconName::ChevronDown).size(px(12.)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.permission_mode = match this.permission_mode {
-                                                    PermissionMode::Ask => {
-                                                        PermissionMode::AcceptEdits
-                                                    }
-                                                    PermissionMode::AcceptEdits => {
-                                                        PermissionMode::Plan
-                                                    }
-                                                    PermissionMode::Plan => PermissionMode::Auto,
-                                                    PermissionMode::Auto => PermissionMode::Bypass,
-                                                    PermissionMode::Bypass | _ => {
-                                                        PermissionMode::Ask
-                                                    }
-                                                };
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        // Deliberately inert: no callback persists a selection into
-                                        // `AppSettings.default_effort` yet, so the pill must not
-                                        // promise a change the runtime never observes. Re-enable
-                                        // the click cycle once a persistence callback is wired.
-                                        h_flex()
-                                            .id("composer-effort")
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .rounded_full()
-                                            .text_color(muted_fg)
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(effort_tooltip).build(window, cx)
-                                            })
-                                            .child(Icon::new(IconName::Sparkles).size(px(14.)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(self.effort.label()),
-                                            )
-                                            .when(is_freehand, gpui_kit::Styled::hidden),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .child(
-                                        h_flex()
-                                            .id("composer-model-picker")
-                                            .px_2p5()
-                                            .py_1p5()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .rounded_full()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                            .child(
-                                                Icon::new(IconName::Cpu)
-                                                    .size(px(14.))
-                                                    .text_color(fg),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .max_w(px(160.))
-                                                    .overflow_hidden()
-                                                    .text_ellipsis()
-                                                    .child(self.model_label.clone()),
-                                            )
-                                            .child(Icon::new(IconName::ChevronDown).size(px(12.)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.model_picker_open = !this.model_picker_open;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("composer-send")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(px(36.))
-                                            .rounded_full()
-                                            .bg(send_bg)
-                                            .text_color(primary_fg)
-                                            .when(can_send, |el| {
-                                                el.cursor(CursorStyle::PointingHand)
-                                                    .hover(move |s| s.bg(primary_hover))
-                                            })
-                                            .child(
-                                                Icon::new(if self.streaming {
-                                                    IconName::SquareStop
-                                                } else {
-                                                    IconName::ArrowUp
-                                                })
-                                                .size(px(16.)),
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if this.streaming {
-                                                    if let Some(cb) = on_stop.clone() {
-                                                        window.defer(cx, move |window, cx| {
-                                                            cb(window, cx);
-                                                        });
-                                                    }
-                                                } else {
-                                                    this.submit_draft(window, cx);
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    ),
-            )
-            .when(self.model_picker_open, |col| {
-                let on_select = self.on_select_model.clone();
-                let on_providers = self.on_open_providers.clone();
+            .gap_2()
+            .when(show_footer, |col| {
                 col.child(
-                    v_flex()
-                        .id("composer-model-picker-list")
+                    h_flex()
                         .w_full()
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .gap_1()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(bg)
-                        .shadow(subtle_shadow())
-                        .when(self.available_models.is_empty(), |list| {
-                            list.child(
-                                h_flex()
-                                    .id("model-picker-empty")
-                                    .p_2()
-                                    .justify_between()
-                                    .items_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(muted_fg)
-                                            .child("No models yet. Add OpenRouter in Settings."),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(fg)
-                                            .child("Open Settings →"),
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(cb) = &on_providers {
-                                            cb(window, cx);
-                                        }
-                                    }),
-                            )
-                        })
-                        .children(self.available_models.iter().take(40).map(|m| {
-                            let mid = m.id.clone();
-                            let cb = on_select.clone();
-                            h_flex()
-                                .id(ElementId::from(format!("comp-model-{}", m.id)))
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded(px(6.))
-                                .justify_between()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(hover_bg))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg)
-                                        .child(m.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(muted_fg)
-                                        .child(m.id.clone()),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.model_picker_open = false;
-                                    this.model_label = mid.clone().into();
-                                    if let Some(handler) = cb.clone() {
-                                        let mid = mid.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            handler(&mid, window, cx);
-                                        });
-                                    }
-                                    cx.notify();
-                                }))
-                        })),
-                )
-            })
-            .when_some(self.pending_permission.clone(), |col, req| {
-                let on_resolve = self.on_resolve_permission.clone();
-                let on_once = on_resolve.clone();
-                let on_session = on_resolve.clone();
-                let on_always = on_resolve.clone();
-                let on_deny = on_resolve;
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .p_3p5()
-                        .gap_2p5()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(fg)
-                        .bg(bg)
-                        .shadow(subtle_shadow())
+                        .px_1()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
                         .child(
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(Icon::new(IconName::Shield).size(px(15.)).text_color(fg))
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::Bot)
+                                        .size(px(14.5))
+                                        .text_color(muted_fg)
+                                        .flex_shrink_0(),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
-                                        .child(format!("Approval required: {}", req.tool_name)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(muted_fg)
-                                .child(req.reason),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .id("perm-allow-once")
-                                        .px_3p5()
-                                        .py_1p5()
-                                        .rounded_full()
-                                        .bg(primary)
-                                        .text_color(primary_fg)
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .child("Allow once")
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(cb) = &on_once {
-                                                cb(PermissionDecision::AllowOnce, window, cx);
-                                            }
-                                        }),
+                                        .child("Orchestrator"),
                                 )
                                 .child(
                                     div()
-                                        .id("perm-allow-session")
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_size(px(12.))
-                                        .text_color(fg)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .child("Allow session")
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(cb) = &on_session {
-                                                cb(PermissionDecision::AllowSession, window, cx);
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("perm-allow-always")
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_size(px(12.))
-                                        .text_color(fg)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .child("Always allow")
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(cb) = &on_always {
-                                                cb(PermissionDecision::AllowAlways, window, cx);
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("perm-deny")
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(border)
                                         .text_size(px(12.))
                                         .text_color(muted_fg)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                        .child("Deny")
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(cb) = &on_deny {
-                                                cb(PermissionDecision::Deny, window, cx);
-                                            }
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(if self.active_skill_names.is_empty() {
+                                            "Routes each request".to_owned()
+                                        } else {
+                                            format!(
+                                                "{} skill(s) ready",
+                                                self.active_skill_names.len()
+                                            )
                                         }),
-                                ),
-                        ),
+                                )
+                                .when_some(self.write_lease_owner.clone(), |row, owner| {
+                                    row.child(
+                                        h_flex()
+                                            .id("composer-write-lease")
+                                            .gap_1()
+                                            .items_center()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(muted)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_size(px(10.))
+                                            .text_color(muted_fg)
+                                            .child(Icon::new(IconName::Lock).size(px(10.)))
+                                            .child(format!("Write lock: {owner}")),
+                                    )
+                                })
+                                .when(self.execution_state.is_active(), |row| {
+                                    let elapsed = self.run_clock.elapsed(Instant::now());
+                                    row.child(
+                                        VerbCycler::new(self.execution_state, elapsed)
+                                            .pack(VerbPack::Coder)
+                                            .seed(self.run_seed)
+                                            .size(15.0),
+                                    )
+                                    .child(ElapsedTimer::new(self.execution_state, elapsed).size(13.5))
+                                }),
+                        )
+                        .child(self.render_context_footer(cx)),
                 )
             })
             .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .px_2()
-                    .text_size(px(11.))
-                    .text_color(muted_fg)
+                v_flex()
+                    .w_full()
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .shadow(card_shadow())
+                    .overflow_hidden()
+                    // Upper prompt surface
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
+                        v_flex()
+                            .w_full()
+                            .bg(bg)
+                            .when(!show_footer, |el| el.border_b_1().border_color(border))
+                            .when(!self.attached_files.is_empty(), |col| {
+                                col.child(h_flex().flex_wrap().gap_1p5().px_3p5().pt_3().children(
+                                    self.attached_files.iter().map(|att| {
+                                        let remove_path = att.path().clone();
+                                        let size_label = format_bytes(att.size_bytes());
+                                        h_flex()
+                                            .id(ElementId::from(format!(
+                                                "att-chip-{}",
+                                                att.path().display()
+                                            )))
+                                            .gap_1p5()
+                                            .items_center()
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(border)
+                                            .bg(muted)
+                                            .text_size(px(12.))
+                                            .text_color(fg)
+                                            .child(Icon::new(IconName::File).size(px(13.)))
+                                            .child(
+                                                div()
+                                                    .max_w(px(160.))
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(att.name().clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(muted_fg)
+                                                    .child(size_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(ElementId::from(format!(
+                                                        "att-remove-{}",
+                                                        att.path().display()
+                                                    )))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(muted_fg)
+                                                    .hover(move |s| s.text_color(fg))
+                                                    .child(Icon::new(IconName::X).size(px(12.)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.attached_files
+                                                            .retain(|f| f.path() != &remove_path);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                    }),
+                                ))
+                            })
+                            .child(
+                                div().px_3p5().pt_3().pb_2().min_h(px(62.)).child(
+                                    Textarea::new(&self.composer_input)
+                                        .appearance(false)
+                                        .w_full(),
+                                ),
+                            )
                             .child(
                                 h_flex()
-                                    .gap_1()
+                                    .px_2p5()
+                                    .pb_2p5()
+                                    .pt_1()
+                                    .justify_between()
                                     .items_center()
-                                    .child(Icon::new(IconName::FolderOpen).size(px(12.)))
-                                    .child(self.workspace_label.clone()),
-                            )
-                            .when(!self.active_skill_names.is_empty(), |row| {
-                                row.child(
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .id("composer-attach")
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(28.))
+                                                    .rounded(px(7.))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(muted_fg)
+                                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                                    .child(Icon::new(IconName::Plus).size(px(15.)))
+                                                    .on_click(move |_, window, cx| {
+                                                        if let Some(cb) = &on_attach {
+                                                            cb(window, cx);
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .id("composer-permission-mode")
+                                                    .px_2()
+                                                    .py_1()
+                                                    .gap_1p5()
+                                                    .items_center()
+                                                    .rounded(px(7.))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(muted_fg)
+                                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                                    .child(Icon::new(IconName::Hand).size(px(14.)))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child(permission_label),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.permission_mode =
+                                                            match this.permission_mode {
+                                                                PermissionMode::Ask => {
+                                                                    PermissionMode::AcceptEdits
+                                                                }
+                                                                PermissionMode::AcceptEdits => {
+                                                                    PermissionMode::Plan
+                                                                }
+                                                                PermissionMode::Plan => {
+                                                                    PermissionMode::Auto
+                                                                }
+                                                                PermissionMode::Auto => {
+                                                                    PermissionMode::Bypass
+                                                                }
+                                                                PermissionMode::Bypass | _ => {
+                                                                    PermissionMode::Ask
+                                                                }
+                                                            };
+                                                        cx.notify();
+                                                        if let Some(callback) =
+                                                            this.on_permission_mode_change.clone()
+                                                        {
+                                                            callback(
+                                                                this.permission_mode,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .child(
+                                                h_flex()
+                                                    .id("composer-effort-pill")
+                                                    .px_2()
+                                                    .py_1()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .rounded(px(7.))
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if self.reasoning_supported {
+                                                        muted_fg
+                                                    } else {
+                                                        muted_fg.opacity(0.5)
+                                                    })
+                                                    .when(self.reasoning_supported, |el| {
+                                                        el.cursor(CursorStyle::PointingHand)
+                                                            .hover(move |s| {
+                                                                s.bg(hover_bg).text_color(fg)
+                                                            })
+                                                    })
+                                                    .tooltip({
+                                                        let supported = self.reasoning_supported;
+                                                        move |window, cx| {
+                                                            Tooltip::new(if supported {
+                                                                "Cycle reasoning effort (Low / Medium / High)"
+                                                            } else {
+                                                                "Active model does not advertise reasoning effort"
+                                                            })
+                                                            .build(window, cx)
+                                                        }
+                                                    })
+                                                    .child(self.effort.label())
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        if !this.reasoning_supported {
+                                                            return;
+                                                        }
+                                                        this.effort = match this.effort {
+                                                            EffortLevel::Low => EffortLevel::Medium,
+                                                            EffortLevel::Medium => EffortLevel::High,
+                                                            EffortLevel::High | _ => EffortLevel::Low,
+                                                        };
+                                                        cx.notify();
+                                                        if let Some(cb) =
+                                                            this.on_effort_change.clone()
+                                                        {
+                                                            cb(this.effort, window, cx);
+                                                        }
+                                                    })),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .id("composer-model-picker")
+                                                    .px_2()
+                                                    .py_1()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .rounded(px(7.))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .text_color(fg)
+                                                    .hover(move |s| s.bg(hover_bg))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .max_w(px(140.))
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .child(model_display),
+                                                    )
+                                                    .child(
+                                                        Icon::new(IconName::ChevronDown)
+                                                            .size(px(12.))
+                                                            .text_color(muted_fg),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.model_picker.toggle();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("composer-mic")
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(28.))
+                                                    .rounded(px(7.))
+                                                    .text_color(muted_fg)
+                                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                                    .tooltip(|window, cx| {
+                                                        Tooltip::new("Voice input coming soon")
+                                                            .build(window, cx)
+                                                    })
+                                                    .child(Icon::new(IconName::Mic).size(px(14.5))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("composer-send")
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(32.))
+                                                    .rounded_full()
+                                                    .bg(send_bg)
+                                                    .text_color(submit_icon_color)
+                                                    .when(can_send, |el| {
+                                                        el.cursor(CursorStyle::PointingHand)
+                                                            .hover(move |s| s.bg(primary_hover))
+                                                    })
+                                                    .child(
+                                                        Icon::new(if self.streaming {
+                                                            IconName::SquareStop
+                                                        } else {
+                                                            IconName::ArrowUp
+                                                        })
+                                                        .size(px(15.)),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            if this.streaming {
+                                                                if let Some(cb) = on_stop.clone() {
+                                                                    window.defer(
+                                                                        cx,
+                                                                        move |window, cx| {
+                                                                            cb(window, cx);
+                                                                        },
+                                                                    );
+                                                                }
+                                                            } else {
+                                                                this.submit_draft(window, cx);
+                                                            }
+                                                        },
+                                                    )),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    // Lower tinted tray shown on Home composer only (matches Stitch Screen 1)
+                    .when(!show_footer, |card| {
+                        card.child(
+                            h_flex()
+                                .bg(tray_bg)
+                                .px_4()
+                                .py_2()
+                                .justify_between()
+                                .items_center()
+                                .child(
                                     h_flex()
-                                        .gap_1()
+                                        .id("composer-work-folder")
+                                        .gap_1p5()
+                                        .items_center()
+                                        .px_1()
+                                        .py_0p5()
+                                        .rounded(px(6.))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .text_color(muted_fg)
+                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                        .child(
+                                            Icon::new(IconName::Folder)
+                                                .size(px(14.))
+                                                .text_color(info),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .max_w(px(220.))
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(folder_label),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(cb) = &on_folder {
+                                                cb(window, cx);
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("composer-connect-apps")
+                                        .gap_2()
                                         .items_center()
                                         .px_1p5()
                                         .py_0p5()
-                                        .rounded_full()
-                                        .bg(muted)
-                                        .text_size(px(10.))
-                                        .text_color(fg)
-                                        .child(Icon::new(IconName::Sparkles).size(px(10.)))
-                                        .child(format!(
-                                            "{} skill(s) ready",
-                                            self.active_skill_names.len()
-                                        )),
-                                )
-                            }),
-                    )
-                    .child(self.render_context_footer(cx)),
+                                        .rounded(px(6.))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .text_color(muted_fg)
+                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                        .child(div().text_size(px(12.)).child("Link apps"))
+                                        .child(connect_app_badges())
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(cb) = &on_integrations {
+                                                cb(window, cx);
+                                            }
+                                        }),
+                                ),
+                        )
+                    }),
             )
+            .when(self.model_picker.is_open(), |col| {
+                let on_select = self.on_select_model.clone();
+                let on_select_target = self.on_select_model_target.clone();
+                let on_providers = self.on_open_providers.clone();
+                let weak_pick = cx.entity().downgrade();
+                let weak_target = cx.entity().downgrade();
+                let weak_fav = cx.entity().downgrade();
+                let selected = if self.model_label.as_ref() == "Select model"
+                    || self.model_label.as_ref() == "Auto"
+                    || self.model_label.as_ref().is_empty()
+                {
+                    ModelSelection::Auto
+                } else {
+                    ModelSelection::Model(self.model_label.to_string())
+                };
+                let favorites = self.model_picker.favorites().clone();
+                let mut picker_view = ModelPicker::new(
+                    self.available_models.clone(),
+                    selected,
+                    self.model_picker.clone(),
+                )
+                .favorites(favorites)
+                .now(Instant::now())
+                .on_choose(move |sel, window, cx| {
+                    if let Some(view) = weak_pick.upgrade() {
+                        view.update(cx, |this, cx| {
+                            this.model_picker.close();
+                            this.model_label = sel.label();
+                            this.model_search_input.update(cx, |inp, cx| {
+                                inp.set_value("", window, cx);
+                            });
+                            cx.notify();
+                        });
+                    }
+                    if let (Some(mid), Some(handler)) = (sel.model_id(), on_select.clone()) {
+                        let mid = mid.to_owned();
+                        window.defer(cx, move |window, cx| {
+                            handler(&mid, window, cx);
+                        });
+                    }
+                })
+                .on_toggle_favorite(move |mid, _, cx| {
+                    if let Some(view) = weak_fav.upgrade() {
+                        view.update(cx, |this, cx| {
+                            this.model_picker.toggle_favorite(mid);
+                            cx.notify();
+                        });
+                    }
+                });
+                if let Some(handler) = on_select_target {
+                    picker_view = picker_view.on_choose_target(move |pid, mid, window, cx| {
+                        let (pid, mid) = (pid.to_owned(), mid.to_owned());
+                        if let Some(view) = weak_target.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.model_picker.close();
+                                this.model_label = mid.clone().into();
+                                this.model_search_input.update(cx, |inp, cx| {
+                                    inp.set_value("", window, cx);
+                                });
+                                cx.notify();
+                            });
+                        }
+                        let cb = handler.clone();
+                        window.defer(cx, move |window, cx| {
+                            cb(&pid, &mid, window, cx);
+                        });
+                    });
+                }
+                if let Some(cb) = on_providers {
+                    picker_view = picker_view.on_open_providers(move |w, cx| cb(w, cx));
+                }
+
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .px_2p5()
+                                .py_1p5()
+                                .gap_1p5()
+                                .items_center()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg)
+                                .shadow(subtle_shadow())
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .size(px(13.))
+                                        .text_color(muted_fg),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.model_search_input).appearance(false)),
+                                ),
+                        )
+                        .child(picker_view.render_popover(cx)),
+                )
+            })
+            .when_some(self.approval_card.clone(), |col, card_state| {
+                let on_resolve = self.on_resolve_permission.clone();
+                let weak_card = cx.entity().downgrade();
+                let weak_hover = cx.entity().downgrade();
+                let card = ApprovalCard::new(card_state, Instant::now())
+                    .on_hover_change(move |hovered, _, cx| {
+                        if let Some(view) = weak_hover.upgrade() {
+                            view.update(cx, |this, cx| {
+                                if let Some(state) = this.approval_card.as_mut() {
+                                    state.set_hovered(hovered, Instant::now());
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .on_decide(move |decision, window, cx| {
+                        if let Some(view) = weak_card.upgrade() {
+                            view.update(cx, |this, cx| {
+                                if let Some(state) = this.approval_card.as_mut() {
+                                    state.resolve(decision, Instant::now());
+                                }
+                                cx.notify();
+                            });
+                        }
+                        if let Some(cb) = &on_resolve {
+                            cb(PermissionDecision::from(decision), window, cx);
+                        }
+                    });
+                col.child(card)
+            })
     }
 
     fn render_context_footer(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1251,20 +1474,152 @@ impl ChatWorkspaceView {
             })
     }
 
-    fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
-        let on_send = self.on_send.clone();
-        let on_folder = self.on_open_folder.clone();
-        let folder_label = if self.workspace_label.as_ref() == "No folder selected" {
-            SharedString::from("Select project folder")
-        } else {
-            self.workspace_label.clone()
-        };
+    fn render_quick_action_row(
+        actions: &[(IconName, &'static str, &'static str)],
+        on_send: Option<&SendCallback>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let hover_bg = cx.theme().list_hover;
+
+        h_flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_4()
+            .children(actions.iter().map(|(icon, label, prompt)| {
+                let cb = on_send.cloned();
+                let text = (*prompt).to_owned();
+                h_flex()
+                    .id(ElementId::from(format!("quick-prompt-{label}")))
+                    .px_2p5()
+                    .py_1()
+                    .gap_1p5()
+                    .items_center()
+                    .rounded_full()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .child(Icon::new(*icon).size(px(14.)).text_color(muted_fg))
+                    .child(*label)
+                    .on_click(move |_, window, cx| {
+                        if let Some(handler) = &cb {
+                            handler(&text, window, cx);
+                        }
+                    })
+            }))
+    }
+
+    fn render_agents_working_strip(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
         let border = cx.theme().border;
+        let bg = cx.theme().background;
         let hover_bg = cx.theme().list_hover;
-        let active_bg = cx.theme().list_active;
-        let is_freehand = self.harness_mode == HarnessMode::Freehand;
+        let info = cx.theme().colors.info;
+
+        let chips: Vec<(IconName, SharedString, bool)> = if self.subagents.is_empty() {
+            let last_tools = self
+                .messages
+                .iter()
+                .rev()
+                .find(|m| !m.tool_calls.is_empty())
+                .map(|m| &m.tool_calls[..])?;
+            last_tools
+                .iter()
+                .take(5)
+                .map(|tc| {
+                    let icon = openagent_theme::tool_category_icon(tc.category);
+                    let running = matches!(tc.status, openagent_protocol::ToolStatus::Running);
+                    (icon, SharedString::from(tc.name.replace('_', " ")), running)
+                })
+                .collect()
+        } else {
+            self.subagents
+                .iter()
+                .map(|(role, _, running)| (IconName::Bot, role.clone(), *running))
+                .collect()
+        };
+
+        if chips.is_empty() {
+            return None;
+        }
+
+        let summary_line = if let Some((role, status, _)) = self.subagents.first() {
+            format!("{role}: {status}")
+        } else if let Some(last_tc) = self
+            .messages
+            .iter()
+            .rev()
+            .flat_map(|m| m.tool_calls.iter().rev())
+            .next()
+        {
+            format!(
+                "{}: {}",
+                last_tc.name.replace('_', " "),
+                match last_tc.status {
+                    openagent_protocol::ToolStatus::Running => "running",
+                    openagent_protocol::ToolStatus::PendingApproval => "needs approval",
+                    openagent_protocol::ToolStatus::Error => "failed",
+                    openagent_protocol::ToolStatus::Denied => "denied",
+                    openagent_protocol::ToolStatus::Cancelled => "cancelled",
+                    _ => "done",
+                }
+            )
+        } else {
+            String::new()
+        };
+
+        Some(
+            v_flex()
+                .pt_2()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(muted_fg)
+                        .child("Agents working"),
+                )
+                .child(h_flex().flex_wrap().gap_2().children(chips.into_iter().map(
+                    |(icon, label, running)| {
+                        h_flex()
+                            .px_3()
+                            .py_1()
+                            .gap_1p5()
+                            .items_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .hover(move |s| s.bg(hover_bg))
+                            .child(Icon::new(icon).size(px(13.)).text_color(if running {
+                                info
+                            } else {
+                                muted_fg
+                            }))
+                            .child(label)
+                    },
+                )))
+                .when(!summary_line.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted_fg)
+                            .child(summary_line),
+                    )
+                }),
+        )
+    }
+
+    fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
+        let on_send = self.on_send.clone();
+        let fg = cx.theme().foreground;
 
         v_flex()
             .flex_1()
@@ -1272,129 +1627,36 @@ impl ChatWorkspaceView {
             .justify_center()
             .gap_6()
             .px_6()
-            .py_12()
+            .pb_16()
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .text_center()
+                    .child("Welcome back. What are we working on?"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(672.))
+                    .child(self.render_composer(false, cx)),
+            )
             .child(
                 v_flex()
                     .items_center()
-                    .gap_2p5()
-                    .max_w(px(640.))
-                    .child(
-                        div()
-                            .text_size(px(44.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child("What can I help with?"),
-                    )
-                    .child(
-                        div()
-                            .text_center()
-                            .text_size(px(16.))
-                            .text_color(muted_fg)
-                            .child(if is_freehand {
-                                "Describe a task to run with bash directly in the selected project folder."
-                            } else {
-                                "Point openagent at a local repository to plan, edit code, inspect diffs, and run commands."
-                            }),
-                    ),
-            )
-            .child(div().w_full().max_w(px(768.)).child(self.render_composer(cx)))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .justify_center()
                     .gap_2()
-                    .max_w(px(768.))
-                    .children(QUICK_PROMPTS.iter().map(|(label, prompt)| {
-                        let cb = on_send.clone();
-                        let text = (*prompt).to_owned();
-                        div()
-                            .id(ElementId::from(format!("quick-prompt-{label}")))
-                            .px_5()
-                            .py_2()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(border)
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .child(*label)
-                            .on_click(move |_, window, cx| {
-                                if let Some(handler) = &cb {
-                                    handler(&text, window, cx);
-                                }
-                            })
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .mt_2()
-                    .when(!is_freehand, |row| {
-                        row.child(
-                            h_flex()
-                                .p_0p5()
-                                .gap_0p5()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(border)
-                                .children(
-                                    [
-                                        ExecutionEnv::Local,
-                                        ExecutionEnv::Worktree,
-                                        ExecutionEnv::Ssh,
-                                        ExecutionEnv::Cloud,
-                                    ]
-                                    .into_iter()
-                                    .map(|env| {
-                                        let selected = self.env == env;
-                                        div()
-                                            .id(ElementId::from(format!("env-pill-{}", env.label())))
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_full()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .cursor(CursorStyle::PointingHand)
-                                            .when(selected, |el| el.bg(active_bg).text_color(fg))
-                                            .when(!selected, |el| {
-                                                el.text_color(muted_fg)
-                                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                            })
-                                            .child(env.label())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.env = env;
-                                                cx.notify();
-                                            }))
-                                    }),
-                                ),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .id("welcome-select-folder")
-                            .px_4()
-                            .py_1p5()
-                            .gap_1p5()
-                            .items_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(border)
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .child(Icon::new(IconName::FolderOpen).size(px(14.)))
-                            .child(folder_label)
-                            .on_click(move |_, window, cx| {
-                                if let Some(cb) = &on_folder {
-                                    cb(window, cx);
-                                }
-                            }),
-                    ),
+                    .max_w(px(672.))
+                    .child(Self::render_quick_action_row(
+                        QUICK_ACTION_ROW_1,
+                        on_send.as_ref(),
+                        cx,
+                    ))
+                    .child(Self::render_quick_action_row(
+                        QUICK_ACTION_ROW_2,
+                        on_send.as_ref(),
+                        cx,
+                    )),
             )
     }
 
@@ -1427,12 +1689,12 @@ impl ChatWorkspaceView {
                                 .justify_end()
                                 .child(
                                     div()
-                                        .max_w(px(640.))
+                                        .max_w(px(620.))
                                         .px_4()
-                                        .py_2p5()
-                                        .rounded(px(12.))
+                                        .py_2()
+                                        .rounded(px(16.))
                                         .bg(muted)
-                                        .text_size(px(15.))
+                                        .text_size(px(13.5))
                                         .text_color(fg)
                                         .child(msg.content.clone()),
                                 )
@@ -1512,60 +1774,57 @@ impl ChatWorkspaceView {
                                         .flex_1()
                                         .min_w_0()
                                         .gap_2()
-                                        .when(
-                                            is_notice && !msg.content.trim().is_empty(),
-                                            |col| {
-                                                let callout_border = if is_emergency_notice {
-                                                    warning.opacity(0.45)
-                                                } else if is_harness_notice {
-                                                    info.opacity(0.35)
-                                                } else {
-                                                    border
-                                                };
-                                                let callout_bg = if is_emergency_notice {
-                                                    warning.opacity(0.08)
-                                                } else if is_harness_notice {
-                                                    info.opacity(0.07)
-                                                } else {
-                                                    muted.opacity(0.6)
-                                                };
-                                                col.child(
-                                                    v_flex()
-                                                        .w_full()
-                                                        .px_3p5()
-                                                        .py_2p5()
-                                                        .gap_1p5()
-                                                        .rounded(px(8.))
-                                                        .border_1()
-                                                        .border_color(callout_border)
-                                                        .bg(callout_bg)
-                                                        .child(
-                                                            h_flex()
-                                                                .gap_1p5()
-                                                                .items_center()
-                                                                .text_size(px(10.5))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(notice_accent)
-                                                                .child(
-                                                                    Icon::new(notice_icon)
-                                                                        .size(px(11.)),
-                                                                )
-                                                                .child(notice_label),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(13.))
-                                                                .text_color(fg)
-                                                                .child(TextView::markdown(
-                                                                    ElementId::from(format!(
-                                                                        "md-{msg_id}"
-                                                                    )),
-                                                                    msg.content.clone(),
+                                        .when(is_notice && !msg.content.trim().is_empty(), |col| {
+                                            let callout_border = if is_emergency_notice {
+                                                warning.opacity(0.45)
+                                            } else if is_harness_notice {
+                                                info.opacity(0.35)
+                                            } else {
+                                                border
+                                            };
+                                            let callout_bg = if is_emergency_notice {
+                                                warning.opacity(0.08)
+                                            } else if is_harness_notice {
+                                                info.opacity(0.07)
+                                            } else {
+                                                muted.opacity(0.6)
+                                            };
+                                            col.child(
+                                                v_flex()
+                                                    .w_full()
+                                                    .px_3p5()
+                                                    .py_2p5()
+                                                    .gap_1p5()
+                                                    .rounded(px(8.))
+                                                    .border_1()
+                                                    .border_color(callout_border)
+                                                    .bg(callout_bg)
+                                                    .child(
+                                                        h_flex()
+                                                            .gap_1p5()
+                                                            .items_center()
+                                                            .text_size(px(10.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(notice_accent)
+                                                            .child(
+                                                                Icon::new(notice_icon)
+                                                                    .size(px(11.)),
+                                                            )
+                                                            .child(notice_label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .text_color(fg)
+                                                            .child(TextView::markdown(
+                                                                ElementId::from(format!(
+                                                                    "md-{msg_id}"
                                                                 )),
-                                                        ),
-                                                )
-                                            },
-                                        )
+                                                                msg.content.clone(),
+                                                            )),
+                                                    ),
+                                            )
+                                        })
                                         .when_some(msg.reasoning.clone(), |col, reasoning| {
                                             if reasoning.trim().is_empty() {
                                                 col
@@ -1574,94 +1833,43 @@ impl ChatWorkspaceView {
                                                 let is_thinking = msg.is_streaming
                                                     && self.execution_state
                                                         == AgentExecutionState::Thinking;
-                                                col.child(
-                                                    v_flex()
-                                                        .rounded(px(8.))
-                                                        .border_1()
-                                                        .border_color(border)
-                                                        .bg(muted.opacity(0.6))
-                                                        .child(
-                                                            h_flex()
-                                                                .id(ElementId::from(format!(
-                                                                    "reason-hdr-{msg_id}"
-                                                                )))
-                                                                .px_2p5()
-                                                                .py_1p5()
-                                                                .gap_1p5()
-                                                                .items_center()
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .child(
-                                                                    Icon::new(
-                                                                        if reason_expanded {
-                                                                            IconName::ChevronDown
-                                                                        } else {
-                                                                            IconName::ChevronRight
-                                                                        },
-                                                                    )
-                                                                    .size(px(11.))
-                                                                    .text_color(muted_fg),
-                                                                )
-                                                                .child(
-                                                                    Icon::new(
-                                                                        IconName::BrainCircuit,
-                                                                    )
-                                                                    .size(px(12.5))
-                                                                    .text_color(muted_fg),
-                                                                )
-                                                                .child(if is_thinking {
-                                                                    ShimmerText::new("Thinking…")
-                                                                        .id(format!(
-                                                                            "think-shim-{msg_id}"
-                                                                        ))
-                                                                        .text_size(px(11.))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(muted_fg)
-                                                                        .into_any_element()
-                                                                } else {
-                                                                    div()
-                                                                        .text_size(px(11.))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(muted_fg)
-                                                                        .child("Thought process")
-                                                                        .into_any_element()
-                                                                })
-                                                                .on_click(move |_, _, cx| {
-                                                                    if let Some(view) =
-                                                                        weak_reason.upgrade()
-                                                                    {
-                                                                        view.update(cx, |this, cx| {
-                                                                            if !this
-                                                                                .expanded_reasoning
-                                                                                .remove(&rk)
-                                                                            {
-                                                                                this.expanded_reasoning
-                                                                                    .insert(
-                                                                                        rk.clone(),
-                                                                                    );
-                                                                            }
-                                                                            cx.notify();
-                                                                        });
-                                                                    }
-                                                                }),
-                                                        )
-                                                        .when(reason_expanded || is_thinking, |b| {
-                                                            b.child(
-                                                                div()
-                                                                    .px_3()
-                                                                    .pb_2p5()
-                                                                    .pt_1()
-                                                                    .border_t_1()
-                                                                    .border_color(border)
-                                                                    .text_size(px(12.))
-                                                                    .text_color(muted_fg)
-                                                                    .child(reasoning),
-                                                            )
-                                                        }),
+                                                let secs = if is_thinking {
+                                                    Some(
+                                                        self.run_clock
+                                                            .elapsed(Instant::now())
+                                                            .as_secs(),
+                                                    )
+                                                } else {
+                                                    None
+                                                };
+                                                let on_stop_reason = self.on_stop.clone();
+                                                let mut block = ReasoningBlock::new(
+                                                    ElementId::from(format!("reason-{msg_id}")),
+                                                    reasoning,
                                                 )
+                                                .status(if is_thinking {
+                                                    ReasoningStatus::Thinking
+                                                } else {
+                                                    ReasoningStatus::Completed
+                                                })
+                                                .seconds(secs)
+                                                .expanded(reason_expanded)
+                                                .on_toggle(move |_, cx| {
+                                                    if let Some(view) = weak_reason.upgrade() {
+                                                        view.update(cx, |this, cx| {
+                                                            if !this.expanded_reasoning.remove(&rk)
+                                                            {
+                                                                this.expanded_reasoning
+                                                                    .insert(rk.clone());
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                });
+                                                if let Some(cb) = on_stop_reason {
+                                                    block = block.on_stop(move |w, cx| cb(w, cx));
+                                                }
+                                                col.child(block)
                                             }
                                         })
                                         .children(msg.tool_calls.iter().map(|tc| {
@@ -1669,9 +1877,7 @@ impl ChatWorkspaceView {
                                                 self.expanded_tools.contains(tc.id.as_str());
                                             let wt = weak_tool.clone();
                                             let on_toggle = Rc::new(
-                                                move |tid: &str,
-                                                      _: &mut Window,
-                                                      cx: &mut App| {
+                                                move |tid: &str, _: &mut Window, cx: &mut App| {
                                                     if let Some(view) = wt.upgrade() {
                                                         let key = tid.to_owned();
                                                         view.update(cx, |this, cx| {
@@ -1691,25 +1897,73 @@ impl ChatWorkspaceView {
                                                 on_retry_tool.clone(),
                                             )
                                         }))
-                                        .when(
-                                            !is_notice && !msg.content.trim().is_empty(),
-                                            |col| {
-                                                col.child(TextView::markdown(
-                                                    ElementId::from(format!("md-{msg_id}")),
-                                                    msg.content.clone(),
-                                                ))
-                                            },
-                                        )
+                                        .when(!is_notice && !msg.content.trim().is_empty(), |col| {
+                                            let mut md = StreamingMarkdown::new(
+                                                ElementId::from(format!("md-{msg_id}")),
+                                                msg.content.clone(),
+                                            )
+                                            .streaming(msg.is_streaming);
+                                            if msg.is_streaming {
+                                                let ms = self
+                                                    .run_clock
+                                                    .elapsed(Instant::now())
+                                                    .as_millis()
+                                                    .min(u128::from(u64::MAX));
+                                                #[allow(clippy::cast_possible_truncation)]
+                                                let elapsed_ms = ms as u64;
+                                                md = md.elapsed_ms(elapsed_ms);
+                                            }
+                                            if let Some(cb) = self.on_cite.clone() {
+                                                md = md.on_cite(move |n, w, cx| cb(n, w, cx));
+                                            }
+                                            col.child(md)
+                                        })
                                         .when(
                                             msg.is_streaming
                                                 && msg.content.trim().is_empty()
                                                 && msg.tool_calls.is_empty(),
                                             |col| {
-                                                col.child(agent_state_pill(
-                                                    format!("msg-state-{msg_id}"),
-                                                    self.execution_state,
-                                                    cx,
-                                                ))
+                                                let elapsed =
+                                                    self.run_clock.elapsed(Instant::now());
+                                                col.child(
+                                                    v_flex()
+                                                        .gap_2()
+                                                        .child(
+                                                            h_flex()
+                                                                .gap_2()
+                                                                .items_center()
+                                                                .child(
+                                                                    VerbCycler::new(
+                                                                        self.execution_state,
+                                                                        elapsed,
+                                                                    )
+                                                                    .pack(VerbPack::Coder)
+                                                                    .seed(self.run_seed)
+                                                                    .size(16.0),
+                                                                )
+                                                                .child(
+                                                                    ElapsedTimer::new(
+                                                                        self.execution_state,
+                                                                        elapsed,
+                                                                    )
+                                                                    .size(14.0),
+                                                                ),
+                                                        )
+                                                        .when(
+                                                            msg.reasoning.as_deref().is_none_or(
+                                                                |r| r.trim().is_empty(),
+                                                            ),
+                                                            |inner| {
+                                                                inner.child(
+                                                                    Skeleton::new()
+                                                                        .lines(3)
+                                                                        .avatar(false)
+                                                                        .shape(SkeletonShape::Lines)
+                                                                        .loading(true),
+                                                                )
+                                                            },
+                                                        ),
+                                                )
                                             },
                                         )
                                         .when_some(msg.error.clone(), |col, err| {
@@ -1742,7 +1996,10 @@ impl ChatWorkspaceView {
                                 )
                                 .into_any_element()
                         }
-                    })),
+                    }))
+                    .when_some(self.render_agents_working_strip(cx), |col, strip| {
+                        col.child(div().pl(px(30.)).child(strip))
+                    }),
             )
             .when(!self.active_plan.is_empty(), |col| {
                 let weak_plan = cx.entity().downgrade();
@@ -1765,9 +2022,10 @@ impl ChatWorkspaceView {
                     .w_full()
                     .max_w(px(820.))
                     .self_center()
-                    .px_6()
-                    .pb_3()
-                    .child(self.render_composer(cx)),
+                    .px_4()
+                    .pb_4()
+                    .pt_2()
+                    .child(self.render_composer(true, cx)),
             )
     }
 }
@@ -1783,9 +2041,10 @@ impl Render for ChatWorkspaceView {
             .when(self.workspace_untrusted, |col| {
                 col.child(div().px_4().pt_3().child(self.render_trust_banner(cx)))
             })
-            .when(!self.provider_configured, |col| {
-                col.child(div().px_4().pt_3().child(self.render_onboarding_banner(cx)))
-            })
+            .when(
+                !self.provider_configured && !self.messages.is_empty(),
+                |col| col.child(div().px_4().pt_3().child(self.render_onboarding_banner(cx))),
+            )
             .child(if self.messages.is_empty() {
                 self.render_welcome(cx).into_any_element()
             } else {

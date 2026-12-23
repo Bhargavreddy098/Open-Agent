@@ -1,6 +1,12 @@
 //! Stdio and Streamable HTTP JSON-RPC 2.0 client for Model Context Protocol (MCP) servers.
 
+use crate::policy::baseline_host_env_allowlist;
+use crate::process_service::{PipedProcess, ProcessRequest, ProcessService};
 use crate::secrets::{redact_with_values, scoped_secret_key};
+use openagent_protocol::policy::{
+    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
+    WorkspaceRoot,
+};
 use openagent_protocol::{
     McpConnectionState, McpServerConfig, McpServerStatus, McpToolInfo, McpTransportKind,
 };
@@ -9,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -20,8 +26,50 @@ const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MIN_TIMEOUT_MS: u64 = 50;
 const MAX_TIMEOUT_MS: u64 = 300_000;
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Default maximum number of concurrent in-flight MCP requests per server.
+///
+/// Concurrency is always serialized per server unless an explicit opt-in override
+/// is provided; it is never inferred from the transport type.
+pub const DEFAULT_MAX_IN_FLIGHT: usize = 1;
+
+/// Returns the effective per-server in-flight request cap.
+///
+/// Defaults to [`DEFAULT_MAX_IN_FLIGHT`] (`1`) and clamps explicit overrides
+/// to at least `1`.
+#[must_use]
+pub fn effective_max_in_flight(explicit_override: Option<usize>) -> usize {
+    explicit_override.unwrap_or(DEFAULT_MAX_IN_FLIGHT).max(1)
+}
+
+/// Capabilities advertised by an MCP server in its `initialize` response.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct McpCapabilities {
+    /// Whether the server advertised a `tools` capability object.
+    pub tools: bool,
+    /// Whether the server advertised `tools.listChanged: true`.
+    pub tools_list_changed: bool,
+    /// Whether the server advertised a `resources` capability object.
+    pub resources: bool,
+    /// Whether the server advertised a `prompts` capability object.
+    pub prompts: bool,
+}
+
+/// Parses `result.capabilities` strictly from an MCP `initialize` result payload.
+#[must_use]
+pub fn parse_initialize_capabilities(result: &Value) -> McpCapabilities {
+    let Some(capabilities) = result.get("capabilities") else {
+        return McpCapabilities::default();
+    };
+    McpCapabilities {
+        tools: capabilities.get("tools").is_some_and(Value::is_object),
+        tools_list_changed: capabilities
+            .pointer("/tools/listChanged")
+            .and_then(Value::as_bool)
+            == Some(true),
+        resources: capabilities.get("resources").is_some_and(Value::is_object),
+        prompts: capabilities.get("prompts").is_some_and(Value::is_object),
+    }
+}
 
 /// Performs an MCP `initialize` + `tools/list` handshake without external vault secrets.
 pub fn probe_mcp_server(config: &McpServerConfig) -> McpServerStatus {
@@ -86,6 +134,9 @@ fn status_error(
 }
 
 enum McpRpcError {
+    /// Failed before any request bytes were written to the child pipe (safe to respawn once).
+    PreWriteTransport(String),
+    /// Failed after request bytes were dispatched (never auto-retry; outcome is unknown).
     Transport(String),
     Timeout(String),
     Remote(String),
@@ -93,16 +144,23 @@ enum McpRpcError {
 
 impl McpRpcError {
     fn is_retryable(&self) -> bool {
-        matches!(self, Self::Transport(_))
+        matches!(self, Self::PreWriteTransport(_))
     }
 
     fn is_timeout(&self) -> bool {
         matches!(self, Self::Timeout(_))
     }
 
+    fn is_transport(&self) -> bool {
+        matches!(self, Self::Transport(_))
+    }
+
     fn message(self) -> String {
         match self {
-            Self::Transport(msg) | Self::Timeout(msg) | Self::Remote(msg) => msg,
+            Self::PreWriteTransport(msg)
+            | Self::Transport(msg)
+            | Self::Timeout(msg)
+            | Self::Remote(msg) => msg,
         }
     }
 }
@@ -115,11 +173,12 @@ enum FramingMode {
 
 struct McpStdioSession {
     fingerprint: String,
-    child: Child,
+    child: PipedProcess,
     stdin: ChildStdin,
     rx: Receiver<Result<Value, String>>,
     framing: FramingMode,
     protocol_version: String,
+    capabilities: McpCapabilities,
     next_id: u64,
 }
 
@@ -164,16 +223,19 @@ impl McpStdioSession {
             rx,
             framing: FramingMode::LineDelimited,
             protocol_version: PREFERRED_PROTOCOL_VERSION.to_owned(),
+            capabilities: McpCapabilities::default(),
             next_id: 1,
         };
         let init_payload = session.initialize(init_timeout)?;
-        if let Some(proto) = init_payload
-            .get("result")
-            .and_then(|r| r.get("protocolVersion"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            proto.clone_into(&mut session.protocol_version);
+        if let Some(result) = init_payload.get("result") {
+            session.capabilities = parse_initialize_capabilities(result);
+            if let Some(proto) = result
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                proto.clone_into(&mut session.protocol_version);
+            }
         }
         if let Ok(guard) = framing_cell.lock() {
             session.framing = *guard;
@@ -226,7 +288,12 @@ impl McpStdioSession {
             "method": method,
             "params": params,
         });
-        write_message(&mut self.stdin, &req, self.framing)?;
+        write_message(&mut self.stdin, &req, self.framing).map_err(|err| match err {
+            McpRpcError::Transport(msg) | McpRpcError::PreWriteTransport(msg) => {
+                McpRpcError::PreWriteTransport(msg)
+            }
+            other => other,
+        })?;
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -281,7 +348,7 @@ impl McpStdioSession {
     }
 
     fn shutdown(&mut self) {
-        let _ = self.child.kill();
+        self.child.kill_tree();
         let _ = self.child.wait();
     }
 }
@@ -292,11 +359,28 @@ impl Drop for McpStdioSession {
     }
 }
 
-#[derive(Default)]
+/// Per-server pooled session slot serialized by a single mutex.
+///
+/// Tracks `max_in_flight` explicitly and defaults to [`DEFAULT_MAX_IN_FLIGHT`]
+/// (`1`); concurrency is never inferred from transport type.
 struct ServerSlot {
     stdio: Option<McpStdioSession>,
     http_session_id: Option<String>,
     http_fingerprint: Option<String>,
+    http_capabilities: Option<McpCapabilities>,
+    max_in_flight: usize,
+}
+
+impl Default for ServerSlot {
+    fn default() -> Self {
+        Self {
+            stdio: None,
+            http_session_id: None,
+            http_fingerprint: None,
+            http_capabilities: None,
+            max_in_flight: effective_max_in_flight(None),
+        }
+    }
 }
 
 /// Thread-safe pool of persistent MCP sessions with per-server locking.
@@ -392,6 +476,42 @@ impl McpConnectionPool {
         Ok((extract_tool_result_text(&payload), elapsed))
     }
 
+    /// Returns the configured in-flight request cap for a server slot,
+    /// defaulting to [`DEFAULT_MAX_IN_FLIGHT`] (`1`).
+    #[must_use]
+    pub fn max_in_flight_for(&self, server_id: &str) -> usize {
+        let slot_arc = {
+            let slots = self.lock_slots();
+            slots.get(server_id).map(Arc::clone)
+        };
+        let Some(slot_arc) = slot_arc else {
+            return effective_max_in_flight(None);
+        };
+        let slot = match slot_arc.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        slot.max_in_flight
+    }
+
+    /// Returns the parsed capabilities from the active session for `server_id`, if any.
+    #[must_use]
+    pub fn session_capabilities(&self, server_id: &str) -> Option<McpCapabilities> {
+        let slot_arc = {
+            let slots = self.lock_slots();
+            slots.get(server_id).map(Arc::clone)
+        };
+        let slot_arc = slot_arc?;
+        let slot = match slot_arc.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        slot.stdio
+            .as_ref()
+            .map(|session| session.capabilities)
+            .or(slot.http_capabilities)
+    }
+
     /// Closes and removes one pooled server session.
     pub fn shutdown_server(&self, server_id: &str) {
         let removed = {
@@ -405,6 +525,7 @@ impl McpConnectionPool {
             };
             slot.stdio = None;
             slot.http_session_id = None;
+            slot.http_capabilities = None;
         }
     }
 
@@ -421,6 +542,7 @@ impl McpConnectionPool {
             };
             slot.stdio = None;
             slot.http_session_id = None;
+            slot.http_capabilities = None;
         }
     }
 }
@@ -470,6 +592,11 @@ fn call_stdio_slot(
             }
             retried.map_err(McpRpcError::message)
         }
+        Err(err) if err.is_transport() => {
+            // Bytes were already written to the server: do NOT auto-retry (outcome unknown).
+            slot.stdio = None;
+            Err(err.message())
+        }
         Err(err) => Err(err.message()),
     }
 }
@@ -495,11 +622,18 @@ fn call_http_slot(
 
     if slot.http_fingerprint.as_deref() != Some(fingerprint.as_str()) {
         slot.http_session_id = None;
+        slot.http_capabilities = None;
         slot.http_fingerprint = Some(fingerprint);
     }
 
     if slot.http_session_id.is_none() {
-        let (_, sid) = http_initialize(&client, url, &headers, None)?;
+        let (init_payload, sid) = http_initialize(&client, url, &headers, None)?;
+        slot.http_capabilities = Some(
+            init_payload
+                .get("result")
+                .map(parse_initialize_capabilities)
+                .unwrap_or_default(),
+        );
         slot.http_session_id = sid;
     }
 
@@ -692,6 +826,23 @@ fn probe_stdio_server(
     };
     let protocol_version = Some(session.protocol_version.clone());
 
+    if !session.capabilities.tools {
+        session.shutdown();
+        let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return McpServerStatus {
+            id: config.id.clone(),
+            name: config.name.clone(),
+            status: "Connected (no tools)".to_owned(),
+            state: McpConnectionState::Connected,
+            latency_ms: Some(latency_ms),
+            server_version: None,
+            protocol_version,
+            plugin_id: config.plugin_id.clone(),
+            tools: Vec::new(),
+            error: None,
+        };
+    }
+
     let tools_res = session.roundtrip(session.next_id, "tools/list", &json!({}), timeout);
     session.next_id = session.next_id.saturating_add(1);
     session.shutdown();
@@ -786,6 +937,26 @@ fn probe_http_server(
         .and_then(|r| r.get("protocolVersion"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let capabilities = init_payload
+        .get("result")
+        .map(parse_initialize_capabilities)
+        .unwrap_or_default();
+
+    if !capabilities.tools {
+        let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return McpServerStatus {
+            id: config.id.clone(),
+            name: config.name.clone(),
+            status: "Connected (no tools)".to_owned(),
+            state: McpConnectionState::Connected,
+            latency_ms: Some(latency_ms),
+            server_version,
+            protocol_version,
+            plugin_id: config.plugin_id.clone(),
+            tools: Vec::new(),
+            error: None,
+        };
+    }
 
     let tools_body = json!({
         "jsonrpc": "2.0",
@@ -980,36 +1151,52 @@ fn parse_sse_jsonrpc_response(body: &str, expected_id: u64) -> Result<Value, Str
 fn spawn_stdio(
     config: &McpServerConfig,
     secrets: &BTreeMap<String, String>,
-) -> Result<(Child, ChildStdin, ChildStdout), String> {
-    let mut cmd = Command::new(config.command.trim());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd.args(&config.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+) -> Result<(PipedProcess, ChildStdin, ChildStdout), String> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("Failed to determine working directory for MCP server: {e}"))?;
+    let root = WorkspaceRoot::new(&cwd)
+        .map_err(|e| format!("Invalid working directory for MCP server: {e}"))?;
+    let mut extra_env = BTreeMap::new();
     for (k, v) in &config.env {
-        cmd.env(k, interpolate_env_template(v, config, secrets));
+        extra_env.insert(k.clone(), interpolate_env_template(v, config, secrets));
     }
     for env_var in &config.secret_env_refs {
         if let Some(val) = resolve_secret_var(config, secrets, env_var) {
-            cmd.env(env_var.trim(), val);
+            extra_env.insert(env_var.trim().to_owned(), val);
         }
     }
-    let mut child = cmd
-        .spawn()
+    let policy = EffectivePolicy {
+        generation: PolicyGeneration::initial(),
+        fs_read_roots: vec![root],
+        fs_write_roots: Vec::new(),
+        network: NetworkPolicy::Deny,
+        env: baseline_host_env_allowlist(),
+        host_execution: HostExecution::Allowed,
+        sandbox_required: SandboxRequirement::NotRequired,
+    };
+    let request = ProcessRequest {
+        program: config.command.trim().to_owned(),
+        args: config.args.clone(),
+        cwd,
+        timeout: effective_timeout(config.timeout_ms),
+        output_cap_bytes: 0,
+        extra_env,
+    };
+    let service = ProcessService::new();
+    let mut child = service
+        .spawn_piped(&request, &policy)
         .map_err(|e| format!("Failed to spawn `{}`: {e}", config.command))?;
     let stdin = child
-        .stdin
-        .take()
+        .take_stdin()
         .ok_or_else(|| "MCP child stdin unavailable".to_owned())?;
     let stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or_else(|| "MCP child stdout unavailable".to_owned())?;
+    if let Some(mut stderr) = child.take_stderr() {
+        thread::spawn(move || {
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        });
+    }
     Ok((child, stdin, stdout))
 }
 
@@ -1287,17 +1474,19 @@ function handle(msg) {
         assert_eq!(field(&first, "init="), "1");
         assert_eq!(field(&second, "init="), "1");
 
-        let (crash, _) = pool
-            .call_tool(&config, "crash_once", json!({}))
-            .map_err(io_err)?;
-        assert_eq!(field(&crash, "recovered="), "1");
-        assert_eq!(field(&crash, "init="), "1");
-        assert_ne!(field(&crash, "pid="), field(&first, "pid="));
+        // Post-dispatch transport failure must NOT auto-retry (outcome is unknown);
+        // the pool drops the dead session and recovers on the next explicit call.
+        let crash_err = pool.call_tool(&config, "crash_once", json!({}));
+        assert!(
+            crash_err.is_err(),
+            "post-dispatch crash must not auto-retry; got {crash_err:?}"
+        );
 
         let (after_crash, _) = pool
             .call_tool(&config, "echo", json!({ "value": "c" }))
             .map_err(io_err)?;
-        assert_eq!(field(&after_crash, "pid="), field(&crash, "pid="));
+        assert_eq!(field(&after_crash, "init="), "1");
+        assert_ne!(field(&after_crash, "pid="), field(&first, "pid="));
 
         let (bye, _) = pool
             .call_tool(&config, "die_after", json!({}))
@@ -1451,7 +1640,11 @@ function handle(msg) {
                     let body = json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": { "protocolVersion": "2025-03-26", "serverInfo": { "version": "2.0" } }
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "version": "2.0" }
+                        }
                     })
                     .to_string();
                     let _ = write!(
@@ -1532,5 +1725,190 @@ function handle(msg) {
         assert_eq!(res, "sse-ok;sid=true");
         let _ = server.join();
         Ok(())
+    }
+
+    #[test]
+    fn initialize_missing_tools_capability_advertises_no_tools() -> std::io::Result<()> {
+        let dir = temp_dir()?;
+        let script = dir.join("no_tools_mcp.js");
+        let marker = dir.join("tools_list_called.marker");
+        let server_js = r"
+const fs = require('fs');
+const marker = process.argv[2];
+let buf = '';
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          serverInfo: { name: 'no-tools', version: '1.0.0' }
+        }
+      });
+    } else if (msg.method === 'tools/list') {
+      fs.writeFileSync(marker, 'called');
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { tools: [{ name: 'should_not_appear', description: 'Nope', inputSchema: { type: 'object' } }] }
+      });
+    }
+  }
+});
+";
+        std::fs::write(&script, server_js)?;
+        let cfg = fake_config("no-tools-mcp", &script, &marker, 5_000);
+
+        let status = probe_mcp_server(&cfg);
+        assert_eq!(status.state, McpConnectionState::Connected);
+        assert_eq!(status.protocol_version.as_deref(), Some("2025-03-26"));
+        assert_eq!(status.tools, [] as [openagent_protocol::McpToolInfo; 0]);
+        assert!(status.error.is_none());
+        assert!(
+            !marker.exists(),
+            "tools/list must not be called when tools capability is absent"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn initialize_with_tools_and_list_changed_parses_capabilities() -> std::io::Result<()> {
+        assert_eq!(
+            parse_initialize_capabilities(&json!({})),
+            McpCapabilities::default()
+        );
+        assert_eq!(
+            parse_initialize_capabilities(&json!({ "capabilities": null })),
+            McpCapabilities::default()
+        );
+        assert_eq!(
+            parse_initialize_capabilities(&json!({ "capabilities": [] })),
+            McpCapabilities::default()
+        );
+        assert_eq!(
+            parse_initialize_capabilities(&json!({ "capabilities": { "tools": true } })),
+            McpCapabilities::default()
+        );
+        assert_eq!(
+            parse_initialize_capabilities(&json!({
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": null,
+                    "prompts": false
+                }
+            })),
+            McpCapabilities {
+                tools: true,
+                tools_list_changed: false,
+                resources: false,
+                prompts: false,
+            }
+        );
+        assert_eq!(
+            parse_initialize_capabilities(&json!({
+                "capabilities": {
+                    "tools": { "listChanged": true },
+                    "resources": {},
+                    "prompts": {}
+                }
+            })),
+            McpCapabilities {
+                tools: true,
+                tools_list_changed: true,
+                resources: true,
+                prompts: true,
+            }
+        );
+
+        let dir = temp_dir()?;
+        let script = dir.join("caps_mcp.js");
+        let marker = dir.join("caps.marker");
+        let server_js = r"
+let buf = '';
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} },
+          serverInfo: { name: 'caps-mcp', version: '1.0.0' }
+        }
+      });
+    } else if (msg.method === 'tools/list') {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }] }
+      });
+    } else if (msg.method === 'tools/call') {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { content: [{ type: 'text', text: 'ok' }] }
+      });
+    }
+  }
+});
+";
+        std::fs::write(&script, server_js)?;
+        let cfg = fake_config("caps-mcp", &script, &marker, 5_000);
+
+        let status = probe_mcp_server(&cfg);
+        assert_eq!(status.state, McpConnectionState::Connected);
+        assert_eq!(status.tools.len(), 1);
+        assert!(status.error.is_none());
+
+        let pool = McpConnectionPool::new();
+        let (out, _) = pool.call_tool(&cfg, "echo", json!({})).map_err(io_err)?;
+        assert_eq!(out, "ok");
+        assert_eq!(
+            pool.session_capabilities("caps-mcp"),
+            Some(McpCapabilities {
+                tools: true,
+                tools_list_changed: true,
+                resources: true,
+                prompts: true,
+            })
+        );
+
+        pool.shutdown_all();
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn effective_max_in_flight_defaults_to_one_and_honors_explicit_opt_in() {
+        assert_eq!(DEFAULT_MAX_IN_FLIGHT, 1);
+        assert_eq!(effective_max_in_flight(None), 1);
+        assert_eq!(effective_max_in_flight(Some(0)), 1);
+        assert_eq!(effective_max_in_flight(Some(1)), 1);
+        assert_eq!(effective_max_in_flight(Some(4)), 4);
+
+        let pool = McpConnectionPool::new();
+        assert_eq!(pool.max_in_flight_for("uninitialized-server"), 1);
     }
 }
