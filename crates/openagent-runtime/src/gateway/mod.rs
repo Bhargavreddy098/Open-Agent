@@ -48,7 +48,7 @@ pub struct ProviderTarget {
 pub struct CompileOptions {
     /// Trusted system instructions (kept out of conversation transcript).
     pub system_prompt: String,
-    /// Tool definitions in OpenAI function-tool schema format.
+    /// Tool definitions in `OpenAI` function-tool schema format.
     pub tools: Vec<Value>,
     /// Whether to request SSE streaming responses.
     pub stream: bool,
@@ -148,7 +148,7 @@ pub enum NormalizedStreamEvent {
     /// Incremental reasoning / thinking text content.
     ReasoningDelta(String),
     /// Complete opaque provider block (for example Anthropic `thinking` +
-    /// `signature`, `redacted_thinking`, OpenAI Responses `reasoning`, Gemini
+    /// `signature`, `redacted_thinking`, `OpenAI` Responses `reasoning`, Gemini
     /// `thought_signature`).
     OpaqueBlockComplete(OpaqueBlock),
     /// Incremental tool call fragment.
@@ -189,9 +189,9 @@ pub enum NormalizedStreamEvent {
 /// Concrete enum adapter dispatching directly on [`ApiKind`] (no `dyn` traits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderAdapter {
-    /// OpenAI Chat Completions (`/chat/completions`).
+    /// `OpenAI` Chat Completions (`/chat/completions`).
     OpenAiChatCompletions,
-    /// OpenAI Responses (`/responses`).
+    /// `OpenAI` Responses (`/responses`).
     OpenAiResponses,
     /// Anthropic Messages (`/v1/messages`).
     AnthropicMessages,
@@ -304,7 +304,6 @@ pub(crate) fn extract_function_tool(tool: &Value) -> Option<(&str, &str, Value)>
 pub(crate) const fn thinking_budget_for_effort(effort: EffortLevel) -> u64 {
     match effort {
         EffortLevel::Low => 1_024,
-        EffortLevel::Medium => 4_096,
         EffortLevel::High => 16_384,
         _ => 4_096,
     }

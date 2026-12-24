@@ -295,7 +295,9 @@ fn parse_usd_per_token_to_micros_per_mtok(val: &Value) -> Option<i64> {
     }
     // 1 USD/token * 1_000_000 tokens/Mtok * 1_000_000 micro-USD/USD = 1e12 micro-USD/Mtok.
     let micros = (per_token * 1_000_000_000_000.0).round();
-    if !micros.is_finite() || micros < 0.0 || micros > i64::MAX as f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let max_micros = i64::MAX as f64;
+    if !micros.is_finite() || micros < 0.0 || micros > max_micros {
         return None;
     }
     Some(micros as i64)
@@ -312,7 +314,7 @@ mod tests {
             "data": [{
                 "id": "anthropic/claude-sonnet-4",
                 "name": "Claude Sonnet 4",
-                "context_length": 200000,
+                "context_length": 200_000,
                 "top_provider": { "max_completion_tokens": 16384 },
                 "architecture": { "input_modalities": ["text", "image"] },
                 "supported_parameters": ["tools", "reasoning", "temperature"],
@@ -346,7 +348,7 @@ mod tests {
                 {
                     "name": "models/gemini-2.5-flash",
                     "displayName": "Gemini 2.5 Flash",
-                    "inputTokenLimit": 1048576,
+                    "inputTokenLimit": 1_048_576,
                     "outputTokenLimit": 65536,
                     "supportedGenerationMethods": ["generateContent", "countTokens"]
                 },

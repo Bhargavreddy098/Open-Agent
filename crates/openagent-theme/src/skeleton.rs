@@ -11,6 +11,8 @@ use gpui_kit::{
     relative,
 };
 
+use crate::motion_system::motion_loops_enabled;
+
 /// Structural shape rendered while a [`Skeleton`] is loading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SkeletonShape {
@@ -129,6 +131,7 @@ impl RenderOnce for Skeleton {
         let border = gpui_kit::component::ActiveTheme::theme(cx).border;
         let bg = gpui_kit::component::ActiveTheme::theme(cx).background;
         let line_count = self.lines.max(1);
+        let animate = motion_loops_enabled();
 
         let line_stack = v_flex()
             .flex_1()
@@ -136,30 +139,54 @@ impl RenderOnce for Skeleton {
             .gap_2()
             .children((0..line_count).map(|idx| {
                 let width = skeleton_line_width(idx, line_count);
-                let bar = BaseSkeleton::new()
-                    .w(relative(width))
-                    .h(px(10.))
-                    .rounded(px(5.));
-                if idx + 1 == line_count {
-                    bar.secondary()
+                let secondary = idx + 1 == line_count;
+                if animate {
+                    let bar = BaseSkeleton::new()
+                        .w(relative(width))
+                        .h(px(10.))
+                        .rounded(px(5.));
+                    if secondary {
+                        bar.secondary().into_any_element()
+                    } else {
+                        bar.into_any_element()
+                    }
                 } else {
-                    bar
+                    div()
+                        .w(relative(width))
+                        .h(px(10.))
+                        .rounded(px(5.))
+                        .bg(if secondary {
+                            border.opacity(0.7)
+                        } else {
+                            border
+                        })
+                        .into_any_element()
                 }
             }));
+
+        let avatar_box = |size: f32| -> AnyElement {
+            if animate {
+                BaseSkeleton::new()
+                    .size(px(size))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(size))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(border)
+                    .into_any_element()
+            }
+        };
 
         match self.shape {
             SkeletonShape::Message => h_flex()
                 .w_full()
                 .items_start()
                 .gap_3()
-                .when(self.avatar, |row| {
-                    row.child(
-                        BaseSkeleton::new()
-                            .size(px(22.))
-                            .flex_shrink_0()
-                            .rounded_full(),
-                    )
-                })
+                .when(self.avatar, |row| row.child(avatar_box(22.)))
                 .child(
                     v_flex()
                         .flex_1()
@@ -181,20 +208,21 @@ impl RenderOnce for Skeleton {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .when(self.avatar, |row| {
-                            row.child(
-                                BaseSkeleton::new()
-                                    .size(px(20.))
-                                    .flex_shrink_0()
-                                    .rounded_full(),
-                            )
-                        })
-                        .child(
+                        .when(self.avatar, |row| row.child(avatar_box(20.)))
+                        .child(if animate {
                             BaseSkeleton::new()
                                 .w(relative(0.38))
                                 .h(px(12.))
-                                .rounded(px(6.)),
-                        ),
+                                .rounded(px(6.))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w(relative(0.38))
+                                .h(px(12.))
+                                .rounded(px(6.))
+                                .bg(border)
+                                .into_any_element()
+                        }),
                 )
                 .child(line_stack)
                 .into_any_element(),
@@ -203,11 +231,20 @@ impl RenderOnce for Skeleton {
                 // Display-only pixel height for placeholder blocks.
                 #[allow(clippy::cast_precision_loss)]
                 let height = line_count as f32 * 24.0;
-                BaseSkeleton::new()
-                    .w_full()
-                    .h(px(height))
-                    .rounded(px(8.))
-                    .into_any_element()
+                if animate {
+                    BaseSkeleton::new()
+                        .w_full()
+                        .h(px(height))
+                        .rounded(px(8.))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .h(px(height))
+                        .rounded(px(8.))
+                        .bg(border)
+                        .into_any_element()
+                }
             }
         }
     }

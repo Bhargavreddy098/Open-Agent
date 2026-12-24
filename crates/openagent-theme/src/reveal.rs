@@ -7,6 +7,8 @@ use gpui_kit::{
 };
 use std::time::{Duration, Instant};
 
+use crate::motion_system::{motion_duration, motion_is_off};
+
 /// Duration over which a newly appended chunk fades from translucent to solid.
 pub const REVEAL_CHUNK_FADE: Duration = Duration::from_millis(260);
 
@@ -53,8 +55,17 @@ impl TextRevealState {
             return;
         }
 
+        let fade = motion_duration(REVEAL_CHUNK_FADE);
+        if fade.is_zero() {
+            self.settled_len = text.len();
+            self.last_text_len = text.len();
+            self.last_text_head = snapshot_head(text);
+            self.chunk_started_at = None;
+            return;
+        }
+
         if let Some(started) = self.chunk_started_at
-            && now.saturating_duration_since(started) >= REVEAL_CHUNK_FADE
+            && now.saturating_duration_since(started) >= fade
         {
             self.settled_len = self.last_text_len;
             self.chunk_started_at = None;
@@ -82,7 +93,7 @@ impl TextRevealState {
         }
         let opacity = self.chunk_started_at.map_or(1.0, |started| {
             let elapsed = now.saturating_duration_since(started).as_secs_f32();
-            let total = REVEAL_CHUNK_FADE.as_secs_f32().max(0.001);
+            let total = motion_duration(REVEAL_CHUNK_FADE).as_secs_f32().max(0.001);
             let t = (elapsed / total).clamp(0.0, 1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
             0.25 + 0.75 * eased
@@ -168,7 +179,7 @@ impl RenderOnce for TextReveal {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let fg = cx.theme().foreground;
         let accent = cx.theme().colors.info;
-        let reduce_motion = cx.reduce_motion();
+        let reduce_motion = cx.reduce_motion() || motion_is_off();
         let raw = self.text.as_ref();
         let split_at = clamp_char_boundary(raw, self.settled_len.min(raw.len()));
         let (settled, tail) = raw.split_at(split_at);

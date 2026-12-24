@@ -18,7 +18,7 @@ use openagent_protocol::{
     AutomationKind, AutomationTask, GitCommitInfo, GitInspectorSnapshot, GitStatusInfo,
     GitWorktreeInfo, InspectorView, SessionCheckpoint, ToolCallRecord, ToolStatus,
 };
-use openagent_theme::{card_shadow, file_icon_for, format_duration_ms, pulse_dot};
+use openagent_theme::{card_shadow, file_icon_for, format_duration_ms, motion_slide_x, pulse_dot};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -2955,11 +2955,16 @@ impl Render for InspectorViewPanel {
             .bg(cx.theme().background)
             .shadow(card_shadow())
             .overflow_hidden()
-            .child(if self.active_view == InspectorView::Overview {
-                self.render_overview(cx).into_any_element()
-            } else {
-                self.render_sub_view(cx).into_any_element()
-            })
+            .child(motion_slide_x(
+                format!("inspector-content-{:?}", self.active_view),
+                10.0,
+                0,
+                if self.active_view == InspectorView::Overview {
+                    self.render_overview(cx).into_any_element()
+                } else {
+                    self.render_sub_view(cx).into_any_element()
+                },
+            ))
     }
 }
 

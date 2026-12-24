@@ -1,4 +1,4 @@
-//! OpenAI Responses (`/responses`) adapter.
+//! `OpenAI` Responses (`/responses`) adapter.
 
 use crate::agent::normalize_api_base;
 use crate::gateway::{
@@ -10,7 +10,7 @@ use openagent_protocol::messages::{
 };
 use serde_json::{Value, json};
 
-/// Compiles a canonical conversation into an OpenAI Responses API request.
+/// Compiles a canonical conversation into an `OpenAI` Responses API request.
 pub fn compile_request(
     target: &ProviderTarget,
     messages: &[CanonicalMessage],
@@ -21,7 +21,7 @@ pub fn compile_request(
 
     for msg in messages {
         match msg.role {
-            CanonicalRole::System => continue,
+            CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content = Vec::new();
                 for block in &msg.blocks {
@@ -168,7 +168,6 @@ pub fn compile_request(
                 "effort".to_owned(),
                 json!(match effort {
                     openagent_protocol::EffortLevel::Low => "low",
-                    openagent_protocol::EffortLevel::Medium => "medium",
                     openagent_protocol::EffortLevel::High => "high",
                     _ => "medium",
                 }),
@@ -190,7 +189,7 @@ pub fn compile_request(
     }
 }
 
-/// Decodes one parsed OpenAI Responses SSE event.
+/// Decodes one parsed `OpenAI` Responses SSE event.
 pub fn decode_sse_json(
     target: &ProviderTarget,
     event_name: Option<&str>,

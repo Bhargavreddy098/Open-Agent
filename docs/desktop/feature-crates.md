@@ -9,11 +9,13 @@ For host wiring and event flow, see [`shell-and-wiring.md`](shell-and-wiring.md)
 Exports `SidebarView`, `TitleBar`, and `TitleBarProps`. No unit tests.
 
 - **`src/title_bar.rs`:** Stateless `56px` frameless title bar. Interactive buttons keep `window.prevent_default()` and `cx.stop_propagation()`; only `drag_spacer` divs call `window.start_window_move()`.
-- **`src/sidebar.rs`:** `268px` retained sidebar with live session search, collapsible `WORKSPACES`, `Active`/`Archived` session toggle, and provider/settings footer.
+- **`src/sidebar.rs`:** `268px` retained sidebar with live session search, collapsible `WORKSPACES`, `Active`/`Archived` session toggle, and provider/settings footer. Session rows use `fade_reveal` stagger on entry and `pulse_dot` for live/active status, both resolving through the central motion preference.
 
 ## `openagent-feature-chat` (`features/chat/`)
 
 Exports `ChatWorkspaceView`, `ModelPicker`, `ModelPickerState`, `ModelSelection`, `ChatComposer`, `Composer`, `Submission`, `AttachedFile`, `AttachmentKind`, `ApprovalCard`, `ApprovalCardState`, `ApprovalRequest`, `Decision`, `Risk`, `StreamingMarkdown`, `linkify_citations`, `ReasoningBlock`, and `ReasoningStatus`.
+
+- **Welcome & transcript motion:** the welcome title, composer, quick-action rows, and user/assistant message blocks use `openagent-theme` `MotionDiv` helpers (`motion_fade_up`, `motion_div`, `motion_spring_in`), while streaming, reasoning, tool cards, skeleton, verb cycler, and timer indicators resolve through the shared `MotionPreference`.
 
 - **`src/chat_view.rs`:** Welcome view, composer (`TextareaState`, file attachments, permission/effort cycle pills, searchable `ModelPicker` popover, inline `ApprovalCard`, `ReasoningBlock`, `StreamingMarkdown`, `VerbCycler` + `ElapsedTimer`, `Skeleton` loading lines, and context footer). The enabled skill readiness badge displays in Freehand mode.
 - **`src/model_picker.rs`:** `ModelPicker`, `ModelPickerState`, and `ModelSelection` (`Auto` / `Model(id)`) with search filtering, highlight wrap-around, capability icons, context length badge, and pinned favorites.
@@ -36,7 +38,7 @@ Exports `SettingsView` and `ExtensionsTab` across two cohesive modules (`src/set
 | Section | Variant | Primary module | Capabilities |
 | --- | --- | --- | --- |
 | General | `General` | `settings_view.rs` | `Send on Enter`, `Auto-scroll transcript`, `Max agent steps`, `Extra system prompt`, `FreehandConfig` timeouts/budgets/pricing |
-| Appearance | `Appearance` | `settings_view.rs` | `Light`, `Dark`, `System` (`System` resolves to `Light`) |
+| Appearance | `Appearance` | `settings_view.rs` | `Light`, `Dark`, `System` (`System` resolves to `Light`), `MotionPreference` selector (`Full`, `Reduced`, `Off`) with callback port for shell sync |
 | Providers & Models | `Gateway` | `settings_view.rs` | OpenRouter/Bifrost presets, provider form, model search (top 80) |
 | Permissions | `Permissions` | `settings_view.rs` | Default mode pills (`Ask`, `AcceptEdits`, `Plan`, `Auto`) and allow rules list |
 | Environment | `Environment` | `settings_view.rs` | Resolved host `bash`, `rg` availability, `store.json` path, 3 core built-in tools from `builtin_tools()` |

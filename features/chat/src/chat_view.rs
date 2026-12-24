@@ -23,8 +23,9 @@ use openagent_protocol::{
     ModelConfig, PermissionDecision, PermissionMode, PermissionRequest, PlanStep,
 };
 use openagent_theme::{
-    ElapsedClock, ElapsedTimer, Skeleton, SkeletonShape, VerbCycler, VerbPack, card_shadow,
-    connect_app_badges, format_tokens, openagent_mark, subtle_shadow,
+    ElapsedClock, ElapsedTimer, MotionDuration, Skeleton, SkeletonShape, VerbCycler, VerbPack,
+    card_shadow, connect_app_badges, format_tokens, motion_div, motion_fade_up, motion_spring_in,
+    openagent_mark, subtle_shadow,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -1492,6 +1493,7 @@ impl ChatWorkspaceView {
                 let text = (*prompt).to_owned();
                 h_flex()
                     .id(ElementId::from(format!("quick-prompt-{label}")))
+                    .relative()
                     .px_2p5()
                     .py_1()
                     .gap_1p5()
@@ -1501,7 +1503,8 @@ impl ChatWorkspaceView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .cursor(CursorStyle::PointingHand)
-                    .hover(move |s| s.bg(hover_bg))
+                    .hover(move |s| s.bg(hover_bg).top(px(-1.)))
+                    .active(|s| s.top(px(0.5)).opacity(0.82))
                     .child(Icon::new(*icon).size(px(14.)).text_color(muted_fg))
                     .child(*label)
                     .on_click(move |_, window, cx| {
@@ -1623,39 +1626,47 @@ impl ChatWorkspaceView {
 
         v_flex()
             .flex_1()
+            .min_h_0()
             .items_center()
             .justify_center()
-            .gap_6()
+            .gap_5()
             .px_6()
-            .pb_16()
-            .child(
+            .pb_10()
+            .child(motion_fade_up(
+                "welcome-title",
+                0,
                 div()
                     .text_size(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
                     .text_center()
                     .child("Welcome back. What are we working on?"),
-            )
+            ))
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(672.))
-                    .child(self.render_composer(false, cx)),
+                div().w_full().max_w(px(672.)).child(
+                    motion_div("welcome-composer")
+                        .w_full()
+                        .initial_opacity(0.0)
+                        .initial_y(16.0)
+                        .tier(MotionDuration::Panel)
+                        .stagger(1)
+                        .child(self.render_composer(false, cx)),
+                ),
             )
             .child(
                 v_flex()
                     .items_center()
                     .gap_2()
                     .max_w(px(672.))
-                    .child(Self::render_quick_action_row(
-                        QUICK_ACTION_ROW_1,
-                        on_send.as_ref(),
-                        cx,
+                    .child(motion_fade_up(
+                        "welcome-quick-row-1",
+                        2,
+                        Self::render_quick_action_row(QUICK_ACTION_ROW_1, on_send.as_ref(), cx),
                     ))
-                    .child(Self::render_quick_action_row(
-                        QUICK_ACTION_ROW_2,
-                        on_send.as_ref(),
-                        cx,
+                    .child(motion_fade_up(
+                        "welcome-quick-row-2",
+                        3,
+                        Self::render_quick_action_row(QUICK_ACTION_ROW_2, on_send.as_ref(), cx),
                     )),
             )
     }
@@ -1683,11 +1694,10 @@ impl ChatWorkspaceView {
                     .children(self.messages.iter().map(|msg| {
                         let is_user = msg.role == MessageRole::User;
                         if is_user {
-                            div()
-                                .flex()
-                                .w_full()
-                                .justify_end()
-                                .child(
+                            motion_fade_up(
+                                format!("msg-reveal-{}", msg.id.as_str()),
+                                0,
+                                div().flex().w_full().justify_end().child(
                                     div()
                                         .max_w(px(620.))
                                         .px_4()
@@ -1697,8 +1707,9 @@ impl ChatWorkspaceView {
                                         .text_size(px(13.5))
                                         .text_color(fg)
                                         .child(msg.content.clone()),
-                                )
-                                .into_any_element()
+                                ),
+                            )
+                            .into_any_element()
                         } else {
                             let msg_id = msg.id.as_str().to_owned();
                             let reason_key = format!("reason-{msg_id}");
@@ -1749,134 +1760,145 @@ impl ChatWorkspaceView {
                                 "COMPACTED CONTEXT"
                             };
 
-                            h_flex()
-                                .w_full()
-                                .items_start()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .w(px(18.))
-                                        .flex()
-                                        .flex_shrink_0()
-                                        .justify_center()
-                                        .mt_1()
-                                        .child(if is_notice {
-                                            Icon::new(notice_icon)
-                                                .size(px(15.))
-                                                .text_color(notice_accent)
-                                                .into_any_element()
-                                        } else {
-                                            openagent_mark(px(18.), fg).into_any_element()
-                                        }),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .when(is_notice && !msg.content.trim().is_empty(), |col| {
-                                            let callout_border = if is_emergency_notice {
-                                                warning.opacity(0.45)
-                                            } else if is_harness_notice {
-                                                info.opacity(0.35)
+                            motion_fade_up(
+                                format!("msg-reveal-{msg_id}"),
+                                0,
+                                h_flex()
+                                    .w_full()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(px(18.))
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .justify_center()
+                                            .mt_1()
+                                            .child(if is_notice {
+                                                Icon::new(notice_icon)
+                                                    .size(px(15.))
+                                                    .text_color(notice_accent)
+                                                    .into_any_element()
                                             } else {
-                                                border
-                                            };
-                                            let callout_bg = if is_emergency_notice {
-                                                warning.opacity(0.08)
-                                            } else if is_harness_notice {
-                                                info.opacity(0.07)
-                                            } else {
-                                                muted.opacity(0.6)
-                                            };
-                                            col.child(
-                                                v_flex()
-                                                    .w_full()
-                                                    .px_3p5()
-                                                    .py_2p5()
-                                                    .gap_1p5()
-                                                    .rounded(px(8.))
-                                                    .border_1()
-                                                    .border_color(callout_border)
-                                                    .bg(callout_bg)
-                                                    .child(
-                                                        h_flex()
+                                                openagent_mark(px(18.), fg).into_any_element()
+                                            }),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_2()
+                                            .when(
+                                                is_notice && !msg.content.trim().is_empty(),
+                                                |col| {
+                                                    let callout_border = if is_emergency_notice {
+                                                        warning.opacity(0.45)
+                                                    } else if is_harness_notice {
+                                                        info.opacity(0.35)
+                                                    } else {
+                                                        border
+                                                    };
+                                                    let callout_bg = if is_emergency_notice {
+                                                        warning.opacity(0.08)
+                                                    } else if is_harness_notice {
+                                                        info.opacity(0.07)
+                                                    } else {
+                                                        muted.opacity(0.6)
+                                                    };
+                                                    col.child(
+                                                        v_flex()
+                                                            .w_full()
+                                                            .px_3p5()
+                                                            .py_2p5()
                                                             .gap_1p5()
-                                                            .items_center()
-                                                            .text_size(px(10.5))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(notice_accent)
+                                                            .rounded(px(8.))
+                                                            .border_1()
+                                                            .border_color(callout_border)
+                                                            .bg(callout_bg)
                                                             .child(
-                                                                Icon::new(notice_icon)
-                                                                    .size(px(11.)),
+                                                                h_flex()
+                                                                    .gap_1p5()
+                                                                    .items_center()
+                                                                    .text_size(px(10.5))
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(notice_accent)
+                                                                    .child(
+                                                                        Icon::new(notice_icon)
+                                                                            .size(px(11.)),
+                                                                    )
+                                                                    .child(notice_label),
                                                             )
-                                                            .child(notice_label),
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.))
+                                                                    .text_color(fg)
+                                                                    .child(TextView::markdown(
+                                                                        ElementId::from(format!(
+                                                                            "md-{msg_id}"
+                                                                        )),
+                                                                        msg.content.clone(),
+                                                                    )),
+                                                            ),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .text_color(fg)
-                                                            .child(TextView::markdown(
-                                                                ElementId::from(format!(
-                                                                    "md-{msg_id}"
-                                                                )),
-                                                                msg.content.clone(),
-                                                            )),
-                                                    ),
+                                                },
                                             )
-                                        })
-                                        .when_some(msg.reasoning.clone(), |col, reasoning| {
-                                            if reasoning.trim().is_empty() {
-                                                col
-                                            } else {
-                                                let rk = reason_key.clone();
-                                                let is_thinking = msg.is_streaming
-                                                    && self.execution_state
-                                                        == AgentExecutionState::Thinking;
-                                                let secs = if is_thinking {
-                                                    Some(
-                                                        self.run_clock
-                                                            .elapsed(Instant::now())
-                                                            .as_secs(),
+                                            .when_some(msg.reasoning.clone(), |col, reasoning| {
+                                                if reasoning.trim().is_empty() {
+                                                    col
+                                                } else {
+                                                    let rk = reason_key.clone();
+                                                    let is_thinking = msg.is_streaming
+                                                        && self.execution_state
+                                                            == AgentExecutionState::Thinking;
+                                                    let secs = if is_thinking {
+                                                        Some(
+                                                            self.run_clock
+                                                                .elapsed(Instant::now())
+                                                                .as_secs(),
+                                                        )
+                                                    } else {
+                                                        None
+                                                    };
+                                                    let on_stop_reason = self.on_stop.clone();
+                                                    let mut block = ReasoningBlock::new(
+                                                        ElementId::from(format!("reason-{msg_id}")),
+                                                        reasoning,
                                                     )
-                                                } else {
-                                                    None
-                                                };
-                                                let on_stop_reason = self.on_stop.clone();
-                                                let mut block = ReasoningBlock::new(
-                                                    ElementId::from(format!("reason-{msg_id}")),
-                                                    reasoning,
-                                                )
-                                                .status(if is_thinking {
-                                                    ReasoningStatus::Thinking
-                                                } else {
-                                                    ReasoningStatus::Completed
-                                                })
-                                                .seconds(secs)
-                                                .expanded(reason_expanded)
-                                                .on_toggle(move |_, cx| {
-                                                    if let Some(view) = weak_reason.upgrade() {
-                                                        view.update(cx, |this, cx| {
-                                                            if !this.expanded_reasoning.remove(&rk)
-                                                            {
-                                                                this.expanded_reasoning
-                                                                    .insert(rk.clone());
-                                                            }
-                                                            cx.notify();
-                                                        });
+                                                    .status(if is_thinking {
+                                                        ReasoningStatus::Thinking
+                                                    } else {
+                                                        ReasoningStatus::Completed
+                                                    })
+                                                    .seconds(secs)
+                                                    .expanded(reason_expanded)
+                                                    .on_toggle(move |_, cx| {
+                                                        if let Some(view) = weak_reason.upgrade() {
+                                                            view.update(cx, |this, cx| {
+                                                                if !this
+                                                                    .expanded_reasoning
+                                                                    .remove(&rk)
+                                                                {
+                                                                    this.expanded_reasoning
+                                                                        .insert(rk.clone());
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    });
+                                                    if let Some(cb) = on_stop_reason {
+                                                        block =
+                                                            block.on_stop(move |w, cx| cb(w, cx));
                                                     }
-                                                });
-                                                if let Some(cb) = on_stop_reason {
-                                                    block = block.on_stop(move |w, cx| cb(w, cx));
+                                                    col.child(block)
                                                 }
-                                                col.child(block)
-                                            }
-                                        })
-                                        .children(msg.tool_calls.iter().map(|tc| {
-                                            let expanded =
-                                                self.expanded_tools.contains(tc.id.as_str());
-                                            let wt = weak_tool.clone();
-                                            let on_toggle = Rc::new(
+                                            })
+                                            .children(msg.tool_calls.iter().map(|tc| {
+                                                let expanded =
+                                                    self.expanded_tools.contains(tc.id.as_str());
+                                                let wt = weak_tool.clone();
+                                                let on_toggle = Rc::new(
                                                 move |tid: &str, _: &mut Window, cx: &mut App| {
                                                     if let Some(view) = wt.upgrade() {
                                                         let key = tid.to_owned();
@@ -1889,112 +1911,119 @@ impl ChatWorkspaceView {
                                                     }
                                                 },
                                             );
-                                            render_tool_card(
-                                                tc,
-                                                expanded,
-                                                cx,
-                                                on_toggle,
-                                                on_retry_tool.clone(),
+                                                render_tool_card(
+                                                    tc,
+                                                    expanded,
+                                                    cx,
+                                                    on_toggle,
+                                                    on_retry_tool.clone(),
+                                                )
+                                            }))
+                                            .when(
+                                                !is_notice && !msg.content.trim().is_empty(),
+                                                |col| {
+                                                    let mut md = StreamingMarkdown::new(
+                                                        ElementId::from(format!("md-{msg_id}")),
+                                                        msg.content.clone(),
+                                                    )
+                                                    .streaming(msg.is_streaming);
+                                                    if msg.is_streaming {
+                                                        let ms = self
+                                                            .run_clock
+                                                            .elapsed(Instant::now())
+                                                            .as_millis()
+                                                            .min(u128::from(u64::MAX));
+                                                        #[allow(clippy::cast_possible_truncation)]
+                                                        let elapsed_ms = ms as u64;
+                                                        md = md.elapsed_ms(elapsed_ms);
+                                                    }
+                                                    if let Some(cb) = self.on_cite.clone() {
+                                                        md = md
+                                                            .on_cite(move |n, w, cx| cb(n, w, cx));
+                                                    }
+                                                    col.child(md)
+                                                },
                                             )
-                                        }))
-                                        .when(!is_notice && !msg.content.trim().is_empty(), |col| {
-                                            let mut md = StreamingMarkdown::new(
-                                                ElementId::from(format!("md-{msg_id}")),
-                                                msg.content.clone(),
-                                            )
-                                            .streaming(msg.is_streaming);
-                                            if msg.is_streaming {
-                                                let ms = self
-                                                    .run_clock
-                                                    .elapsed(Instant::now())
-                                                    .as_millis()
-                                                    .min(u128::from(u64::MAX));
-                                                #[allow(clippy::cast_possible_truncation)]
-                                                let elapsed_ms = ms as u64;
-                                                md = md.elapsed_ms(elapsed_ms);
-                                            }
-                                            if let Some(cb) = self.on_cite.clone() {
-                                                md = md.on_cite(move |n, w, cx| cb(n, w, cx));
-                                            }
-                                            col.child(md)
-                                        })
-                                        .when(
-                                            msg.is_streaming
-                                                && msg.content.trim().is_empty()
-                                                && msg.tool_calls.is_empty(),
-                                            |col| {
-                                                let elapsed =
-                                                    self.run_clock.elapsed(Instant::now());
-                                                col.child(
-                                                    v_flex()
-                                                        .gap_2()
-                                                        .child(
-                                                            h_flex()
-                                                                .gap_2()
-                                                                .items_center()
-                                                                .child(
-                                                                    VerbCycler::new(
-                                                                        self.execution_state,
-                                                                        elapsed,
+                                            .when(
+                                                msg.is_streaming
+                                                    && msg.content.trim().is_empty()
+                                                    && msg.tool_calls.is_empty(),
+                                                |col| {
+                                                    let elapsed =
+                                                        self.run_clock.elapsed(Instant::now());
+                                                    col.child(
+                                                        v_flex()
+                                                            .gap_2()
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap_2()
+                                                                    .items_center()
+                                                                    .child(
+                                                                        VerbCycler::new(
+                                                                            self.execution_state,
+                                                                            elapsed,
+                                                                        )
+                                                                        .pack(VerbPack::Coder)
+                                                                        .seed(self.run_seed)
+                                                                        .size(16.0),
                                                                     )
-                                                                    .pack(VerbPack::Coder)
-                                                                    .seed(self.run_seed)
-                                                                    .size(16.0),
-                                                                )
-                                                                .child(
-                                                                    ElapsedTimer::new(
-                                                                        self.execution_state,
-                                                                        elapsed,
-                                                                    )
-                                                                    .size(14.0),
-                                                                ),
-                                                        )
-                                                        .when(
-                                                            msg.reasoning.as_deref().is_none_or(
-                                                                |r| r.trim().is_empty(),
-                                                            ),
-                                                            |inner| {
-                                                                inner.child(
+                                                                    .child(
+                                                                        ElapsedTimer::new(
+                                                                            self.execution_state,
+                                                                            elapsed,
+                                                                        )
+                                                                        .size(14.0),
+                                                                    ),
+                                                            )
+                                                            .when(
+                                                                msg.reasoning
+                                                                    .as_deref()
+                                                                    .is_none_or(|r| {
+                                                                        r.trim().is_empty()
+                                                                    }),
+                                                                |inner| {
+                                                                    inner.child(
                                                                     Skeleton::new()
                                                                         .lines(3)
                                                                         .avatar(false)
                                                                         .shape(SkeletonShape::Lines)
                                                                         .loading(true),
                                                                 )
-                                                            },
+                                                                },
+                                                            ),
+                                                    )
+                                                },
+                                            )
+                                            .when_some(msg.error.clone(), |col, err| {
+                                                col.child(
+                                                    h_flex()
+                                                        .p_2p5()
+                                                        .gap_2()
+                                                        .items_start()
+                                                        .rounded(px(8.))
+                                                        .border_1()
+                                                        .border_color(danger.opacity(0.35))
+                                                        .bg(danger.opacity(0.08))
+                                                        .text_size(px(12.))
+                                                        .child(
+                                                            Icon::new(IconName::CircleAlert)
+                                                                .size(px(14.))
+                                                                .flex_shrink_0()
+                                                                .mt_0p5()
+                                                                .text_color(danger),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_color(fg)
+                                                                .child(err),
                                                         ),
                                                 )
-                                            },
-                                        )
-                                        .when_some(msg.error.clone(), |col, err| {
-                                            col.child(
-                                                h_flex()
-                                                    .p_2p5()
-                                                    .gap_2()
-                                                    .items_start()
-                                                    .rounded(px(8.))
-                                                    .border_1()
-                                                    .border_color(danger.opacity(0.35))
-                                                    .bg(danger.opacity(0.08))
-                                                    .text_size(px(12.))
-                                                    .child(
-                                                        Icon::new(IconName::CircleAlert)
-                                                            .size(px(14.))
-                                                            .flex_shrink_0()
-                                                            .mt_0p5()
-                                                            .text_color(danger),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .text_color(fg)
-                                                            .child(err),
-                                                    ),
-                                            )
-                                        }),
-                                )
-                                .into_any_element()
+                                            }),
+                                    ),
+                            )
+                            .into_any_element()
                         }
                     }))
                     .when_some(self.render_agents_working_strip(cx), |col, strip| {
@@ -2039,11 +2068,21 @@ impl Render for ChatWorkspaceView {
             .h_full()
             .bg(cx.theme().background)
             .when(self.workspace_untrusted, |col| {
-                col.child(div().px_4().pt_3().child(self.render_trust_banner(cx)))
+                col.child(motion_spring_in(
+                    "trust-banner-enter",
+                    -8.0,
+                    div().px_4().pt_3().child(self.render_trust_banner(cx)),
+                ))
             })
             .when(
                 !self.provider_configured && !self.messages.is_empty(),
-                |col| col.child(div().px_4().pt_3().child(self.render_onboarding_banner(cx))),
+                |col| {
+                    col.child(motion_spring_in(
+                        "onboarding-banner-enter",
+                        -8.0,
+                        div().px_4().pt_3().child(self.render_onboarding_banner(cx)),
+                    ))
+                },
             )
             .child(if self.messages.is_empty() {
                 self.render_welcome(cx).into_any_element()

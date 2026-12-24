@@ -57,7 +57,7 @@ flowchart TD
 
 1. **`openagent-protocol` is the leaf crate.** It depends only on `serde`, `serde_json`, and `sha2` (deterministic `InstructionBundle` hashing in `policy.rs`).
 2. **Feature crates have zero cross-feature or runtime dependencies.** `OpenAgentShell` in `apps/desktop/src/app.rs` and `apps/desktop/src/extensions.rs` mediates interactions through `Rc<dyn Fn(...)>` callbacks and `set_*` methods. Enforced by `scripts/guardrails/arch-check.mjs`.
-3. **`openagent-theme` owns raw palette literals.** It configures `gpui_kit::component::Theme` in `apply_appearance()` and exports tokens, icons, and motion helpers.
+3. **`openagent-theme` owns raw palette literals.** It configures `gpui_kit::component::Theme` in `apply_appearance()` and exports tokens, icons, and motion helpers. The central motion system (`motion_system.rs`) and declarative `MotionDiv` helpers (`motion.rs`) resolve every native animation duration/easing/spring/loop and the shared `MotionPreference`.
 4. **Tier 1 extensions require no Rust rebuild.** Skills are read from disk, MCP servers run over stdio or Streamable HTTP JSON-RPC 2.0, plugins install atomically under `<data_dir>/plugins/`, and hooks run via `powershell.exe` (Windows) or `sh` (POSIX) with timeouts.
 5. **No `unsafe` code.** Root `Cargo.toml` sets `unsafe_code = "forbid"`.
 6. **`spikes/` is outside the workspace.** Phase 0 feasibility probes are standalone Cargo workspaces (their own `[workspace]`), never joined to the root `Cargo.toml`, and are deleted once their decisions land in code. `spikes/sandbox-windows` is the only place `unsafe` is permitted, per the Phase 0.3 GO decision.
@@ -68,7 +68,7 @@ One row per source file. Line counts are intentionally omitted so this table doe
 
 | Tier | Crate | File | Key exports and role | External deps |
 | --- | --- | --- | --- | --- |
-| 4 | `openagent-desktop` | `apps/desktop/src/lib.rs` | `run_native()`, asset init, global keybindings, `1440x920` window | `gpui-kit` |
+| 4 | `openagent-desktop` | `apps/desktop/src/lib.rs` | `run_native()`, asset init, global keybindings, `1440x920` window, startup motion preference sync | `gpui-kit` |
 | 4 | `openagent-desktop` | `apps/desktop/src/main.rs` | Thin binary calling `openagent_desktop::run_native()` | none |
 | 4 | `openagent-desktop` | `apps/desktop/src/app.rs` | `OpenAgentShell`, actions, callback wiring, 16 ms `mpsc` pump, `sync_views()`, `StatusBar`, `default_automations()` | `gpui-kit` |
 | 4 | `openagent-desktop` | `apps/desktop/src/extensions.rs` | Extension callbacks, catalog/local/Git/OpenAI plugin sync and install, secrets, MCP HTTP add, `build_freehand_extensions()` | `gpui-kit` |
@@ -119,7 +119,8 @@ One row per source file. Line counts are intentionally omitted so this table doe
 | 3 | `openagent-runtime` | `crates/openagent-runtime/src/lib.rs` | Public re-exports | none |
 | 3 | `openagent-theme` | `crates/openagent-theme/src/lib.rs` | `OpenAgentAssets`, `openagent_mark()`, `OpenAgentTokens`, `apply_appearance()`, `is_dark()`, `subtle_shadow()` | `gpui-kit` |
 | 3 | `openagent-theme` | `crates/openagent-theme/src/icons.rs` | `FileIconTone`, `file_icon_for()`, tool and agent state icon/color helpers | `gpui-kit` |
-| 3 | `openagent-theme` | `crates/openagent-theme/src/motion.rs` | `pulse_dot()`, `live_beacon()`, `agent_state_pill()`, `fade_reveal()`, formatters | `gpui-kit` |
+| 3 | `openagent-theme` | `crates/openagent-theme/src/motion.rs` | `pulse_dot()`, `live_beacon()`, `agent_state_pill()`, `fade_reveal()`, formatters; resolves timing and loops from `motion_system` | `gpui-kit` |
+| 3 | `openagent-theme` | `crates/openagent-theme/src/motion_system.rs` | Central motion tokens, durations, `EasingPreset`, springs, global `MotionPreference` helpers, `ambient_animation()`, `MotionPresence` | `gpui-kit`, `openagent-protocol` |
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/models.rs` | Domain models, `BearerToken`, `ProviderSaveRequest`, MCP, skill, hook, git, checkpoint, subagent, automation, bootstrap types | `serde`, `serde_json` |
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/settings.rs` | `AppSettings`, `GatewaySettings`, `FreehandConfig`, `HarnessMode`, `SettingsSection` (12 variants), theme/mode enums | `serde` |
 | 3 | `openagent-protocol` | `crates/openagent-protocol/src/extensions.rs` | `PluginSource`, `PluginManifest`, `InstalledPlugin`, `PluginPermissionPolicy`, `CredentialSpec`, `SkillMode`, `ToolApprovalDefault`, `PluginCatalogEntry`, `OpenAiMarketplaceEntry`, `PrerequisiteStatus` | `serde` |

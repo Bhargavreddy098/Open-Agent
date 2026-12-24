@@ -66,5 +66,12 @@
   { "doc": "docs/development/runtime-services.md", "symbol": "TerminalEmulator", "source": "crates/openagent-runtime/src/terminal.rs" },
   { "doc": "docs/development/runtime-services.md", "symbol": "FileChange", "source": "crates/openagent-runtime/src/review.rs" },
   { "doc": "docs/development/runtime-services.md", "symbol": "SignedUpdateManifest", "source": "crates/openagent-runtime/src/update.rs" },
-  { "doc": "docs/development/runtime-services.md", "symbol": "OpaqueBlock", "source": "crates/openagent-protocol/src/messages.rs" }
+  { "doc": "docs/development/runtime-services.md", "symbol": "OpaqueBlock", "source": "crates/openagent-protocol/src/messages.rs" },
+
+  { "doc": "docs/protocol-and-theme.md", "symbol": "MotionPreference", "source": "crates/openagent-protocol/src/settings.rs" },
+  { "doc": "docs/protocol-and-theme.md", "symbol": "MotionDuration", "source": "crates/openagent-theme/src/motion_system.rs" },
+  { "doc": "docs/protocol-and-theme.md", "symbol": "EasingPreset", "source": "crates/openagent-theme/src/motion_system.rs" },
+  { "doc": "docs/protocol-and-theme.md", "symbol": "MotionPresence", "source": "crates/openagent-theme/src/motion_system.rs" },
+  { "doc": "docs/protocol-and-theme.md", "symbol": "ambient_animation", "source": "crates/openagent-theme/src/motion_system.rs" },
+  { "doc": "docs/protocol-and-theme.md", "symbol": "MotionDiv", "source": "crates/openagent-theme/src/motion.rs" }
 ]

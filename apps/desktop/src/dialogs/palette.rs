@@ -11,7 +11,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     div, px,
 };
-use openagent_theme::subtle_shadow;
+use openagent_theme::{motion_spring_in, subtle_shadow};
 use std::rc::Rc;
 
 /// Action identifiers dispatched by the Command Palette.
@@ -250,7 +250,9 @@ impl Render for CommandPaletteView {
                     cb(window, cx);
                 }
             })
-            .child(
+            .child(motion_spring_in(
+                "command-palette-enter",
+                -12.0,
                 v_flex()
                     .id("command-palette-card")
                     .w(px(560.))
@@ -382,6 +384,6 @@ impl Render for CommandPaletteView {
                                     })
                             })),
                     ),
-            )
+            ))
     }
 }

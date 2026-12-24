@@ -38,7 +38,7 @@ pub use models::{
 pub use settings::ModelRouteTarget;
 pub use settings::{
     AppSettings, ContextManagementConfig, DiffViewMode, EffortLevel, FallbackReason,
-    FreehandConfig, GatewaySettings, GenerationParams, HarnessMode, InspectorView, PermissionMode,
-    SettingsSection, ThemeAppearance,
+    FreehandConfig, GatewaySettings, GenerationParams, HarnessMode, InspectorView,
+    MotionPreference, PermissionMode, SettingsSection, ThemeAppearance,
 };
 pub use stream::{AgentExecutionState, StreamEvent, StreamEventKind, parse_sse_line};

@@ -24,13 +24,13 @@ pub enum RouteDecision {
 
 /// Resolves an ordered, deduplicated list of enabled `(provider_id, model_id)` targets.
 pub fn resolve_route_chain(
-    primary: ModelRouteTarget,
+    primary: &ModelRouteTarget,
     fallbacks: &[ModelRouteTarget],
     providers: &[ProviderConnection],
 ) -> Vec<ModelRouteTarget> {
     let mut seen = BTreeSet::new();
     let mut chain = Vec::new();
-    for target in std::iter::once(&primary).chain(fallbacks.iter()) {
+    for target in std::iter::once(primary).chain(fallbacks.iter()) {
         if target.provider_id.is_empty() || target.model_id.trim().is_empty() {
             continue;
         }
@@ -74,6 +74,7 @@ pub fn parse_retry_after(header_value: Option<&str>) -> Option<Duration> {
 /// **Invariant:** once `emitted_any_output` is `true` (any text, reasoning,
 /// opaque block, or tool-call delta reached the caller), this ALWAYS returns
 /// [`RouteDecision::HardStop`].
+#[allow(clippy::fn_params_excessive_bools)]
 pub fn decide_after_failure(
     emitted_any_output: bool,
     attempt_index: u32,
@@ -152,7 +153,7 @@ mod tests {
             ModelRouteTarget::new(ProviderId::new("p2"), "m2"),
             ModelRouteTarget::new(ProviderId::new("p3"), "m3"),
         ];
-        let chain = resolve_route_chain(primary, &fallbacks, &providers);
+        let chain = resolve_route_chain(&primary, &fallbacks, &providers);
         assert_eq!(chain.len(), 2);
         assert_eq!(chain[0].provider_id.as_str(), "p1");
         assert_eq!(chain[1].provider_id.as_str(), "p3");
@@ -190,7 +191,12 @@ mod tests {
 
     #[test]
     fn auth_failure_skips_retry_and_falls_back_immediately() {
-        let (reason, retryable) = classify_http_failure(401).expect("401 classified");
+        let Some((reason, retryable)) = classify_http_failure(401) else {
+            return assert_eq!(
+                classify_http_failure(401),
+                Some((FallbackReason::AuthOrMissingKey, false))
+            );
+        };
         assert!(!retryable);
         assert_eq!(
             decide_after_failure(false, 0, 3, reason, retryable, None, true),

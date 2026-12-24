@@ -27,11 +27,11 @@ use openagent_protocol::{
     ChatMessage, CheckpointId, ContextMetrics, CredentialSource, EffortLevel, ExecutionEnv,
     HarnessMode, HookConfig, HookExecutionRecord, HookId, HookTrigger, InspectorView,
     MAX_SESSION_SUBAGENTS, McpConnectionState, McpServerConfig, McpServerStatus, McpTransportKind,
-    MessageId, MessageRole, ModelCapabilities, ModelConfig, OpenAiMarketplaceEntry,
-    PermissionDecision, PermissionMode, PermissionResponse, PlanStep, PluginCatalogEntry,
-    PrerequisiteStatus, ProviderConnection, ProviderId, ProviderSaveRequest, Session,
-    SessionCheckpoint, SessionId, SessionUsage, SettingsSection, SkillInfo, SubagentRecord,
-    ThemeAppearance, ToolCallRecord, ToolStatus, Workspace, WorkspaceId,
+    MessageId, MessageRole, ModelCapabilities, ModelConfig, MotionPreference,
+    OpenAiMarketplaceEntry, PermissionDecision, PermissionMode, PermissionResponse, PlanStep,
+    PluginCatalogEntry, PrerequisiteStatus, ProviderConnection, ProviderId, ProviderSaveRequest,
+    Session, SessionCheckpoint, SessionId, SessionUsage, SettingsSection, SkillInfo,
+    SubagentRecord, ThemeAppearance, ToolCallRecord, ToolStatus, Workspace, WorkspaceId,
 };
 use openagent_runtime::db::{
     BilledTotals, LeaseOwner, LeaseRequest, RecoveryTxnState, SqliteError, SqliteStore,
@@ -57,6 +57,7 @@ use openagent_runtime::{
 use openagent_runtime::{instructions, telemetry};
 use openagent_theme::{
     agent_state_pill, apply_appearance, card_shadow, format_tokens, is_dark, pulse_dot,
+    set_motion_preference,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -685,6 +686,22 @@ impl OpenAgentShell {
             });
 
             let w = weak.clone();
+            view.set_on_motion_change(move |mode, _, cx| {
+                set_motion_preference(mode);
+                cx.set_reduce_motion(mode == MotionPreference::Off);
+                if let Some(shell) = w.upgrade() {
+                    shell.update(cx, |this, cx| {
+                        this.store.data_mut().settings.motion = mode;
+                        this.save_store(cx);
+                        this.chat.update(cx, |_, cx| cx.notify());
+                        this.sidebar.update(cx, |_, cx| cx.notify());
+                        this.inspector.update(cx, |_, cx| cx.notify());
+                        cx.notify();
+                    });
+                }
+            });
+
+            let w = weak.clone();
             view.set_on_save_provider(move |name, base_url, api_key, window, cx| {
                 let mut req = ProviderSaveRequest::new(
                     name,
@@ -975,6 +992,9 @@ impl OpenAgentShell {
         });
 
         let saved_theme = store.data().settings.theme;
+        let saved_motion = store.data().settings.motion;
+        set_motion_preference(saved_motion);
+        cx.set_reduce_motion(saved_motion == MotionPreference::Off);
         apply_appearance(saved_theme, cx);
 
         let active_workspace_id = store.data().workspaces.first().map(|w| w.id.clone());
@@ -1180,15 +1200,14 @@ impl OpenAgentShell {
         )
     }
 
-    fn resolve_context_window_limit(&self, model_id: &str) -> u64 {
-        self.store
-            .data()
-            .models
-            .iter()
-            .find(|m| m.id == model_id)
-            .and_then(|m| m.context_length)
-            .filter(|&n| n > 0)
-            .unwrap_or_else(|| u64::from(self.store.data().settings.gateway.context_window_limit))
+    fn resolve_context_window_limit(&self, provider_id: Option<&str>, model_id: &str) -> u64 {
+        let fallback = self.store.data().settings.gateway.context_window_limit;
+        openagent_runtime::gateway::router::resolve_context_limit(
+            &self.store.data().models,
+            provider_id.unwrap_or(""),
+            model_id,
+            fallback,
+        )
     }
 
     fn read_session_transcript(&self, sid: &SessionId) -> Option<String> {
@@ -1264,11 +1283,16 @@ impl OpenAgentShell {
         let tool_schemas = serde_json::to_string(&ext_tools).unwrap_or_default();
         let sid = self.active_session_id.as_ref();
         let transcript_raw = sid.and_then(|id| self.read_session_transcript(id));
-        let provider_last_ctx = sid
+        let (active_provider_id, provider_last_ctx) = sid
             .and_then(|id| self.store.data().sessions.iter().find(|s| &s.id == id))
-            .map_or(0, |s| s.usage.last_context_tokens);
+            .map_or((None, 0), |s| {
+                (
+                    s.provider_id.as_ref().map(ProviderId::as_str),
+                    s.usage.last_context_tokens,
+                )
+            });
         let active_model = self.active_session_model();
-        let limit = self.resolve_context_window_limit(&active_model);
+        let limit = self.resolve_context_window_limit(active_provider_id, &active_model);
         compute_freehand_context_metrics(
             FREEHAND_SYSTEM_PROMPT,
             &memory,
@@ -1988,11 +2012,11 @@ impl OpenAgentShell {
             return;
         }
 
-        let raw_session_model = self
+        let (raw_session_model, session_provider_id) = self
             .active_session_id
             .as_ref()
             .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid))
-            .map(|sess| sess.model.clone())
+            .map(|sess| (sess.model.clone(), sess.provider_id.clone()))
             .unwrap_or_default();
         let model = self.active_session_model();
         if model.is_empty() {
@@ -2004,6 +2028,7 @@ impl OpenAgentShell {
             &self.store.data().providers,
             &self.store.data().models,
             &model,
+            session_provider_id.as_ref(),
         ) else {
             return;
         };
@@ -2051,7 +2076,7 @@ impl OpenAgentShell {
         let primary_route =
             openagent_protocol::ModelRouteTarget::new(provider.id.clone(), model.clone());
         let resolved_chain = openagent_runtime::gateway::router::resolve_route_chain(
-            primary_route,
+            &primary_route,
             &gw_settings.fallback_chain,
             &self.store.data().providers,
         );
@@ -2124,6 +2149,7 @@ impl OpenAgentShell {
             capabilities: active_capabilities,
             pricing: active_pricing,
             timeout_ms: gw_settings.timeout_ms,
+            stream_stall_timeout_secs: freehand_config.stream_stall_timeout_secs.max(1),
             stream_reasoning: gw_settings.stream_reasoning,
             enable_parallel_tool_calls: gw_settings.enable_parallel_tool_calls,
             generation: gw_settings.generation_defaults.validated(),
@@ -2133,9 +2159,7 @@ impl OpenAgentShell {
         {
             // AppSettings owns the user-facing safety caps; FreehandConfig is the
             // runtime mirror consumed by run_freehand_turn. Copy so stored
-            // settings always win over the mirror defaults. `reasoning_effort`
-            // is deliberately not mapped: no UI writer exists yet (the effort
-            // pill is inert), so the request omits the field.
+            // settings always win over the mirror defaults.
             let settings = &self.store.data().settings;
             freehand_config.max_agent_turns = settings.max_agent_turns;
             freehand_config.max_consecutive_tool_failures = settings.max_consecutive_tool_failures;
@@ -2183,7 +2207,8 @@ impl OpenAgentShell {
             .find(|s| s.id == session_id)
             .map(|s| s.usage.clone())
             .unwrap_or_default();
-        let context_window_limit = self.resolve_context_window_limit(&model);
+        let context_window_limit =
+            self.resolve_context_window_limit(Some(provider.id.as_str()), &model);
         let data_dir = self.store.data_dir().to_path_buf();
 
         let (event_tx, event_rx) = mpsc::channel();
@@ -2874,6 +2899,19 @@ impl OpenAgentShell {
         let summary = {
             let data = self.store.data_mut();
             data.providers.retain(|p| p.id.as_str() != provider_id);
+            data.settings
+                .gateway
+                .fallback_chain
+                .retain(|r| r.provider_id.as_str() != provider_id);
+            if data
+                .settings
+                .gateway
+                .default_provider_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == provider_id)
+            {
+                data.settings.gateway.default_provider_id = None;
+            }
             let default_model = data.settings.gateway.default_model.clone();
             let summary = prune_models_for_deleted_provider(
                 &mut data.models,
@@ -2888,6 +2926,11 @@ impl OpenAgentShell {
                     .first()
                     .map(|m| m.id.clone())
                     .unwrap_or_default();
+                data.settings.gateway.default_provider_id = data
+                    .models
+                    .first()
+                    .filter(|m| !m.provider_id.is_empty())
+                    .map(|m| m.provider_id.clone());
             }
             summary
         };
@@ -2985,6 +3028,7 @@ impl OpenAgentShell {
 
     fn update_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
         let perm_mode = settings.default_permission_mode;
+        let motion_mode = settings.motion;
         let prev_mode = self.store.data().settings.default_permission_mode;
         self.store.data_mut().settings = settings;
         self.save_store(cx);
@@ -2993,6 +3037,8 @@ impl OpenAgentShell {
                 chat.set_permission_mode(perm_mode, cx);
             });
         }
+        set_motion_preference(motion_mode);
+        cx.set_reduce_motion(motion_mode == MotionPreference::Off);
         self.bump_policy_generation(cx);
     }
 
@@ -4271,20 +4317,54 @@ struct ResolvedProvider {
     fallback_notice: Option<String>,
 }
 
-/// Selects the provider owning `model_id` from `models`, falling back to
-/// `providers.first()` with a warning notice when a recorded owner is missing.
+/// Selects the enabled provider owning `model_id`, preferring an explicit
+/// `preferred_provider_id` (session binding), then `model.provider_id`, then
+/// legacy `model.provider` (id or display name), falling back to the first
+/// enabled provider (or first provider) with a warning notice when missing.
 fn resolve_provider_for_model(
     providers: &[ProviderConnection],
     models: &[ModelConfig],
     model_id: &str,
+    preferred_provider_id: Option<&ProviderId>,
 ) -> Option<ResolvedProvider> {
-    let fallback = providers.first()?;
+    let fallback = providers
+        .iter()
+        .find(|p| p.enabled)
+        .or_else(|| providers.first())?;
     let matching_models: Vec<&ModelConfig> = models.iter().filter(|m| m.id == model_id).collect();
+    if let Some(pref_id) = preferred_provider_id
+        && let Some(provider) = providers.iter().find(|p| p.enabled && &p.id == pref_id)
+        && (matching_models.is_empty()
+            || matching_models
+                .iter()
+                .any(|m| &m.provider_id == pref_id || m.provider == pref_id.as_str()))
+    {
+        return Some(ResolvedProvider {
+            provider: provider.clone(),
+            fallback_notice: None,
+        });
+    }
+    for model in &matching_models {
+        if !model.provider_id.is_empty()
+            && let Some(provider) = providers
+                .iter()
+                .find(|p| p.enabled && p.id == model.provider_id)
+        {
+            return Some(ResolvedProvider {
+                provider: provider.clone(),
+                fallback_notice: None,
+            });
+        }
+    }
     for model in &matching_models {
         if let Some(provider) = providers
             .iter()
-            .find(|p| p.id.as_str() == model.provider)
-            .or_else(|| providers.iter().find(|p| p.name == model.provider))
+            .find(|p| p.enabled && p.id.as_str() == model.provider)
+            .or_else(|| {
+                providers
+                    .iter()
+                    .find(|p| p.enabled && p.name == model.provider)
+            })
         {
             return Some(ResolvedProvider {
                 provider: provider.clone(),
@@ -5453,12 +5533,49 @@ mod provider_catalog_tests {
             test_model("deepseek/r1", "OpenRouter"),
         ];
 
-        let resolved = resolve_provider_for_model(&providers, &catalog, "deepseek/r1");
+        let resolved = resolve_provider_for_model(&providers, &catalog, "deepseek/r1", None);
         assert!(resolved.is_some());
         if let Some(resolved) = resolved {
             assert_eq!(resolved.provider.id.as_str(), "prov-or");
             assert!(resolved.fallback_notice.is_none());
         }
+    }
+
+    #[test]
+    fn resolve_provider_prefers_session_binding_and_skips_disabled() {
+        let mut disabled = test_provider("prov-dis", "Disabled", "http://127.0.0.1:9999/v1");
+        disabled.enabled = false;
+        let bf = test_provider("prov-bf", "Bifrost", "http://127.0.0.1:8080/v1");
+        let or = test_provider("prov-or", "OpenRouter", "https://openrouter.ai/api/v1");
+        let providers = vec![disabled, bf, or];
+        let mut m_bf = test_model("shared", "Bifrost");
+        m_bf.provider_id = ProviderId::new("prov-bf");
+        let mut m_or = test_model("shared", "OpenRouter");
+        m_or.provider_id = ProviderId::new("prov-or");
+        let catalog = vec![m_bf, m_or];
+
+        let pinned = resolve_provider_for_model(
+            &providers,
+            &catalog,
+            "shared",
+            Some(&ProviderId::new("prov-or")),
+        );
+        assert_eq!(
+            pinned.as_ref().map(|r| r.provider.id.as_str()),
+            Some("prov-or")
+        );
+        assert!(pinned.is_some_and(|r| r.fallback_notice.is_none()));
+
+        let fallback = resolve_provider_for_model(
+            &providers,
+            &catalog,
+            "unknown-model",
+            Some(&ProviderId::new("prov-dis")),
+        );
+        assert_eq!(
+            fallback.as_ref().map(|r| r.provider.id.as_str()),
+            Some("prov-bf")
+        );
     }
 
     #[test]
@@ -5470,7 +5587,7 @@ mod provider_catalog_tests {
         )];
         let catalog = vec![test_model("deepseek/r1", "OpenRouter")];
 
-        let resolved = resolve_provider_for_model(&providers, &catalog, "deepseek/r1");
+        let resolved = resolve_provider_for_model(&providers, &catalog, "deepseek/r1", None);
         assert!(resolved.is_some());
         if let Some(resolved) = resolved {
             assert_eq!(resolved.provider.id.as_str(), "prov-bf");
@@ -5495,7 +5612,7 @@ mod provider_catalog_tests {
             test_model("shared-model", "Bifrost"),
         ];
 
-        let resolved = resolve_provider_for_model(&providers, &catalog, "shared-model");
+        let resolved = resolve_provider_for_model(&providers, &catalog, "shared-model", None);
         assert!(resolved.is_some());
         if let Some(resolved) = resolved {
             assert_eq!(resolved.provider.id.as_str(), "prov-bf");

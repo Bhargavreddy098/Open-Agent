@@ -7,20 +7,264 @@ use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, div, ease_in_out, ease_out_quint,
-    pulsating_between, px,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SpringAnimation, SpringConfig,
+    Styled as _, div, ease_in_out, pulsating_between, px,
 };
 use openagent_protocol::AgentExecutionState;
 use std::time::Duration;
 
 use crate::icons::{agent_state_color, agent_state_icon};
+use crate::motion_system::{
+    EasingPreset, MotionDuration, motion_duration, motion_is_off, motion_is_reduced,
+    motion_loops_enabled, motion_stagger, spring_snappy,
+};
 
 /// Standard snappy reveal duration for expandable cards and panels.
-pub const REVEAL_DURATION: Duration = Duration::from_millis(180);
+pub const REVEAL_DURATION: Duration = Duration::from_millis(220);
+
+/// Default subtle vertical entrance distance for [`fade_reveal`] in logical pixels.
+const DEFAULT_REVEAL_OFFSET_Y: f32 = 8.0;
 
 /// Ambient pulse cycle duration for live status indicators.
 pub const PULSE_DURATION: Duration = Duration::from_millis(1400);
+
+/// Declarative motion wrapper mirroring Framer Motion's `<motion.div>` API.
+///
+/// Animates opacity and zero-layout-shift relative `x`/`y` translation on mount
+/// (or whenever its [`ElementId`] changes), automatically adapting to the active
+/// [`openagent_protocol::MotionPreference`]:
+/// - **Full**: opacity, `x`/`y` slide, easing or spring physics, and stagger delay.
+/// - **Reduced**: short opacity-only fade capped at micro duration, no slide or delay.
+/// - **Off**: renders the child statically with zero animation overhead.
+pub struct MotionDiv {
+    id: ElementId,
+    from_opacity: f32,
+    from_x: f32,
+    from_y: f32,
+    duration: Duration,
+    delay: Duration,
+    easing: EasingPreset,
+    spring: Option<SpringConfig>,
+    full_width: bool,
+}
+
+impl MotionDiv {
+    /// Creates a new motion wrapper keyed by `id` with crisp fade-and-rise defaults.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            from_opacity: 0.0,
+            from_x: 0.0,
+            from_y: DEFAULT_REVEAL_OFFSET_Y,
+            duration: REVEAL_DURATION,
+            delay: Duration::ZERO,
+            easing: EasingPreset::Emphasized,
+            spring: None,
+            full_width: false,
+        }
+    }
+
+    /// Sets the starting opacity (`0.0..=1.0`).
+    #[must_use]
+    pub fn initial_opacity(mut self, opacity: f32) -> Self {
+        self.from_opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Sets the starting horizontal offset in logical pixels.
+    #[must_use]
+    pub fn initial_x(mut self, offset_px: f32) -> Self {
+        self.from_x = offset_px;
+        self
+    }
+
+    /// Sets the starting vertical offset in logical pixels.
+    #[must_use]
+    pub fn initial_y(mut self, offset_px: f32) -> Self {
+        self.from_y = offset_px;
+        self
+    }
+
+    /// Sets the base transition duration.
+    #[must_use]
+    pub fn duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    /// Sets the base transition duration from a named [`MotionDuration`] tier.
+    #[must_use]
+    pub fn tier(mut self, tier: MotionDuration) -> Self {
+        self.duration = tier.base();
+        self
+    }
+
+    /// Sets an explicit entrance delay before the transition begins.
+    #[must_use]
+    pub fn delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Sets the entrance delay from a sibling stagger index.
+    #[must_use]
+    pub fn stagger(mut self, index: usize) -> Self {
+        self.delay = motion_stagger(index);
+        self
+    }
+
+    /// Selects the cubic-bezier easing curve for timed transitions.
+    #[must_use]
+    pub fn ease(mut self, preset: EasingPreset) -> Self {
+        self.easing = preset;
+        self.spring = None;
+        self
+    }
+
+    /// Drives the entrance with a physical [`SpringConfig`] instead of a fixed curve.
+    #[must_use]
+    pub fn spring(mut self, config: SpringConfig) -> Self {
+        self.spring = Some(config);
+        self
+    }
+
+    /// Expands the wrapper to fill its parent's width (`w_full`).
+    #[must_use]
+    pub fn w_full(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
+    /// Wraps `content` and returns the animated element.
+    pub fn child(self, content: impl IntoElement) -> AnyElement {
+        let mut base = div();
+        if self.full_width {
+            base = base.w_full();
+        }
+        if motion_is_off() {
+            return base.child(content).into_any_element();
+        }
+
+        let reduced = motion_is_reduced();
+        let from_opacity = self.from_opacity;
+        let from_x = if reduced { 0.0 } else { self.from_x };
+        let from_y = if reduced { 0.0 } else { self.from_y };
+
+        if let Some(spring_cfg) = self.spring.filter(|_| !reduced) {
+            return base
+                .relative()
+                .with_spring(
+                    self.id,
+                    SpringAnimation::new(spring_cfg)
+                        .to(1.0_f32)
+                        .from(0.0_f32)
+                        .with_epsilon(0.002),
+                    move |el, progress| {
+                        let opacity =
+                            (from_opacity + (1.0 - from_opacity) * progress).clamp(0.0, 1.0);
+                        let mut el = el.opacity(opacity);
+                        if from_y.abs() > f32::EPSILON {
+                            el = el.top(px(from_y * (1.0 - progress)));
+                        }
+                        if from_x.abs() > f32::EPSILON {
+                            el = el.left(px(from_x * (1.0 - progress)));
+                        }
+                        el
+                    },
+                )
+                .child(content)
+                .into_any_element();
+        }
+
+        let duration = motion_duration(self.duration);
+        let delay = if reduced || motion_stagger(1) == Duration::ZERO {
+            Duration::ZERO
+        } else {
+            self.delay
+        };
+        let total = duration.saturating_add(delay);
+        let total_secs = total.as_secs_f32().max(0.001);
+        let delay_frac = delay.as_secs_f32() / total_secs;
+        let easing = self.easing;
+
+        base.relative()
+            .with_animation(
+                self.id,
+                Animation::new(total).with_easing(move |delta| {
+                    if delta <= delay_frac {
+                        0.0
+                    } else {
+                        let local = (delta - delay_frac) / (1.0 - delay_frac).max(0.001);
+                        easing.ease(local)
+                    }
+                }),
+                move |el, progress| {
+                    let opacity = (from_opacity + (1.0 - from_opacity) * progress).clamp(0.0, 1.0);
+                    let mut el = el.opacity(opacity);
+                    if from_y.abs() > f32::EPSILON {
+                        el = el.top(px(from_y * (1.0 - progress)));
+                    }
+                    if from_x.abs() > f32::EPSILON {
+                        el = el.left(px(from_x * (1.0 - progress)));
+                    }
+                    el
+                },
+            )
+            .child(content)
+            .into_any_element()
+    }
+}
+
+/// Entry point mirroring React's `<motion.div>` builder for native GPUI surfaces.
+pub fn motion_div(id: impl Into<ElementId>) -> MotionDiv {
+    MotionDiv::new(id)
+}
+
+/// Smooth Framer-Motion-style fade-and-rise entrance with optional stagger index.
+pub fn motion_fade_up(
+    id: impl Into<ElementId>,
+    index: usize,
+    content: impl IntoElement,
+) -> AnyElement {
+    MotionDiv::new(id)
+        .initial_opacity(0.0)
+        .initial_y(12.0)
+        .tier(MotionDuration::Panel)
+        .stagger(index)
+        .ease(EasingPreset::Emphasized)
+        .child(content)
+}
+
+/// Smooth horizontal slide-and-fade entrance (ideal for sidebars, panels, and tabs).
+pub fn motion_slide_x(
+    id: impl Into<ElementId>,
+    from_x: f32,
+    index: usize,
+    content: impl IntoElement,
+) -> AnyElement {
+    MotionDiv::new(id)
+        .initial_opacity(0.0)
+        .initial_x(from_x)
+        .initial_y(0.0)
+        .tier(MotionDuration::Component)
+        .stagger(index)
+        .ease(EasingPreset::Emphasized)
+        .child(content)
+}
+
+/// Snappy physics-driven spring entrance (ideal for modals, palettes, and banners).
+pub fn motion_spring_in(
+    id: impl Into<ElementId>,
+    from_y: f32,
+    content: impl IntoElement,
+) -> AnyElement {
+    MotionDiv::new(id)
+        .initial_opacity(0.0)
+        .initial_y(from_y)
+        .spring(spring_snappy())
+        .child(content)
+}
 
 /// Renders a subtle animated pulsing dot indicating live execution, MCP connection,
 /// or active background subagent work.
@@ -38,6 +282,9 @@ pub fn pulse_dot(
 
     if !active {
         return base.into_any_element();
+    }
+    if !motion_loops_enabled() {
+        return base.opacity(0.82).into_any_element();
     }
 
     base.with_animation(
@@ -67,6 +314,9 @@ pub fn live_beacon(id: impl Into<ElementId>, color: Hsla, active: bool) -> impl 
     if !active {
         return halo.into_any_element();
     }
+    if !motion_loops_enabled() {
+        return halo.opacity(0.78).into_any_element();
+    }
 
     halo.with_animation(
         halo_id,
@@ -94,6 +344,7 @@ pub fn agent_state_pill(
     let elem_id = id.into();
     let color = agent_state_color(state, cx);
     let active = state.is_active();
+    let animated = active && motion_loops_enabled();
     let label = state.label();
     let border = cx.theme().border;
     let bg = if active {
@@ -102,7 +353,7 @@ pub fn agent_state_pill(
         cx.theme().muted
     };
 
-    let leading = if active {
+    let leading = if animated {
         Spinner::new()
             .icon(Icon::new(agent_state_icon(state)))
             .color(color)
@@ -111,7 +362,7 @@ pub fn agent_state_pill(
         pulse_dot(format!("{elem_id}-dot"), color, 6., false).into_any_element()
     };
 
-    let text_el = if active {
+    let text_el = if animated {
         ShimmerText::new(label)
             .id(format!("{elem_id}-shimmer"))
             .duration(Duration::from_millis(1800))
@@ -123,7 +374,11 @@ pub fn agent_state_pill(
         div()
             .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(cx.theme().muted_foreground)
+            .text_color(if active {
+                color
+            } else {
+                cx.theme().muted_foreground
+            })
             .child(label)
             .into_any_element()
     };
@@ -143,15 +398,36 @@ pub fn agent_state_pill(
         .child(text_el)
 }
 
-/// Wraps an element in a smooth subtle fade-in transition on mount/expand.
+/// Wraps an element in a smooth subtle fade-and-rise transition on mount/expand.
 pub fn fade_reveal(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
-    div()
-        .with_animation(
-            id.into(),
-            Animation::new(REVEAL_DURATION).with_easing(ease_out_quint()),
-            |el, delta| el.opacity(0.2 + 0.8 * delta),
-        )
+    fade_reveal_delayed(id, Duration::ZERO, REVEAL_DURATION, content)
+}
+
+/// Wraps an element in an enter transition with an explicit delay (used for
+/// stagger orchestration and dialog/popover choreography).
+pub fn fade_reveal_delayed(
+    id: impl Into<ElementId>,
+    delay: Duration,
+    base: Duration,
+    content: impl IntoElement,
+) -> AnyElement {
+    MotionDiv::new(id)
+        .initial_opacity(0.0)
+        .initial_y(DEFAULT_REVEAL_OFFSET_Y)
+        .duration(base)
+        .delay(delay)
+        .ease(EasingPreset::Enter)
         .child(content)
+}
+
+/// Staggered sibling enter transition: delay grows with `index` in Full mode
+/// and collapses to an instant/static state for Reduced and Off preferences.
+pub fn fade_reveal_staggered(
+    id: impl Into<ElementId>,
+    index: usize,
+    content: impl IntoElement,
+) -> AnyElement {
+    fade_reveal_delayed(id, motion_stagger(index), REVEAL_DURATION, content)
 }
 
 /// Formats a duration in milliseconds as a concise developer metric (`42ms`, `1.8s`, `2m 04s`).

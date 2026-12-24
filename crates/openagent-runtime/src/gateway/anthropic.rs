@@ -25,7 +25,7 @@ pub fn compile_request(
     let mut wire_messages = Vec::new();
     for msg in messages {
         match msg.role {
-            CanonicalRole::System => continue,
+            CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content = Vec::new();
                 for block in &msg.blocks {

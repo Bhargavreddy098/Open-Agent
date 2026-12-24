@@ -37,6 +37,45 @@ impl ThemeAppearance {
     }
 }
 
+/// Motion preference controlling native GPUI transitions and the bundled web motion stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum MotionPreference {
+    /// Full motion: transitions, ambient loops, 3D stage, GSAP timelines, and Lenis smoothing.
+    #[default]
+    Full,
+    /// Reduced motion: short opacity-only transitions, no ambient loops or camera motion.
+    Reduced,
+    /// Motion off: immediate state changes and a static fallback for animated surfaces.
+    Off,
+}
+
+impl MotionPreference {
+    /// Returns the user-facing label for the Appearance settings selector.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Reduced => "Reduced",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Returns the persisted lowercase settings value used by the web stage IPC bridge.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Reduced => "reduced",
+            Self::Off => "off",
+        }
+    }
+
+    /// Returns whether ambient loops (pulses, shimmer, beacon rings) may run.
+    pub const fn allows_loops(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
 /// Tool execution approval strategy enforced by the backend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -561,6 +600,9 @@ pub struct AppSettings {
     /// Active light/dark/system theme preference.
     #[serde(default)]
     pub theme: ThemeAppearance,
+    /// Motion and animation preference for native and web surfaces.
+    #[serde(default)]
+    pub motion: MotionPreference,
     /// Base UI font size in points.
     #[serde(default = "default_font_size")]
     pub font_size: u16,
@@ -668,6 +710,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeAppearance::Light,
+            motion: MotionPreference::Full,
             font_size: default_font_size(),
             code_font_size: default_code_font_size(),
             sidebar_collapsed: false,
@@ -693,5 +736,30 @@ impl Default for AppSettings {
             show_status_bar: true,
             compact_density: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motion_preference_round_trips_and_defaults_to_full() -> Result<(), String> {
+        let settings = AppSettings::default();
+        assert_eq!(settings.motion, MotionPreference::Full);
+        assert_eq!(settings.motion.label(), "Full");
+        assert!(settings.motion.allows_loops());
+
+        let mut reduced = settings.clone();
+        reduced.motion = MotionPreference::Reduced;
+        let json = serde_json::to_string(&reduced).map_err(|err| err.to_string())?;
+        assert!(json.contains("\"motion\":\"reduced\""));
+        let parsed: AppSettings = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+        assert_eq!(parsed.motion, MotionPreference::Reduced);
+        assert_eq!(MotionPreference::Off.as_str(), "off");
+
+        let legacy: AppSettings = serde_json::from_str("{}").map_err(|err| err.to_string())?;
+        assert_eq!(legacy.motion, MotionPreference::Full);
+        Ok(())
     }
 }

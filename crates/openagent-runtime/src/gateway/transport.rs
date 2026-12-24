@@ -22,9 +22,13 @@ use openagent_protocol::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const STREAM_POLL_SLICE: Duration = Duration::from_millis(50);
+const DEFAULT_STALL_TIMEOUT_SECS: u64 = 180;
 
 /// Resolved fallback target including its credential (redacted in `Debug`).
 #[derive(Clone)]
@@ -60,8 +64,11 @@ pub struct GatewayExecutionConfig {
     pub capabilities: ModelCapabilities,
     /// Optional per-model micro-dollar pricing (`None` = unpriced unless user set global rates).
     pub pricing: Option<ModelPricingMeta>,
-    /// Connect/request timeout in milliseconds.
+    /// Connect timeout in milliseconds (streaming liveness is enforced by
+    /// `stream_stall_timeout_secs`, never by a total request timeout).
     pub timeout_ms: u64,
+    /// Maximum idle gap (in seconds) between SSE chunks before aborting a stalled stream.
+    pub stream_stall_timeout_secs: u64,
     /// Whether to request/forward reasoning blocks when supported.
     pub stream_reasoning: bool,
     /// Whether to pass `parallel_tool_calls` when supported.
@@ -83,6 +90,7 @@ impl Default for GatewayExecutionConfig {
             capabilities: ModelCapabilities::default(),
             pricing: None,
             timeout_ms: 120_000,
+            stream_stall_timeout_secs: DEFAULT_STALL_TIMEOUT_SECS,
             stream_reasoning: true,
             enable_parallel_tool_calls: true,
             generation: GenerationParams::default(),
@@ -111,7 +119,7 @@ pub struct GatewayStreamResult {
     pub tool_calls: Vec<Value>,
     /// Normalized usage accounting merged across frames.
     pub usage: NormalizedUsage,
-    /// Updated continuation response ID, when emitted (e.g. OpenAI Responses).
+    /// Updated continuation response ID, when emitted (e.g. `OpenAI` Responses).
     pub response_id: Option<String>,
     /// Terminal finish reason.
     pub finish_reason: FinishReason,
@@ -282,19 +290,23 @@ pub fn compute_cost_micros(
     (0, CostBasis::MissingPricingExplicitZero)
 }
 
-/// Builds a blocking HTTP client honoring `timeout_ms` (connect + read timeout).
+/// Builds a streaming HTTP client using only a connect timeout.
+///
+/// Total request timeouts are deliberately omitted so long-running SSE streams
+/// keep flowing as long as chunks arrive; liveness is enforced by the reader
+/// stall watchdog in [`execute_gateway_stream`].
 pub fn build_gateway_client(timeout_ms: u64) -> Result<reqwest::blocking::Client, String> {
-    let timeout = Duration::from_millis(timeout_ms.clamp(5_000, 600_000));
+    let connect_timeout = Duration::from_millis(timeout_ms.clamp(5_000, 30_000));
     reqwest::blocking::Client::builder()
-        .connect_timeout(timeout.min(Duration::from_secs(30)))
-        .timeout(timeout)
+        .connect_timeout(connect_timeout)
         .build()
         .map_err(|e| format!("Failed to initialize gateway HTTP client: {e}"))
 }
 
 /// Executes a streaming provider request across `primary` + `fallbacks`,
-/// honoring retries, `Retry-After`, capability gating, and strict pre-delta
-/// fallback (never retrying or falling back once any output delta was emitted).
+/// honoring retries, `Retry-After`, capability gating, UTF-8-safe SSE line
+/// decoding, stall detection, cancellation, and strict pre-delta fallback
+/// (never retrying or falling back once any output delta was emitted).
 #[allow(clippy::too_many_arguments)]
 pub fn execute_gateway_stream<F>(
     primary: ProviderFallbackTarget,
@@ -312,6 +324,7 @@ where
     F: FnMut(&NormalizedStreamEvent),
 {
     let client = build_gateway_client(gw_cfg.timeout_ms)?;
+    let stall_limit = Duration::from_secs(gw_cfg.stream_stall_timeout_secs.max(1));
     let mut chain: Vec<ProviderFallbackTarget> = Vec::with_capacity(1 + fallbacks.len());
     chain.push(primary);
     chain.extend(fallbacks.iter().cloned());
@@ -335,24 +348,27 @@ where
             reasoning_effort,
             continuation: continuation.cloned(),
         };
-        let compiled = adapter.compile(&candidate.target, stored_messages, &compile_opts)?;
+        let mut compiled = adapter.compile(&candidate.target, stored_messages, &compile_opts)?;
+        let mut stream_options_stripped = false;
 
-        if candidate.api_key.is_none() && candidate.target.auth_mode != AuthHeaderMode::None {
-            if has_next {
-                let next_t = &chain[target_idx + 1].target;
-                fallback_notices.push(format!(
-                    "Fallback: {} ({}) skipped ({}) -> switching to {} ({}).",
-                    candidate.target.provider_id,
-                    candidate.target.model_id,
-                    FallbackReason::AuthOrMissingKey.label(),
-                    next_t.provider_id,
-                    next_t.model_id
-                ));
-                continue;
-            }
+        if candidate.api_key.is_none()
+            && candidate.target.auth_mode != AuthHeaderMode::None
+            && has_next
+        {
+            let next_t = &chain[target_idx + 1].target;
+            fallback_notices.push(format!(
+                "Fallback: {} ({}) skipped ({}) -> switching to {} ({}).",
+                candidate.target.provider_id,
+                candidate.target.model_id,
+                FallbackReason::AuthOrMissingKey.label(),
+                next_t.provider_id,
+                next_t.model_id
+            ));
+            continue;
         }
 
-        for attempt in 0..=max_retries {
+        let mut attempt = 0u32;
+        while attempt <= max_retries {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(GatewayStreamResult {
                     served_by: candidate.target.clone(),
@@ -382,9 +398,8 @@ where
             }
 
             match req.send() {
-                Ok(mut resp) if resp.status().is_success() => {
+                Ok(resp) if resp.status().is_success() => {
                     let mut decoder = SseDecoder::new();
-                    let mut buf = [0u8; 4096];
                     let mut emitted_any = false;
                     let mut result = GatewayStreamResult {
                         served_by: candidate.target.clone(),
@@ -403,14 +418,80 @@ where
                     };
                     let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
                     let mut inline_err: Option<String> = None;
+                    let mut stream_read_err: Option<String> = None;
+                    let mut stream_stalled = false;
+
+                    // Read SSE lines on a dedicated worker thread so multi-byte UTF-8
+                    // characters are never split across buffer boundaries and the loop
+                    // stays responsive to cancel signals and stall timeouts.
+                    let (line_tx, line_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+                    let reader_stop = Arc::new(AtomicBool::new(false));
+                    let reader_stop_bg = Arc::clone(&reader_stop);
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(resp);
+                        let mut line = String::new();
+                        loop {
+                            if reader_stop_bg.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) => break,
+                                Ok(_) => {
+                                    if line_tx.send(Ok(line.clone())).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = line_tx.send(Err(err.to_string()));
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    let mut last_chunk = Instant::now();
 
                     loop {
                         if cancel.load(Ordering::Relaxed) {
                             result.cancelled = true;
+                            reader_stop.store(true, Ordering::Relaxed);
                             break;
                         }
-                        match resp.read(&mut buf) {
-                            Ok(0) => {
+                        match line_rx.recv_timeout(STREAM_POLL_SLICE) {
+                            Ok(Ok(line)) => {
+                                last_chunk = Instant::now();
+                                for frame in decoder.push_chunk(&line) {
+                                    process_events(
+                                        adapter.decode_sse_frame(
+                                            &candidate.target,
+                                            frame.event.as_deref(),
+                                            &frame.data,
+                                        ),
+                                        &mut result,
+                                        &mut tc_acc,
+                                        &mut emitted_any,
+                                        &mut inline_err,
+                                        &mut on_delta,
+                                    );
+                                }
+                                if inline_err.is_some() {
+                                    reader_stop.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                stream_read_err =
+                                    Some(redact_secrets(&format!("Stream read error: {err}")));
+                                break;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if last_chunk.elapsed() >= stall_limit {
+                                    stream_stalled = true;
+                                    reader_stop.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                                 for frame in decoder.finish() {
                                     process_events(
                                         adapter.decode_sse_frame(
@@ -427,35 +508,94 @@ where
                                 }
                                 break;
                             }
-                            Ok(n) => {
-                                let chunk = String::from_utf8_lossy(&buf[..n]);
-                                for frame in decoder.push_chunk(&chunk) {
-                                    process_events(
-                                        adapter.decode_sse_frame(
-                                            &candidate.target,
-                                            frame.event.as_deref(),
-                                            &frame.data,
-                                        ),
-                                        &mut result,
-                                        &mut tc_acc,
-                                        &mut emitted_any,
-                                        &mut inline_err,
-                                        &mut on_delta,
-                                    );
+                        }
+                    }
+
+                    reader_stop.store(true, Ordering::Relaxed);
+                    if result.cancelled {
+                        return Ok(result);
+                    }
+
+                    if stream_stalled {
+                        let stall_secs = gw_cfg.stream_stall_timeout_secs.max(1);
+                        if emitted_any {
+                            return Err(format!(
+                                "Provider stream stalled after partial output (no SSE data for {stall_secs}s); automatic replay suppressed."
+                            ));
+                        }
+                        last_err = format!(
+                            "Provider stream stalled: no SSE data received for {stall_secs}s."
+                        );
+                        match decide_after_failure(
+                            false,
+                            attempt,
+                            max_retries,
+                            FallbackReason::Timeout,
+                            true,
+                            None,
+                            has_next,
+                        ) {
+                            RouteDecision::RetrySame { delay } => {
+                                if sleep_with_cancel(delay, cancel) {
+                                    result.cancelled = true;
+                                    return Ok(result);
                                 }
-                                if inline_err.is_some() {
-                                    break;
-                                }
+                                attempt += 1;
+                                continue;
                             }
-                            Err(err) => {
-                                let msg = redact_secrets(&format!("Stream read error: {err}"));
-                                if emitted_any {
-                                    return Err(msg);
-                                }
-                                last_err = msg;
-                                inline_err = Some(last_err.clone());
+                            RouteDecision::Fallback(reason) => {
+                                let next_t = &chain[target_idx + 1].target;
+                                fallback_notices.push(format!(
+                                    "Fallback: {} ({}) failed ({}) -> switching to {} ({}).",
+                                    candidate.target.provider_id,
+                                    candidate.target.model_id,
+                                    reason.label(),
+                                    next_t.provider_id,
+                                    next_t.model_id
+                                ));
                                 break;
                             }
+                            RouteDecision::HardStop => return Err(last_err),
+                        }
+                    }
+
+                    if let Some(read_err) = stream_read_err {
+                        if emitted_any {
+                            return Err(format!(
+                                "{read_err} (stream interrupted after partial output; automatic replay suppressed)"
+                            ));
+                        }
+                        last_err = read_err;
+                        match decide_after_failure(
+                            false,
+                            attempt,
+                            max_retries,
+                            FallbackReason::ConnectError,
+                            true,
+                            None,
+                            has_next,
+                        ) {
+                            RouteDecision::RetrySame { delay } => {
+                                if sleep_with_cancel(delay, cancel) {
+                                    result.cancelled = true;
+                                    return Ok(result);
+                                }
+                                attempt += 1;
+                                continue;
+                            }
+                            RouteDecision::Fallback(reason) => {
+                                let next_t = &chain[target_idx + 1].target;
+                                fallback_notices.push(format!(
+                                    "Fallback: {} ({}) failed ({}) -> switching to {} ({}).",
+                                    candidate.target.provider_id,
+                                    candidate.target.model_id,
+                                    reason.label(),
+                                    next_t.provider_id,
+                                    next_t.model_id
+                                ));
+                                break;
+                            }
+                            RouteDecision::HardStop => return Err(last_err),
                         }
                     }
 
@@ -490,6 +630,7 @@ where
                                     result.cancelled = true;
                                     return Ok(result);
                                 }
+                                attempt += 1;
                                 continue;
                             }
                             RouteDecision::HardStop => return Err(last_err),
@@ -521,6 +662,15 @@ where
                             .and_then(|v| v.to_str().ok()),
                     );
                     let raw = resp.text().unwrap_or_default();
+                    if !stream_options_stripped
+                        && candidate.target.api_kind == ApiKind::OpenAiChatCompletions
+                        && crate::agent::is_stream_options_error(status, &raw)
+                        && let Some(obj) = compiled.body.as_object_mut()
+                        && obj.remove("stream_options").is_some()
+                    {
+                        stream_options_stripped = true;
+                        continue;
+                    }
                     last_err = redact_secrets(&format!(
                         "Provider error HTTP {status}: {}",
                         raw.chars().take(400).collect::<String>()
@@ -540,6 +690,7 @@ where
                             if sleep_with_cancel(delay, cancel) {
                                 return Err("Generation stopped by user.".to_owned());
                             }
+                            attempt += 1;
                         }
                         RouteDecision::Fallback(r) => {
                             let next_t = &chain[target_idx + 1].target;
@@ -576,6 +727,7 @@ where
                             if sleep_with_cancel(delay, cancel) {
                                 return Err("Generation stopped by user.".to_owned());
                             }
+                            attempt += 1;
                         }
                         RouteDecision::Fallback(r) => {
                             let next_t = &chain[target_idx + 1].target;

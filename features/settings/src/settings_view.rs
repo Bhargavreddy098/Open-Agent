@@ -15,10 +15,11 @@ use gpui_kit::{
 use openagent_protocol::messages::ApiKind;
 use openagent_protocol::{
     AppSettings, AuthHeaderMode, BuiltinToolInfo, FreehandConfig, HookConfig, McpServerConfig,
-    McpServerStatus, ModelConfig, ModelRouteTarget, PermissionMode, ProviderConnection, ProviderId,
-    ProviderSaveRequest, SettingsSection, SkillInfo, ThemeAppearance, UsageSummary,
+    McpServerStatus, ModelConfig, ModelRouteTarget, MotionPreference, PermissionMode,
+    ProviderConnection, ProviderId, ProviderSaveRequest, SettingsSection, SkillInfo,
+    ThemeAppearance, UsageSummary,
 };
-use openagent_theme::{card_shadow, format_tokens};
+use openagent_theme::{card_shadow, format_tokens, motion_fade_up};
 use std::rc::Rc;
 
 const SETTINGS_GROUPS: &[(&str, &[SettingsSection])] = &[
@@ -63,6 +64,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
 
 type BackCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 type ThemeCallback = Rc<dyn Fn(ThemeAppearance, &mut Window, &mut App)>;
+type MotionCallback = Rc<dyn Fn(MotionPreference, &mut Window, &mut App)>;
 type SaveProviderCallback = Rc<dyn Fn(&str, &str, &str, &mut Window, &mut App)>;
 type SaveProviderRequestCallback = Rc<dyn Fn(&ProviderSaveRequest, &mut Window, &mut App)>;
 type ModelTargetCallback = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
@@ -203,6 +205,7 @@ pub struct SettingsView {
     freehand_max_output_input: Entity<InputState>,
     on_back: Option<BackCallback>,
     on_theme_change: Option<ThemeCallback>,
+    on_motion_change: Option<MotionCallback>,
     on_save_provider: Option<SaveProviderCallback>,
     on_save_provider_request: Option<SaveProviderRequestCallback>,
     on_delete_provider: Option<StrCallback>,
@@ -542,6 +545,7 @@ impl SettingsView {
             freehand_max_output_input,
             on_back: None,
             on_theme_change: None,
+            on_motion_change: None,
             on_save_provider: None,
             on_save_provider_request: None,
             on_delete_provider: None,
@@ -756,6 +760,14 @@ impl SettingsView {
         handler: impl Fn(ThemeAppearance, &mut Window, &mut App) + 'static,
     ) {
         self.on_theme_change = Some(Rc::new(handler));
+    }
+
+    /// Registers callback invoked when switching Full/Reduced/Off motion.
+    pub fn set_on_motion_change(
+        &mut self,
+        handler: impl Fn(MotionPreference, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_motion_change = Some(Rc::new(handler));
     }
 
     /// Registers callback invoked when saving a provider and fetching its models.
@@ -1249,6 +1261,7 @@ impl SettingsView {
                 .into_any_element(),
             SettingsSection::Appearance => {
                 let on_theme = self.on_theme_change.clone();
+                let on_motion = self.on_motion_change.clone();
                 v_flex()
                     .gap_5()
                     .child(Self::section_header("Appearance", None, cx))
@@ -1309,6 +1322,74 @@ impl SettingsView {
                                                 .child(mode.label())
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.settings.theme = mode;
+                                                    if let Some(handler) = cb.clone() {
+                                                        window.defer(cx, move |window, cx| {
+                                                            handler(mode, window, cx);
+                                                        });
+                                                    }
+                                                    this.emit_settings(window, cx);
+                                                    cx.notify();
+                                                }))
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child("Motion"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(muted_fg)
+                                            .child(
+                                                "Full animates transitions, slides, springs, and ambient indicators. Reduced keeps short opacity fades. Off disables animation entirely.",
+                                            ),
+                                    )
+                                    .child(h_flex().gap_2().children(
+                                        [
+                                            MotionPreference::Full,
+                                            MotionPreference::Reduced,
+                                            MotionPreference::Off,
+                                        ]
+                                        .into_iter()
+                                        .map(|mode| {
+                                            let selected = self.settings.motion == mode;
+                                            let cb = on_motion.clone();
+                                            div()
+                                                .id(ElementId::from(format!(
+                                                    "motion-mode-{}",
+                                                    mode.as_str()
+                                                )))
+                                                .flex_1()
+                                                .py_2p5()
+                                                .px_3()
+                                                .text_center()
+                                                .rounded(px(10.))
+                                                .border_1()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .cursor(CursorStyle::PointingHand)
+                                                .when(selected, |el| {
+                                                    el.border_color(fg)
+                                                        .bg(active_bg)
+                                                        .text_color(fg)
+                                                })
+                                                .when(!selected, |el| {
+                                                    el.border_color(border)
+                                                        .text_color(muted_fg)
+                                                        .hover(move |s| {
+                                                            s.bg(hover_bg).text_color(fg)
+                                                        })
+                                                })
+                                                .child(mode.label())
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.settings.motion = mode;
                                                     if let Some(handler) = cb.clone() {
                                                         window.defer(cx, move |window, cx| {
                                                             handler(mode, window, cx);
@@ -3398,7 +3479,11 @@ impl Render for SettingsView {
                                 div()
                                     .w_full()
                                     .max_w(px(600.))
-                                    .child(self.render_section_content(cx)),
+                                    .child(motion_fade_up(
+                                        format!("settings-section-{:?}", self.active_section),
+                                        0,
+                                        self.render_section_content(cx),
+                                    )),
                             ),
                     ),
             )

@@ -5,6 +5,7 @@
 
 mod icons;
 mod motion;
+mod motion_system;
 mod reveal;
 mod skeleton;
 mod timer;
@@ -15,8 +16,17 @@ pub use icons::{
     tool_status_color, tool_status_icon,
 };
 pub use motion::{
-    PULSE_DURATION, REVEAL_DURATION, agent_state_pill, fade_reveal, format_duration_ms,
-    format_tokens, live_beacon, pulse_dot,
+    MotionDiv, PULSE_DURATION, REVEAL_DURATION, agent_state_pill, fade_reveal, fade_reveal_delayed,
+    fade_reveal_staggered, format_duration_ms, format_tokens, live_beacon, motion_div,
+    motion_fade_up, motion_slide_x, motion_spring_in, pulse_dot,
+};
+pub use motion_system::{
+    CINEMATIC_DURATION, COMPONENT_DURATION, EasingPreset, MICRO_DURATION, MotionDuration,
+    MotionPresence, PAGE_DURATION, PANEL_DURATION, PresencePhase, STAGGER_MAX_INDEX, STAGGER_STEP,
+    ambient_animation, duration_ms, ease_emphasized, ease_enter, ease_exit, ease_standard,
+    motion_duration, motion_duration_ms, motion_is_full, motion_is_off, motion_is_reduced,
+    motion_loops_enabled, motion_preference, motion_stagger, motion_stagger_enabled,
+    reveal_animation, set_motion_preference, spring_gentle, spring_precise, spring_snappy,
 };
 pub use reveal::{REVEAL_CHUNK_FADE, TextReveal, TextRevealState};
 pub use skeleton::{Skeleton, SkeletonShape, skeleton_line_width};

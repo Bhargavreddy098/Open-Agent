@@ -105,7 +105,7 @@ mod tests {
     fn decodes_multiline_crlf_and_comments_across_chunk_boundaries() {
         let mut dec = SseDecoder::new();
         let mut out = dec.push_chunk(": keepalive\r\nevent: content_blo");
-        assert!(out.is_empty());
+        assert_eq!(out, Vec::<SseFrame>::new());
         out.extend(dec.push_chunk("ck_delta\r\ndata: {\"a\":1}\r\ndata: {\"b\":2}\r\n\r\n"));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].event.as_deref(), Some("content_block_delta"));

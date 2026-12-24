@@ -64,13 +64,16 @@ Every test is an inline `#[test]` function in the file listed; count them with t
 | `crates/openagent-runtime/src/telemetry.rs` | Env-filter config parsing, redaction registry scrubbing, log writer buffering, crash-report redaction and write, diagnostics copy/truncation budgets |
 | `crates/openagent-runtime/src/tools.rs` | Tool definition sync, read-only bash guard allow/block lists |
 | `crates/openagent-protocol/src/policy.rs` | `WorkspaceRoot` validation, trust/capability/network/env semantics, generation handling, `InstructionBundle` hash determinism and tamper rejection |
+| `crates/openagent-protocol/src/settings.rs` | `MotionPreference` default, serde round-trip, legacy settings fallback |
+| `crates/openagent-theme/src/motion_system.rs` | Easing endpoint/monotonicity, preference scaling of durations/stagger/loops, interruptible `MotionPresence` reversal |
+| `apps/desktop/src/app.rs` | Provider/model selection, palette navigation, shell defaults |
 | `crates/openagent-runtime/src/policy.rs` | Seven-level precedence truth tables, session grant scoping/expiry, rule grammar matching, effective-policy mapping |
 | `crates/openagent-runtime/src/trust.rs` | Trust key normalization, trusted/untrusted/clear semantics, corrupt-entry fail-closed, Windows case-insensitive keys |
 | `crates/openagent-runtime/src/workspace_fs.rs` | Relative-path hazard rejection, symlink/junction escapes, hard-link writes, path injection, atomic version-checked writes, swap-after-check race |
 | `crates/openagent-runtime/src/instructions.rs` | Bundle assembly determinism and persistence, version bump without transcript rewrite, v1 migration and tamper recording, request compilation, untrusted labeling, role validation, store fail-closed |
 | `features/inspector/src/inspector_view.rs` | URL detection and terminal CWD sentinel splitting |
 
-Crates and modules with zero inline tests: `openagent-theme`, `openagent-feature-workspace`, `openagent-feature-chat`, `openagent-feature-settings`, `openagent-desktop`, `git.rs`, `ids.rs`, `extensions.rs`, and `settings.rs`.
+Crates and modules with zero inline tests: `openagent-feature-workspace`, `openagent-feature-chat`, `openagent-feature-settings`, `git.rs`, `ids.rs`, and `extensions.rs`.
 
 ## Reproducing file and test counts
 

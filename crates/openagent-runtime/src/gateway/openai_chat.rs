@@ -1,4 +1,4 @@
-//! OpenAI Chat Completions (`/chat/completions`) adapter.
+//! `OpenAI` Chat Completions (`/chat/completions`) adapter.
 
 use crate::agent::normalize_api_base;
 use crate::gateway::{
@@ -8,7 +8,7 @@ use crate::gateway::{
 use openagent_protocol::messages::{CanonicalMessage, CanonicalRole, ContentBlock, ImageSource};
 use serde_json::{Value, json};
 
-/// Compiles a canonical conversation into an OpenAI Chat Completions request.
+/// Compiles a canonical conversation into an `OpenAI` Chat Completions request.
 pub fn compile_request(
     target: &ProviderTarget,
     messages: &[CanonicalMessage],
@@ -25,7 +25,7 @@ pub fn compile_request(
 
     for msg in messages {
         match msg.role {
-            CanonicalRole::System => continue,
+            CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content_parts = Vec::new();
                 for block in &msg.blocks {
@@ -161,7 +161,6 @@ pub fn compile_request(
     {
         body["reasoning_effort"] = json!(match effort {
             openagent_protocol::EffortLevel::Low => "low",
-            openagent_protocol::EffortLevel::Medium => "medium",
             openagent_protocol::EffortLevel::High => "high",
             _ => "medium",
         });
@@ -175,7 +174,7 @@ pub fn compile_request(
     }
 }
 
-/// Decodes one parsed OpenAI Chat Completions JSON chunk.
+/// Decodes one parsed `OpenAI` Chat Completions JSON chunk.
 pub fn decode_sse_json(payload: &Value) -> Vec<NormalizedStreamEvent> {
     let mut events = Vec::new();
     if let Some(err) = payload.get("error") {

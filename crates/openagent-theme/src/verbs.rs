@@ -12,6 +12,8 @@ use gpui_kit::{
 use openagent_protocol::AgentExecutionState;
 use std::time::{Duration, Instant};
 
+use crate::motion_system::motion_loops_enabled;
+
 /// Interval between consecutive verbs in the active cycle.
 pub const VERB_CYCLE_INTERVAL: Duration = Duration::from_millis(2400);
 
@@ -197,6 +199,7 @@ impl RenderOnce for VerbCycler {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let active = self.state.is_active();
         let waiting = matches!(self.state, AgentExecutionState::ToolPendingApproval);
+        let animated = active && !waiting && motion_loops_enabled();
         let color = agent_state_color(self.state, cx);
         let muted_fg = cx.theme().muted_foreground;
         let verb = select_verb(self.state, self.pack, self.seed, self.elapsed);
@@ -213,9 +216,15 @@ impl RenderOnce for VerbCycler {
             .flex_shrink_0()
             .when_some(
                 (active && !waiting).then(|| agent_state_icon(self.state)),
-                |row, icon| row.child(Spinner::new().icon(Icon::new(icon)).color(color)),
+                |row, icon| {
+                    if animated {
+                        row.child(Spinner::new().icon(Icon::new(icon)).color(color))
+                    } else {
+                        row.child(Icon::new(icon).size(px(14.)).text_color(color))
+                    }
+                },
             )
-            .child(if active && !waiting {
+            .child(if animated {
                 ShimmerText::new(label)
                     .id(ElementId::from(format!("verb-cycler-{}", self.seed)))
                     .duration(Duration::from_millis(1800))
@@ -227,7 +236,7 @@ impl RenderOnce for VerbCycler {
                 div()
                     .text_size(px(text_size))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if waiting { color } else { muted_fg })
+                    .text_color(if waiting || active { color } else { muted_fg })
                     .child(label)
                     .into_any_element()
             })

@@ -12,7 +12,7 @@ use gpui_kit::{
 use openagent_protocol::{
     AgentExecutionState, ExecutionEnv, Session, SessionId, Workspace, WorkspaceId,
 };
-use openagent_theme::{card_shadow, openagent_mark};
+use openagent_theme::{card_shadow, motion_slide_x, openagent_mark, pulse_dot};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -772,79 +772,80 @@ impl SidebarView {
         let hover_view = cx.entity().downgrade();
         let actions = hovered.then(|| self.render_session_actions(session, colors, cx));
 
-        h_flex()
-            .id(ElementId::from(format!(
-                "session-row-{}",
-                session.id.as_str()
-            )))
-            .w_full()
-            .h(px(30.))
-            .px_2()
-            .gap_2()
-            .items_center()
-            .rounded(px(8.))
-            .cursor(CursorStyle::PointingHand)
-            .when(active, |r| r.bg(colors.active_bg).text_color(colors.fg))
-            .when(!active, |r| r.text_color(colors.fg))
-            .hover(move |s| s.bg(colors.active_bg))
-            .on_hover(move |is_hovered, _, cx| {
-                if let Some(entity) = hover_view.upgrade() {
-                    entity.update(cx, |this, cx| {
-                        if *is_hovered {
-                            this.hovered_session = Some(sid_hover.clone());
-                            cx.notify();
-                        } else if this.hovered_session.as_ref() == Some(&sid_hover) {
-                            this.hovered_session = None;
-                            cx.notify();
-                        }
-                    });
-                }
-            })
-            .when((active || is_live) && !indented, |r| {
-                r.child(
+        motion_slide_x(
+            format!("session-reveal-{}", session.id.as_str()),
+            -6.0,
+            0,
+            h_flex()
+                .id(ElementId::from(format!(
+                    "session-row-{}",
+                    session.id.as_str()
+                )))
+                .w_full()
+                .h(px(30.))
+                .px_2()
+                .gap_2()
+                .items_center()
+                .rounded(px(8.))
+                .cursor(CursorStyle::PointingHand)
+                .when(active, |r| r.bg(colors.active_bg).text_color(colors.fg))
+                .when(!active, |r| r.text_color(colors.fg))
+                .hover(move |s| s.bg(colors.active_bg))
+                .on_hover(move |is_hovered, _, cx| {
+                    if let Some(entity) = hover_view.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            if *is_hovered {
+                                this.hovered_session = Some(sid_hover.clone());
+                                cx.notify();
+                            } else if this.hovered_session.as_ref() == Some(&sid_hover) {
+                                this.hovered_session = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .when((active || is_live) && !indented, |r| {
+                    let dot_id = ElementId::from(format!("session-live-{}", sid.as_str()));
+                    let dot_color = if is_live { colors.info } else { colors.primary };
+                    r.child(pulse_dot(dot_id, dot_color, 6., is_live))
+                })
+                .child(
                     div()
-                        .size(px(6.))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(if is_live { colors.info } else { colors.primary }),
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(colors.fg)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(session.title.clone()),
                 )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .font_weight(if active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(colors.fg)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(session.title.clone()),
-            )
-            .when(!hovered && !indented, |r| {
-                r.child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .flex_shrink_0()
-                        .text_size(px(11.5))
-                        .text_color(colors.muted_fg)
-                        .child(time_label)
-                        .when(session.pinned, |row| {
-                            row.child(Icon::new(IconName::Pin).size(px(11.)))
-                        }),
-                )
-            })
-            .when_some(actions, gpui_kit::ParentElement::child)
-            .on_click(move |_, window, cx| {
-                if let Some(handler) = &cb {
-                    handler(&sid, window, cx);
-                }
-            })
-            .into_any_element()
+                .when(!hovered && !indented, |r| {
+                    r.child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(colors.muted_fg)
+                            .child(time_label)
+                            .when(session.pinned, |row| {
+                                row.child(Icon::new(IconName::Pin).size(px(11.)))
+                            }),
+                    )
+                })
+                .when_some(actions, gpui_kit::ParentElement::child)
+                .on_click(move |_, window, cx| {
+                    if let Some(handler) = &cb {
+                        handler(&sid, window, cx);
+                    }
+                }),
+        )
+        .into_any_element()
     }
 
     fn render_bottom_cards(&self, colors: SidebarColors, cx: &Context<Self>) -> impl IntoElement {

@@ -4508,52 +4508,59 @@ pub fn run_freehand_turn(
         let (
             mut content_acc,
             mut reasoning_acc,
+            mut opaque_blocks_acc,
             mut tool_calls_map,
             mut turn_usage,
             mut turn_raw_usage,
             mut accepted_attempt,
             mut served_provider_override,
             mut served_model_override,
+            mut served_pricing_override,
         ) = (
             String::new(),
             String::new(),
+            Vec::<openagent_protocol::messages::OpaqueBlock>::new(),
             BTreeMap::<usize, StreamedToolCall>::new(),
             Option::<UsageInfo>::None,
             Option::<Value>::None,
             0u32,
             Option::<String>::None,
             Option::<String>::None,
+            Option::<openagent_protocol::ModelPricingMeta>::None,
         );
         let use_gateway_transport = config.gateway.as_ref().is_some_and(|gw| {
             gw.api_kind != openagent_protocol::messages::ApiKind::OpenAiChatCompletions
                 || !gw.fallback_targets.is_empty()
         });
         if use_gateway_transport && let Some(gw) = config.gateway.as_ref() {
+            let mut gw_effective = gw.clone();
+            gw_effective.stream_stall_timeout_secs =
+                config.freehand.stream_stall_timeout_secs.max(1);
             let canonical = crate::gateway::transport::openai_messages_to_canonical(
                 request_messages.as_array().map_or(&[][..], Vec::as_slice),
             );
             let primary_target = crate::gateway::transport::ProviderFallbackTarget {
                 target: crate::gateway::ProviderTarget {
-                    provider_id: gw.provider_id.clone(),
-                    api_kind: gw.api_kind,
+                    provider_id: gw_effective.provider_id.clone(),
+                    api_kind: gw_effective.api_kind,
                     base_url: config.base_url.clone(),
                     auth_mode: config.auth_mode,
-                    provider_preset: gw.provider_preset.clone(),
+                    provider_preset: gw_effective.provider_preset.clone(),
                     model_id: config.model.clone(),
-                    capabilities: gw.capabilities,
+                    capabilities: gw_effective.capabilities,
                 },
                 api_key: config.api_key.clone(),
-                pricing: gw.pricing,
+                pricing: gw_effective.pricing,
             };
             let tool_slice: Vec<Value> = tools.as_array().cloned().unwrap_or_default();
             let stream_msg_id = msg_id.clone();
             let gw_res = crate::gateway::transport::execute_gateway_stream(
                 primary_target,
-                &gw.fallback_targets,
+                &gw_effective.fallback_targets,
                 &canonical,
-                &bundle.system_prompt(),
+                bundle.system_prompt(),
                 &tool_slice,
-                gw,
+                &gw_effective,
                 max_retries,
                 config.freehand.reasoning_effort,
                 cancel,
@@ -4566,15 +4573,14 @@ pub fn run_freehand_turn(
                             delta: d.clone(),
                         });
                     }
-                    crate::gateway::NormalizedStreamEvent::ReasoningDelta(d) => {
-                        if gw.stream_reasoning {
-                            let _ =
-                                events.send(AgentEvent::StateChange(AgentExecutionState::Thinking));
-                            let _ = events.send(AgentEvent::Reasoning {
-                                message_id: stream_msg_id.clone(),
-                                delta: d.clone(),
-                            });
-                        }
+                    crate::gateway::NormalizedStreamEvent::ReasoningDelta(d)
+                        if gw_effective.stream_reasoning =>
+                    {
+                        let _ = events.send(AgentEvent::StateChange(AgentExecutionState::Thinking));
+                        let _ = events.send(AgentEvent::Reasoning {
+                            message_id: stream_msg_id.clone(),
+                            delta: d.clone(),
+                        });
                     }
                     _ => {}
                 },
@@ -4650,12 +4656,14 @@ pub fn run_freehand_turn(
                     }
                     content_acc = res.text;
                     reasoning_acc = res.reasoning;
+                    opaque_blocks_acc = res.opaque_blocks;
                     accepted_attempt = res.accepted_attempt;
                     if !res.served_by.provider_id.is_empty() {
                         served_provider_override =
                             Some(res.served_by.provider_id.as_str().to_owned());
                     }
                     served_model_override = Some(res.served_by.model_id);
+                    served_pricing_override = res.served_pricing;
                     for (idx, tc) in res.tool_calls.into_iter().enumerate() {
                         let id = tc
                             .get("id")
@@ -5231,12 +5239,36 @@ pub fn run_freehand_turn(
 
         let turn_token_total;
         let context_tokens = if let Some(usage) = turn_usage {
-            let turn_cost = compute_cost_usd(
-                &config.freehand,
-                usage.prompt,
-                usage.cached,
-                usage.completion,
-            );
+            let effective_pricing =
+                served_pricing_override.or_else(|| config.gateway.as_ref().and_then(|g| g.pricing));
+            let turn_cost = if let Some(meta) = effective_pricing
+                && meta.is_valid()
+            {
+                let norm = crate::gateway::NormalizedUsage {
+                    input_tokens: usage.prompt,
+                    output_tokens: usage.completion,
+                    cached_read_tokens: usage.cached,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    raw_json: Value::Null,
+                };
+                let (micros, _) = crate::gateway::transport::compute_cost_micros(
+                    &norm,
+                    Some(meta),
+                    &config.freehand,
+                );
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    micros as f64 / 1_000_000.0
+                }
+            } else {
+                compute_cost_usd(
+                    &config.freehand,
+                    usage.prompt,
+                    usage.cached,
+                    usage.completion,
+                )
+            };
             run_usage.input_tokens = run_usage.input_tokens.saturating_add(usage.prompt);
             run_usage.cached_tokens = run_usage.cached_tokens.saturating_add(usage.cached);
             run_usage.output_tokens = run_usage.output_tokens.saturating_add(usage.completion);
@@ -5388,10 +5420,16 @@ pub fn run_freehand_turn(
         }
 
         if tool_calls.is_empty() {
-            let assistant = json!({
+            let mut assistant = json!({
                 "role": "assistant",
                 "content": content_acc,
             });
+            if !opaque_blocks_acc.is_empty()
+                && let Ok(val) = serde_json::to_value(&opaque_blocks_acc)
+                && let Some(obj) = assistant.as_object_mut()
+            {
+                obj.insert("opaque_blocks".to_owned(), val);
+            }
             if let Some(messages) = transcript.as_array_mut() {
                 messages.push(assistant);
             }
@@ -5461,6 +5499,12 @@ pub fn run_freehand_turn(
                 "reasoning_content".to_owned(),
                 Value::String(reasoning_acc.clone()),
             );
+        }
+        if !opaque_blocks_acc.is_empty()
+            && let Ok(val) = serde_json::to_value(&opaque_blocks_acc)
+            && let Some(obj) = assistant.as_object_mut()
+        {
+            obj.insert("opaque_blocks".to_owned(), val);
         }
         if let Some(messages) = transcript.as_array_mut() {
             messages.push(assistant);
