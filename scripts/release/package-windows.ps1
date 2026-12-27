@@ -325,8 +325,21 @@ function Format-Sha256Line {
 }
 
 $manifestPath = Join-Path $root 'Cargo.toml'
-$exeSource = Join-Path $root 'target\release\openagent.exe'
-$outFull = Resolve-FromRoot -Path $OutDir
+$targetBase = if ($env:CARGO_TARGET_DIR) {
+    if ([System.IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) {
+        [System.IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
+    } else {
+        [System.IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR))
+    }
+} else {
+    Join-Path $root 'target'
+}
+$exeSource = Join-Path $targetBase 'release\openagent.exe'
+$outFull = if (-not $PSBoundParameters.ContainsKey('OutDir') -and $env:CARGO_TARGET_DIR) {
+    Join-Path $targetBase 'release-dist'
+} else {
+    Resolve-FromRoot -Path $OutDir
+}
 $stageName = 'openagent-windows-x64'
 $stageDir = Join-Path $outFull $stageName
 $zipName = "$stageName.zip"

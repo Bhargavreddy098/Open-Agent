@@ -1,0 +1,231 @@
+//! Opt-in live Bifrost smoke test for `gateway::client`.
+//!
+//! Disabled by default; run explicitly with:
+//! `OPENAGENT_LIVE_GATEWAY=1 BIFROST_VIRTUAL_KEY=... cargo test -j 1 -p openagent-runtime live_bifrost_probe_discover_and_cancel_stream -- --ignored --nocapture`
+//!
+//! Note: Phase 2 `complete()` omits non-streaming provider decoders until Phase 3,
+//! so this smoke test exercises `probe()`, `discover()`, and streaming cancellation.
+
+use crate::agent::{is_loopback_endpoint, normalize_api_base};
+use crate::gateway::client::{
+    CancelToken, Credential, DeadlineConfig, DecodeMode, DiscoveryRequest, GatewayClient,
+    GatewayError, GatewayLimits, GatewayRequest, GatewayRuntime, ProbeOutcome,
+};
+use crate::gateway::{CompiledProviderRequest, ProviderTarget};
+use openagent_protocol::messages::ApiKind;
+use openagent_protocol::{
+    AuthHeaderMode, BearerToken, ModelCapabilities, ProviderId, ProviderSourceKind,
+};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+const DEFAULT_BIFROST_BASE_URL: &str = "http://127.0.0.1:8080/v1";
+const CANCEL_AFTER_EVENTS: usize = 2;
+
+#[test]
+#[ignore = "requires a running Bifrost; set OPENAGENT_LIVE_GATEWAY=1"]
+fn live_bifrost_probe_discover_and_cancel_stream() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("OPENAGENT_LIVE_GATEWAY").as_deref() != Ok("1") {
+        eprintln!("skipping live Bifrost smoke test: OPENAGENT_LIVE_GATEWAY is not set to 1");
+        return Ok(());
+    }
+
+    let (base_url, raw_key) = resolve_live_config(|k| std::env::var(k).ok())?;
+
+    let runtime = GatewayRuntime::new()?;
+    let client = GatewayClient::new(Arc::clone(&runtime), GatewayLimits::default());
+    let credential = Credential::Key(BearerToken::new(raw_key));
+
+    let probe_cancel = CancelToken::new();
+    let probe_outcome = client.probe(
+        DiscoveryRequest {
+            source_kind: ProviderSourceKind::SelfHostedGateway,
+            api_kind: ApiKind::OpenAiChatCompletions,
+            base_url: base_url.clone(),
+            auth_mode: AuthHeaderMode::None,
+            credential: Credential::None,
+            max_body_bytes: None,
+        },
+        &probe_cancel,
+    )?;
+    assert_eq!(
+        probe_outcome,
+        ProbeOutcome::Healthy { status: 200 },
+        "expected ProbeOutcome::Healthy {{ status: 200 }}, got {probe_outcome:?}"
+    );
+
+    let discover_cancel = CancelToken::new();
+    let models = client.discover(
+        DiscoveryRequest {
+            source_kind: ProviderSourceKind::SelfHostedGateway,
+            api_kind: ApiKind::OpenAiChatCompletions,
+            base_url: base_url.clone(),
+            auth_mode: AuthHeaderMode::BifrostVirtualKey,
+            credential: credential.clone(),
+            max_body_bytes: None,
+        },
+        &discover_cancel,
+    )?;
+    assert!(!models.is_empty(), "expected at least one discovered model");
+
+    let selected_model_id = if let Some(explicit) = std::env::var("BIFROST_MODEL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        explicit
+    } else {
+        select_chat_model_id(&models).ok_or_else(|| {
+            "no suitable non-embedding/non-whisper/non-tts/non-moderation chat model discovered; set BIFROST_MODEL"
+                .to_owned()
+        })?
+    };
+    let normalized_base = normalize_api_base(&base_url);
+    let target = ProviderTarget {
+        provider_id: ProviderId::new("live-bifrost"),
+        api_kind: ApiKind::OpenAiChatCompletions,
+        base_url: normalized_base.clone(),
+        auth_mode: AuthHeaderMode::BifrostVirtualKey,
+        provider_preset: Some("Bifrost Local".to_owned()),
+        model_id: selected_model_id.clone(),
+        capabilities: ModelCapabilities::conservative_for(
+            ApiKind::OpenAiChatCompletions,
+            &selected_model_id,
+        ),
+    };
+    let compiled = CompiledProviderRequest {
+        url: format!("{normalized_base}/chat/completions"),
+        headers: Vec::new(),
+        body: json!({
+            "model": selected_model_id,
+            "stream": true,
+            "max_tokens": 256,
+            "messages": [{
+                "role": "user",
+                "content": "Write a detailed step-by-step explanation of how TCP congestion control works, numbered 1 through 15.",
+            }],
+        }),
+        omitted_blocks: Vec::new(),
+        aliases: std::sync::Arc::default(),
+        connection_id: None,
+    };
+    let req = GatewayRequest {
+        source_kind: ProviderSourceKind::SelfHostedGateway,
+        target,
+        compiled,
+        credential,
+        mode: DecodeMode::Stream,
+        deadlines: DeadlineConfig::default(),
+        retain_raw_body: false,
+    };
+
+    let stream_cancel = CancelToken::new();
+    let cancel_from_sink = stream_cancel.clone();
+    let mut seen_events = 0_usize;
+    let stream_res = client.stream(req, &stream_cancel, |_event| {
+        seen_events = seen_events.saturating_add(1);
+        if seen_events >= CANCEL_AFTER_EVENTS {
+            cancel_from_sink.cancel();
+        }
+    });
+
+    assert!(
+        seen_events >= CANCEL_AFTER_EVENTS,
+        "expected at least {CANCEL_AFTER_EVENTS} stream events before cancellation, saw {seen_events}"
+    );
+    assert!(
+        matches!(stream_res, Err(GatewayError::Cancelled)),
+        "expected Err(GatewayError::Cancelled) after cancelling at {seen_events} events, got {stream_res:?}"
+    );
+
+    assert!(
+        runtime.shutdown(Duration::from_secs(5)),
+        "expected clean GatewayRuntime shutdown"
+    );
+    Ok(())
+}
+
+fn resolve_live_config(
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Result<(String, String), &'static str> {
+    let base_url = get_env("BIFROST_BASE_URL")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_BIFROST_BASE_URL.to_owned());
+
+    if !is_loopback_endpoint(&base_url) {
+        return Err("BIFROST_BASE_URL must be a loopback endpoint for live smoke tests");
+    }
+
+    let raw_key = match get_env("BIFROST_VIRTUAL_KEY") {
+        Some(val) if !val.trim().is_empty() => val,
+        _ => {
+            return Err(
+                "OPENAGENT_LIVE_GATEWAY=1 requires BIFROST_VIRTUAL_KEY to be set and non-empty",
+            );
+        }
+    };
+
+    Ok((base_url, raw_key))
+}
+
+fn select_chat_model_id(models: &[openagent_protocol::ModelConfig]) -> Option<String> {
+    const EXCLUDED: &[&str] = &[
+        "embed",
+        "whisper",
+        "tts",
+        "transcri",
+        "moderation",
+        "rerank",
+        "dall-e",
+        "imagen",
+        "veo",
+        "sora",
+    ];
+    models
+        .iter()
+        .find(|m| {
+            let lower = m.id.to_ascii_lowercase();
+            !EXCLUDED.iter().any(|needle| lower.contains(needle))
+        })
+        .map(|m| m.id.clone())
+}
+
+#[test]
+fn resolve_live_config_checks_loopback_before_reading_virtual_key() {
+    use std::cell::RefCell;
+
+    // Non-loopback URL must fail immediately without touching BIFROST_VIRTUAL_KEY.
+    let queried = RefCell::new(Vec::new());
+    let non_loopback = resolve_live_config(|key| {
+        queried.borrow_mut().push(key.to_owned());
+        match key {
+            "BIFROST_BASE_URL" => Some("https://remote.example.com/v1".to_owned()),
+            "BIFROST_VIRTUAL_KEY" => Some("bf-should-not-be-read".to_owned()),
+            _ => None,
+        }
+    });
+    assert!(non_loopback.is_err());
+    assert_eq!(queried.into_inner(), vec!["BIFROST_BASE_URL".to_owned()]);
+
+    // Loopback URL with unset/empty key still fails closed.
+    let missing = resolve_live_config(|key| match key {
+        "BIFROST_BASE_URL" => Some("http://127.0.0.1:8080/v1".to_owned()),
+        _ => Some("   ".to_owned()),
+    });
+    assert!(missing.is_err());
+
+    // Default loopback URL + non-empty key succeeds.
+    let ok = resolve_live_config(|key| match key {
+        "BIFROST_VIRTUAL_KEY" => Some("bf-loopback-ok".to_owned()),
+        _ => None,
+    });
+    assert_eq!(
+        ok,
+        Ok((
+            DEFAULT_BIFROST_BASE_URL.to_owned(),
+            "bf-loopback-ok".to_owned()
+        ))
+    );
+}

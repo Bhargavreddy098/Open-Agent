@@ -1,42 +1,262 @@
-//! Anthropic Messages (`/v1/messages`) adapter.
+//! Anthropic Messages (`/v1/messages`) request compiler.
 
+mod completion;
+mod decode;
+
+pub(crate) use completion::decode_completion_json;
+pub(crate) use decode::AnthropicStreamDecoder;
+pub use decode::decode_sse_json;
+
+use crate::gateway::alias::ToolAliasMap;
+use crate::gateway::schema::extract_function_tool;
+use crate::gateway::url::normalize_provider_root;
 use crate::gateway::{
-    CompileOptions, CompiledProviderRequest, FinishReason, NormalizedStreamEvent, NormalizedUsage,
-    ProviderTarget, extract_function_tool, thinking_budget_for_effort,
+    CompileError, CompileOptions, CompiledProviderRequest, ProviderTarget, ReasoningMode,
+    ToolChoice, thinking_budget_for_effort,
 };
+use openagent_protocol::EffortLevel;
 use openagent_protocol::messages::{
-    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource, OpaqueBlock,
+    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource,
 };
 use serde_json::{Value, json};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u64 = 4_096;
+/// D1 default non-thinking output headroom reserved above `budget_tokens`.
+pub(crate) const MIN_OUTPUT_HEADROOM: u64 = 4_096;
+/// D1 minimum intentional non-thinking output floor when explicit limit is tight.
+const TIGHT_OUTPUT_FLOOR: u64 = 1_024;
+/// Anthropic minimum valid `thinking.budget_tokens`.
+const MIN_THINKING_BUDGET: u64 = 1_024;
 
-/// Compiles a canonical conversation into an Anthropic Messages API request.
-pub fn compile_request(
+fn resolve_anthropic_thinking(
+    target: &ProviderTarget,
+    options: &CompileOptions,
+    gen_max_output: Option<u64>,
+) -> Result<(u64, Option<Value>, Option<Value>), CompileError> {
+    let explicit_limit = gen_max_output.or(options.max_output_tokens.filter(|&v| v > 0));
+    let model_cap = options.max_output_tokens.filter(|&v| v > 0);
+    if let (Some(explicit_max), Some(cap)) = (gen_max_output, model_cap)
+        && explicit_max > cap
+    {
+        return Err(CompileError::ConflictingOptions(format!(
+            "explicit max_tokens ({explicit_max}) exceeds model max_output_tokens cap ({cap})"
+        )));
+    }
+
+    let (enabled, strict_mode, effort, explicit_budget) = match &options.reasoning_mode {
+        Some(ReasoningMode::Disabled) => (false, true, None, None),
+        Some(ReasoningMode::Enabled {
+            effort,
+            budget_tokens,
+        }) => (
+            true,
+            true,
+            (*effort)
+                .or(options.reasoning_effort)
+                .or(options.generation.reasoning_effort),
+            *budget_tokens,
+        ),
+        None => {
+            let eff = options
+                .reasoning_effort
+                .or(options.generation.reasoning_effort);
+            (
+                eff.is_some() && target.capabilities.reasoning,
+                false,
+                eff,
+                None,
+            )
+        }
+    };
+
+    if !enabled {
+        return Ok((explicit_limit.unwrap_or(DEFAULT_MAX_TOKENS), None, None));
+    }
+    if !target.capabilities.reasoning {
+        if strict_mode {
+            return Err(CompileError::ConflictingOptions(
+                "explicit ReasoningMode::Enabled requested on non-reasoning model".to_owned(),
+            ));
+        }
+        return Ok((explicit_limit.unwrap_or(DEFAULT_MAX_TOKENS), None, None));
+    }
+    if matches!(
+        options.tool_choice,
+        Some(ToolChoice::Required | ToolChoice::Named(_))
+    ) {
+        return Err(CompileError::ConflictingOptions(
+            "Anthropic extended thinking cannot be combined with forced tool_choice (required/named)"
+                .to_owned(),
+        ));
+    }
+    if target.capabilities.adaptive_thinking {
+        if explicit_budget.is_some() {
+            return Err(CompileError::ConflictingOptions(
+                "Anthropic adaptive thinking cannot be combined with explicit budget_tokens"
+                    .to_owned(),
+            ));
+        }
+        let eff_str = match effort.unwrap_or(EffortLevel::Medium) {
+            EffortLevel::Low => "low",
+            EffortLevel::High => "high",
+            _ => "medium",
+        };
+        let max_tokens = explicit_limit.unwrap_or(DEFAULT_MAX_TOKENS.max(MIN_OUTPUT_HEADROOM));
+        return Ok((
+            max_tokens,
+            Some(json!({ "type": "adaptive" })),
+            Some(json!({ "effort": eff_str })),
+        ));
+    }
+
+    let desired_budget = explicit_budget
+        .unwrap_or_else(|| thinking_budget_for_effort(effort.unwrap_or(EffortLevel::Medium)));
+    if desired_budget < MIN_THINKING_BUDGET {
+        if strict_mode {
+            return Err(CompileError::ConflictingOptions(format!(
+                "thinking budget_tokens ({desired_budget}) below minimum {MIN_THINKING_BUDGET}"
+            )));
+        }
+        return Ok((explicit_limit.unwrap_or(DEFAULT_MAX_TOKENS), None, None));
+    }
+
+    let needed_default = desired_budget
+        .checked_add(MIN_OUTPUT_HEADROOM)
+        .ok_or_else(|| {
+            CompileError::ConflictingOptions(
+                "thinking budget_tokens + MIN_OUTPUT_HEADROOM overflows u64".to_owned(),
+            )
+        })?;
+    let min_required = desired_budget
+        .checked_add(TIGHT_OUTPUT_FLOOR)
+        .ok_or_else(|| {
+            CompileError::ConflictingOptions(
+                "thinking budget_tokens + output floor overflows u64".to_owned(),
+            )
+        })?;
+
+    let (max_tokens, final_budget) = match gen_max_output {
+        None => {
+            let max_out = model_cap.map_or(needed_default, |cap| cap.min(needed_default));
+            if max_out >= min_required {
+                (max_out, desired_budget)
+            } else if strict_mode {
+                return Err(CompileError::ConflictingOptions(format!(
+                    "model max_output_tokens ({max_out}) cannot satisfy thinking budget ({desired_budget}) + {TIGHT_OUTPUT_FLOOR} output floor"
+                )));
+            } else if max_out >= TIGHT_OUTPUT_FLOOR.saturating_add(MIN_THINKING_BUDGET) {
+                (max_out, max_out.saturating_sub(TIGHT_OUTPUT_FLOOR))
+            } else {
+                return Ok((max_out, None, None));
+            }
+        }
+        Some(explicit_max) => {
+            if let Some(cap) = model_cap
+                && explicit_max > cap
+            {
+                return Err(CompileError::ConflictingOptions(format!(
+                    "explicit max_tokens ({explicit_max}) exceeds model max_output_tokens cap ({cap})"
+                )));
+            }
+            if explicit_max >= needed_default || explicit_max >= min_required {
+                (explicit_max, desired_budget)
+            } else if strict_mode {
+                return Err(CompileError::ConflictingOptions(format!(
+                    "explicit max_tokens ({explicit_max}) cannot satisfy thinking budget ({desired_budget}) + {TIGHT_OUTPUT_FLOOR} output floor"
+                )));
+            } else if explicit_max >= MIN_THINKING_BUDGET.saturating_add(TIGHT_OUTPUT_FLOOR) {
+                (
+                    explicit_max,
+                    explicit_max.saturating_sub(TIGHT_OUTPUT_FLOOR),
+                )
+            } else {
+                return Ok((explicit_max, None, None));
+            }
+        }
+    };
+
+    Ok((
+        max_tokens,
+        Some(json!({ "type": "enabled", "budget_tokens": final_budget })),
+        None,
+    ))
+}
+
+fn push_or_coalesce_turn(wire_messages: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
+    if role == "user" {
+        let (mut tool_results, other): (Vec<Value>, Vec<Value>) = blocks
+            .into_iter()
+            .partition(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"));
+        tool_results.extend(other);
+        blocks = tool_results;
+    }
+    if let Some(last) = wire_messages.last_mut()
+        && last.get("role").and_then(Value::as_str) == Some(role)
+        && let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut)
+    {
+        if role == "user" {
+            let (mut trs, mut rest): (Vec<Value>, Vec<Value>) = existing
+                .drain(..)
+                .partition(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"));
+            let (new_trs, new_rest): (Vec<Value>, Vec<Value>) = blocks
+                .into_iter()
+                .partition(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"));
+            trs.extend(new_trs);
+            rest.extend(new_rest);
+            trs.extend(rest);
+            *existing = trs;
+        } else {
+            existing.extend(blocks);
+        }
+        return;
+    }
+    wire_messages.push(json!({ "role": role, "content": blocks }));
+}
+
+/// Checked Anthropic Messages API request compiler.
+pub(crate) fn compile_request_checked(
     target: &ProviderTarget,
     messages: &[CanonicalMessage],
     options: &CompileOptions,
-) -> CompiledProviderRequest {
-    let trimmed = target.base_url.trim().trim_end_matches('/');
-    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    aliases: Option<&ToolAliasMap>,
+) -> Result<CompiledProviderRequest, CompileError> {
+    let root = normalize_provider_root(&target.base_url);
     let url = format!("{root}/v1/messages");
 
+    if let Some(format) = &options.response_format
+        && !matches!(format, crate::gateway::ResponseFormat::Text)
+    {
+        return Err(CompileError::UnsupportedFeature {
+            api_kind: ApiKind::AnthropicMessages,
+            feature: "response_format",
+            detail: "Anthropic Messages adapter does not support structured output response_format"
+                .to_owned(),
+        });
+    }
+
+    let gen_params = options.generation.validated();
+    let (max_tokens, thinking_cfg, output_cfg) =
+        resolve_anthropic_thinking(target, options, gen_params.max_output_tokens)?;
+
     let mut wire_messages = Vec::new();
-    for msg in messages {
+    for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role {
             CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content = Vec::new();
                 for block in &msg.blocks {
                     match block {
-                        ContentBlock::Text(t) => {
+                        ContentBlock::Text(t) if !t.text.is_empty() => {
                             let mut obj = json!({ "type": "text", "text": t.text });
                             if let Some(cc) = &t.cache_control
                                 && target.capabilities.prompt_caching
+                                && let Ok(cc_val) = serde_json::to_value(cc)
                             {
-                                obj["cache_control"] =
-                                    serde_json::to_value(cc).unwrap_or(Value::Null);
+                                obj["cache_control"] = cc_val;
                             }
                             content.push(obj);
                         }
@@ -55,19 +275,25 @@ pub fn compile_request(
                             content.push(json!({ "type": "image", "source": source }));
                         }
                         ContentBlock::ToolResult(tr) => {
-                            content.push(json!({
+                            let mut tr_obj = json!({
                                 "type": "tool_result",
                                 "tool_use_id": tr.tool_call_id.as_str(),
                                 "content": tr.content,
                                 "is_error": tr.is_error,
-                            }));
+                            });
+                            if !tr.is_error
+                                && let Some(cc) = &tr.cache_control
+                                && target.capabilities.prompt_caching
+                                && let Ok(cc_val) = serde_json::to_value(cc)
+                            {
+                                tr_obj["cache_control"] = cc_val;
+                            }
+                            content.push(tr_obj);
                         }
                         _ => {}
                     }
                 }
-                if !content.is_empty() {
-                    wire_messages.push(json!({ "role": "user", "content": content }));
-                }
+                push_or_coalesce_turn(&mut wire_messages, "user", content);
             }
             CanonicalRole::Assistant => {
                 let mut content = Vec::new();
@@ -82,30 +308,39 @@ pub fn compile_request(
                         {
                             content.push(ob.raw_json.clone());
                         }
-                        ContentBlock::Text(t) => {
+                        ContentBlock::Text(t) if !t.text.is_empty() => {
                             content.push(json!({ "type": "text", "text": t.text }));
                         }
                         ContentBlock::ToolCall(tc) => {
-                            let input = if tc.arguments.is_object() {
-                                tc.arguments.clone()
-                            } else if let Some(s) = tc.arguments.as_str() {
-                                serde_json::from_str(s).unwrap_or_else(|_| json!({}))
-                            } else {
-                                json!({})
+                            if tc.raw_arguments.is_some() {
+                                return Err(CompileError::InvalidToolDefinition {
+                                    index: msg_idx,
+                                    reason: format!(
+                                        "cannot replay ToolCall `{}` carrying invalid rawArguments",
+                                        tc.name
+                                    ),
+                                });
+                            }
+                            let wire_name = match aliases {
+                                Some(m) => m.try_to_wire(tc.name.trim()).map_err(|err| {
+                                    CompileError::InvalidToolDefinition {
+                                        index: msg_idx,
+                                        reason: err.to_string(),
+                                    }
+                                })?,
+                                None => tc.name.as_str(),
                             };
                             content.push(json!({
                                 "type": "tool_use",
                                 "id": tc.id.as_str(),
-                                "name": tc.name,
-                                "input": input,
+                                "name": wire_name,
+                                "input": tc.arguments.clone(),
                             }));
                         }
                         _ => {}
                     }
                 }
-                if !content.is_empty() {
-                    wire_messages.push(json!({ "role": "assistant", "content": content }));
-                }
+                push_or_coalesce_turn(&mut wire_messages, "assistant", content);
             }
             CanonicalRole::Tool => {
                 let content: Vec<Value> = msg
@@ -113,26 +348,41 @@ pub fn compile_request(
                     .iter()
                     .filter_map(|block| {
                         if let ContentBlock::ToolResult(tr) = block {
-                            Some(json!({
+                            let mut obj = json!({
                                 "type": "tool_result",
                                 "tool_use_id": tr.tool_call_id.as_str(),
                                 "content": tr.content,
                                 "is_error": tr.is_error,
-                            }))
+                            });
+                            if !tr.is_error
+                                && let Some(cc) = &tr.cache_control
+                                && target.capabilities.prompt_caching
+                                && let Ok(cc_val) = serde_json::to_value(cc)
+                            {
+                                obj["cache_control"] = cc_val;
+                            }
+                            Some(obj)
                         } else {
                             None
                         }
                     })
                     .collect();
-                if !content.is_empty() {
-                    wire_messages.push(json!({ "role": "user", "content": content }));
-                }
+                push_or_coalesce_turn(&mut wire_messages, "user", content);
             }
         }
     }
 
-    let gen_params = options.generation.validated();
-    let max_tokens = gen_params.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
+    if let Some(first_role) = wire_messages
+        .first()
+        .and_then(|m| m.get("role"))
+        .and_then(Value::as_str)
+        && first_role != "user"
+    {
+        return Err(CompileError::InvalidRoleOrder(format!(
+            "Anthropic messages must begin with `user`, found `{first_role}`"
+        )));
+    }
+
     let mut body = json!({
         "model": target.model_id,
         "max_tokens": max_tokens,
@@ -147,40 +397,62 @@ pub fn compile_request(
         body["system"] = json!([sys_block]);
     }
     if !options.tools.is_empty() && target.capabilities.tools {
-        let tools: Vec<Value> = options
-            .tools
-            .iter()
-            .filter_map(|t| {
-                let (name, desc, params) = extract_function_tool(t)?;
-                Some(json!({
-                    "name": name,
-                    "description": desc,
-                    "input_schema": params,
-                }))
-            })
-            .collect();
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools);
+        let mut tools = Vec::with_capacity(options.tools.len());
+        for (idx, t) in options.tools.iter().enumerate() {
+            let Some((name, desc, params)) = extract_function_tool(t) else {
+                return Err(CompileError::InvalidToolDefinition {
+                    index: idx,
+                    reason: "tool definition missing valid name or object parameters".to_owned(),
+                });
+            };
+            let wire_name = match aliases {
+                Some(m) => m.try_to_wire(name.trim()).map_err(|err| {
+                    CompileError::InvalidToolDefinition {
+                        index: idx,
+                        reason: err.to_string(),
+                    }
+                })?,
+                None => name,
+            };
+            tools.push(json!({
+                "name": wire_name,
+                "description": desc,
+                "input_schema": params,
+            }));
+        }
+        body["tools"] = Value::Array(tools);
+        if let Some(choice) = &options.tool_choice {
+            body["tool_choice"] = match choice {
+                ToolChoice::Auto => json!({ "type": "auto" }),
+                ToolChoice::None => json!({ "type": "none" }),
+                ToolChoice::Required => json!({ "type": "any" }),
+                ToolChoice::Named(name) => {
+                    let trimmed = name.trim();
+                    let wire_name = match aliases {
+                        Some(m) => m.try_to_wire(trimmed).map_err(|err| {
+                            CompileError::InvalidToolDefinition {
+                                index: 0,
+                                reason: err.to_string(),
+                            }
+                        })?,
+                        None => trimmed,
+                    };
+                    json!({ "type": "tool", "name": wire_name })
+                }
+            };
         }
     }
-    if target.capabilities.reasoning
-        && options.stream_reasoning
-        && let Some(effort) = options.reasoning_effort.or(gen_params.reasoning_effort)
-    {
-        let budget =
-            thinking_budget_for_effort(effort).min(max_tokens.saturating_sub(1).max(1_024));
-        if max_tokens > budget {
-            body["thinking"] = json!({
-                "type": "enabled",
-                "budget_tokens": budget,
-            });
-        }
+    if let Some(thinking) = thinking_cfg {
+        body["thinking"] = thinking;
+    }
+    if let Some(out_cfg) = output_cfg {
+        body["output_config"] = out_cfg;
     }
     if target.capabilities.supports_temperature
         && let Some(temp) = gen_params.temperature
         && body.get("thinking").is_none()
     {
-        body["temperature"] = json!(temp);
+        body["temperature"] = json!(temp.clamp(0.0, 1.0));
     }
     if target.capabilities.supports_top_p
         && let Some(top_p) = gen_params.top_p
@@ -192,152 +464,50 @@ pub fn compile_request(
         body["stop_sequences"] = json!(gen_params.stop_sequences);
     }
 
-    CompiledProviderRequest {
+    let mut headers = vec![("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned())];
+    if !options.anthropic_beta.is_empty() {
+        let joined = options
+            .anthropic_beta
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        if !joined.is_empty() {
+            headers.push(("anthropic-beta".to_owned(), joined));
+        }
+    }
+
+    Ok(CompiledProviderRequest {
         url,
-        headers: vec![("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned())],
+        headers,
         body,
         omitted_blocks: Vec::new(),
-    }
+        aliases: std::sync::Arc::default(),
+        connection_id: None,
+    })
 }
 
-/// Decodes one parsed Anthropic Messages SSE event.
-pub fn decode_sse_json(
+/// Compiles a canonical conversation into an Anthropic Messages API request.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn compile_request(
     target: &ProviderTarget,
-    event_name: Option<&str>,
-    payload: &Value,
-) -> Vec<NormalizedStreamEvent> {
-    let kind = event_name
-        .or_else(|| payload.get("type").and_then(Value::as_str))
-        .unwrap_or("");
-    let mut events = Vec::new();
-
-    match kind {
-        "message_start" => {
-            if let Some(usage) = payload.pointer("/message/usage")
-                && usage.is_object()
-            {
-                events.push(NormalizedStreamEvent::Usage(parse_anthropic_usage(usage)));
-            }
+    messages: &[CanonicalMessage],
+    options: &CompileOptions,
+) -> CompiledProviderRequest {
+    compile_request_checked(target, messages, options, None).unwrap_or_else(|_| {
+        CompiledProviderRequest {
+            url: format!("{}/v1/messages", normalize_provider_root(&target.base_url)),
+            headers: vec![("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned())],
+            body: json!({
+                "model": target.model_id,
+                "max_tokens": DEFAULT_MAX_TOKENS,
+                "messages": [],
+                "stream": options.stream,
+            }),
+            omitted_blocks: Vec::new(),
+            aliases: std::sync::Arc::default(),
+            connection_id: None,
         }
-        "content_block_start" => {
-            let index = payload
-                .get("index")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
-            if let Some(block) = payload.get("content_block") {
-                match block.get("type").and_then(Value::as_str) {
-                    Some("tool_use") => {
-                        let id = block.get("id").and_then(Value::as_str).map(str::to_owned);
-                        let name = block.get("name").and_then(Value::as_str).map(str::to_owned);
-                        events.push(NormalizedStreamEvent::ToolCallDelta {
-                            index,
-                            id,
-                            name,
-                            arguments_delta: String::new(),
-                        });
-                    }
-                    Some("redacted_thinking") => {
-                        events.push(NormalizedStreamEvent::OpaqueBlockComplete(
-                            OpaqueBlock::new(
-                                target.provider_id.clone(),
-                                ApiKind::AnthropicMessages,
-                                "redacted_thinking",
-                                block.clone(),
-                            ),
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "content_block_delta" => {
-            let index = payload
-                .get("index")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
-            if let Some(delta) = payload.get("delta") {
-                match delta.get("type").and_then(Value::as_str) {
-                    Some("text_delta") => {
-                        if let Some(text) = delta.get("text").and_then(Value::as_str)
-                            && !text.is_empty()
-                        {
-                            events.push(NormalizedStreamEvent::TextDelta(text.to_owned()));
-                        }
-                    }
-                    Some("thinking_delta") => {
-                        if let Some(thinking) = delta.get("thinking").and_then(Value::as_str)
-                            && !thinking.is_empty()
-                        {
-                            events.push(NormalizedStreamEvent::ReasoningDelta(thinking.to_owned()));
-                        }
-                    }
-                    Some("input_json_delta") => {
-                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
-                            events.push(NormalizedStreamEvent::ToolCallDelta {
-                                index,
-                                id: None,
-                                name: None,
-                                arguments_delta: partial.to_owned(),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "message_delta" => {
-            if let Some(usage) = payload.get("usage")
-                && usage.is_object()
-            {
-                events.push(NormalizedStreamEvent::Usage(parse_anthropic_usage(usage)));
-            }
-            if let Some(reason) = payload
-                .pointer("/delta/stop_reason")
-                .and_then(Value::as_str)
-            {
-                let mapped = match reason {
-                    "end_turn" | "stop_sequence" => FinishReason::Stop,
-                    "tool_use" => FinishReason::ToolCalls,
-                    "max_tokens" => FinishReason::Length,
-                    _ => FinishReason::Other,
-                };
-                events.push(NormalizedStreamEvent::Finish(mapped));
-            }
-        }
-        "error" => {
-            let msg = payload
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .map_or_else(|| payload.to_string(), str::to_owned);
-            events.push(NormalizedStreamEvent::Error(msg));
-        }
-        _ => {}
-    }
-
-    events
-}
-
-fn parse_anthropic_usage(usage: &Value) -> NormalizedUsage {
-    NormalizedUsage {
-        input_tokens: usage
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        output_tokens: usage
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        cached_read_tokens: usage
-            .get("cache_read_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        cache_write_tokens: usage
-            .get("cache_creation_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        reasoning_tokens: 0,
-        raw_json: usage.clone(),
-    }
+    })
 }

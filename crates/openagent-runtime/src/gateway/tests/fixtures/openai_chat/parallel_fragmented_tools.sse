@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-par","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"bash","arguments":"{\"com"}},{"index":1,"id":"call_b","type":"function","function":{"name":"update_plan","arguments":"{\"steps\":[]}"}}]}}]}
+
+data: {"id":"chatcmpl-par","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"bash","arguments":"mand\":\"ls\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+

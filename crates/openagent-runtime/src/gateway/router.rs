@@ -136,6 +136,7 @@ mod tests {
             base_url: "https://example.com/v1".to_owned(),
             api_kind: ApiKind::OpenAiChatCompletions,
             provider_preset: None,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
             auth_header_mode: AuthHeaderMode::Bearer,
             enabled,
             has_api_key: true,

@@ -78,7 +78,27 @@ pub struct ScopedCommand {
     pub output_cap_bytes: usize,
 }
 
-/// Captured outcome of running a [`ScopedCommand`].
+/// Specification for launching a host command inside a kill-on-close Job Object
+/// with explicit handle-list inheritance (no `AppContainer` or ACL changes).
+#[derive(Debug, Clone)]
+pub struct HostProcessCommand {
+    /// Executable path or name to launch via `CreateProcessW`.
+    pub program: String,
+    /// Arguments passed to the executable (quoted per `CommandLineToArgvW`).
+    pub args: Vec<String>,
+    /// Working directory for the child.
+    pub cwd: PathBuf,
+    /// Complete environment passed to the child (`KEY=VALUE` pairs); parent env is NOT inherited.
+    pub env: Vec<(String, String)>,
+    /// Maximum wall-clock runtime before the Job Object terminates the process tree.
+    pub timeout: Duration,
+    /// Optional cooperative cancellation flag polled alongside `timeout`.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Combined byte cap across captured stdout and stderr (pipes keep draining after cap).
+    pub output_cap_bytes: usize,
+}
+
+/// Captured outcome of running a [`ScopedCommand`] or [`HostProcessCommand`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopedOutput {
     /// Captured standard output bytes (bounded by `output_cap_bytes`).
@@ -121,6 +141,24 @@ pub fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
     {
         let _ = cmd;
         Err("Windows AppContainer sandbox is only supported on Windows".to_string())
+    }
+}
+
+/// Runs `cmd` directly on the host (no `AppContainer` or ACL changes) inside a
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object with `CREATE_SUSPENDED`
+/// assignment and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` pipe isolation.
+///
+/// Guarantees kernel-enforced termination of the entire process tree — including
+/// multi-level MSYS2/Cygwin shell trees — on timeout, cancellation, or drop.
+pub fn run_host_in_job(cmd: &HostProcessCommand) -> Result<ScopedOutput, String> {
+    #[cfg(windows)]
+    {
+        process::run_host_in_job(cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+        Err("Windows Job Object host runner is only supported on Windows".to_string())
     }
 }
 

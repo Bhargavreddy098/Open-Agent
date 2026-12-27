@@ -13,6 +13,8 @@ const checks = [
   { name: "folder-shape", script: join(here, "folder-shape.mjs") },
   { name: "doc-check", script: join(here, "doc-check.mjs") },
   { name: "feature-io-check", script: join(here, "feature-io-check.mjs") },
+  { name: "typography-check", script: join(here, "typography-check.mjs") },
+  { name: "motion-check", script: join(here, "motion-check.mjs") },
 ];
 
 const started = Date.now();

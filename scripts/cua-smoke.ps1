@@ -234,8 +234,21 @@ function Select-MainWindow {
     return $sorted[0]
 }
 
-$exeFull = Resolve-FromRoot $ExePath
-$outFull = Resolve-FromRoot $OutDir
+$targetBase = if ($env:CARGO_TARGET_DIR) {
+    Resolve-FromRoot $env:CARGO_TARGET_DIR
+} else {
+    Join-Path $root 'target'
+}
+$exeFull = if (-not $PSBoundParameters.ContainsKey('ExePath') -and $env:CARGO_TARGET_DIR) {
+    Join-Path $targetBase 'debug/openagent.exe'
+} else {
+    Resolve-FromRoot $ExePath
+}
+$outFull = if (-not $PSBoundParameters.ContainsKey('OutDir') -and $env:CARGO_TARGET_DIR) {
+    Join-Path $targetBase 'smoke-shots'
+} else {
+    Resolve-FromRoot $OutDir
+}
 $session = 'openagent-smoke'
 
 if ($Build) {

@@ -222,12 +222,61 @@ pub(crate) fn open_nul_stdin() -> Result<OwnedHandle, String> {
 pub(crate) struct AttrList {
     ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
     _buf: Vec<usize>,
-    _caps: Box<SECURITY_CAPABILITIES>,
+    _caps: Option<Box<SECURITY_CAPABILITIES>>,
     _cap_sids: Option<Box<[SID_AND_ATTRIBUTES; 1]>>,
     _handles: Box<[HANDLE; 3]>,
 }
 
 impl AttrList {
+    /// Builds an attribute list containing only `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`,
+    /// restricting inherited handles to `inherit_handles` so concurrent spawns never
+    /// inherit one another's anonymous pipe write ends.
+    pub(crate) fn new_handle_list(inherit_handles: [HANDLE; 3]) -> Result<Self, String> {
+        let mut size: usize = 0;
+        // SAFETY: First call queries the required byte size for 1 attribute;
+        // Win32 documents it returns failure with `ERROR_INSUFFICIENT_BUFFER`.
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &raw mut size) };
+        if size == 0 {
+            return Err("InitializeProcThreadAttributeList returned size 0".to_string());
+        }
+
+        let words = size.div_ceil(size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let ptr = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr().cast::<c_void>());
+        // SAFETY: `buf` is aligned to `usize` (at least pointer alignment) and
+        // has capacity >= `size` bytes.
+        unsafe { InitializeProcThreadAttributeList(Some(ptr), 1, None, &raw mut size) }
+            .map_err(|e| err_text("InitializeProcThreadAttributeList", &e))?;
+
+        let handles = Box::new(inherit_handles);
+        // SAFETY: `handles` is heap-boxed and lives inside `Self` until after
+        // `DeleteProcThreadAttributeList` runs in `Drop`.
+        let handle_res = unsafe {
+            UpdateProcThreadAttribute(
+                ptr,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(handles.as_ptr().cast::<c_void>()),
+                size_of::<[HANDLE; 3]>(),
+                None,
+                None,
+            )
+        };
+        if let Err(err) = handle_res {
+            // SAFETY: `ptr` was successfully initialized above and has not been deleted.
+            unsafe { DeleteProcThreadAttributeList(ptr) };
+            return Err(err_text("UpdateProcThreadAttribute(HANDLE_LIST)", &err));
+        }
+
+        Ok(Self {
+            ptr,
+            _buf: buf,
+            _caps: None,
+            _cap_sids: None,
+            _handles: handles,
+        })
+    }
+
     /// Builds an attribute list containing `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`
     /// and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (restricting inheritance to `inherit_handles`).
     ///
@@ -318,7 +367,7 @@ impl AttrList {
         Ok(Self {
             ptr,
             _buf: buf,
-            _caps: caps,
+            _caps: Some(caps),
             _cap_sids: cap_sids,
             _handles: handles,
         })

@@ -1,0 +1,11 @@
+{
+  "name": "openagent-managed-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Authenticated backend that proxies managed LLM requests to Bifrost.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

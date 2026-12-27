@@ -1,0 +1,38 @@
+services:
+  bifrost:
+    image: maximhq/bifrost:v2.4.0
+    restart: unless-stopped
+    environment:
+      APP_PORT: 8080
+      APP_HOST: 0.0.0.0
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      BIFROST_ENCRYPTION_KEY: ${BIFROST_ENCRYPTION_KEY:-dev-only-change-me-32-bytes}
+    volumes:
+      - bifrost-data:/app/data
+      - ./backend/bifrost/config.json:/app/data/config.json:ro
+    expose:
+      - "8080"
+
+  managed-gateway:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      - bifrost
+    environment:
+      PORT: 8787
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+      BIFROST_URL: http://bifrost:8080
+      BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:-}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - gateway-data:/data
+
+volumes:
+  bifrost-data:
+  gateway-data:

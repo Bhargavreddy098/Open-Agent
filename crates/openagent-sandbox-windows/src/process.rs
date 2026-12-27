@@ -26,7 +26,9 @@ use crate::handles::{
     AttrList, ChildProcess, JobObject, LocalPtr, OwnedHandle, OwnedSid, PipePair, err_text,
     open_nul_stdin, to_wide, win32_code,
 };
-use crate::{APPCONTAINER_PROFILE_NAME, SandboxProbe, ScopedCommand, ScopedOutput};
+use crate::{
+    APPCONTAINER_PROFILE_NAME, HostProcessCommand, SandboxProbe, ScopedCommand, ScopedOutput,
+};
 
 /// Capability SID for `internetClient` (`S-1-15-3-1`).
 const INTERNET_CLIENT_SID: &str = "S-1-15-3-1";
@@ -460,6 +462,113 @@ pub(crate) fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
     if !matches!(wait_res, Ok((Some(_), false, false))) {
         job.terminate(1);
     }
+    let (exit_code, timed_out, cancelled) = wait_res?;
+    drop(job);
+
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+
+    Ok(ScopedOutput {
+        stdout,
+        stderr,
+        exit_code,
+        timed_out,
+        cancelled,
+        truncated: truncated.load(Ordering::Relaxed),
+    })
+}
+
+/// Runs `cmd` on the host inside a kill-on-close Job Object with suspended
+/// assignment and explicit `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` inheritance so
+/// concurrent spawns never leak anonymous pipe handles and multi-level child
+/// trees terminate atomically on timeout, cancellation, or drop.
+pub(crate) fn run_host_in_job(cmd: &HostProcessCommand) -> Result<ScopedOutput, String> {
+    let cmd_line_raw = build_command_line(&cmd.program, &cmd.args)?;
+    let env_block = build_environment_block(&cmd.env)?;
+    let app_name_w = resolve_application_name(&cmd.program, &cmd.env).map(|p| to_wide(&p));
+    let app_name_pcwstr = app_name_w
+        .as_ref()
+        .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
+    let cwd_w = to_wide(&cmd.cwd.to_string_lossy());
+
+    let stdout_pipe = PipePair::new()?;
+    let stderr_pipe = PipePair::new()?;
+    let stdin_nul = open_nul_stdin()?;
+
+    let inherit_handles = [
+        stdin_nul.raw(),
+        stdout_pipe.write.raw(),
+        stderr_pipe.write.raw(),
+    ];
+    let attr_list = AttrList::new_handle_list(inherit_handles)?;
+    let job = JobObject::new_kill_on_close()?;
+
+    let mut cmd_line = cmd_line_raw;
+    let mut siex = STARTUPINFOEXW::default();
+    siex.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>())
+        .map_err(|_| "STARTUPINFOEXW size overflow".to_string())?;
+    siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    siex.StartupInfo.hStdInput = stdin_nul.raw();
+    siex.StartupInfo.hStdOutput = stdout_pipe.write.raw();
+    siex.StartupInfo.hStdError = stderr_pipe.write.raw();
+    siex.lpAttributeList = attr_list.as_raw();
+
+    let mut pi = PROCESS_INFORMATION::default();
+    let flags = EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_SUSPENDED
+        | CREATE_NO_WINDOW
+        | CREATE_UNICODE_ENVIRONMENT;
+
+    // SAFETY: All wide strings, `env_block` (double-NUL-terminated UTF-16),
+    // `siex` (pointing to live `attr_list` and inheritable handles), and `pi`
+    // remain valid for the synchronous `CreateProcessW` call.
+    let create_res = unsafe {
+        CreateProcessW(
+            app_name_pcwstr,
+            Some(PWSTR(cmd_line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            flags,
+            Some(env_block.as_ptr().cast::<c_void>()),
+            PCWSTR(cwd_w.as_ptr()),
+            &raw const siex.StartupInfo,
+            &raw mut pi,
+        )
+    };
+    drop(attr_list);
+    drop(stdin_nul);
+    drop(stdout_pipe.write);
+    drop(stderr_pipe.write);
+
+    create_res.map_err(|e| err_text("CreateProcessW(host)", &e))?;
+    let child = ChildProcess::from_pi(pi)?;
+
+    if let Err(err) = job.assign(&child) {
+        child.terminate(1);
+        return Err(err);
+    }
+    if let Err(err) = child.resume() {
+        job.terminate(1);
+        return Err(err);
+    }
+
+    let remaining = Arc::new(AtomicUsize::new(cmd.output_cap_bytes));
+    let truncated = Arc::new(AtomicBool::new(false));
+    let out_thread = spawn_pipe_reader(
+        stdout_pipe.read,
+        Arc::clone(&remaining),
+        Arc::clone(&truncated),
+    );
+    let err_thread = spawn_pipe_reader(
+        stderr_pipe.read,
+        Arc::clone(&remaining),
+        Arc::clone(&truncated),
+    );
+
+    let wait_res = wait_with_limits(&child, &job, cmd.timeout, cmd.cancel.as_deref());
+    // Ensure no descendant lingers with an open copy of the pipe write ends.
+    job.terminate(1);
     let (exit_code, timed_out, cancelled) = wait_res?;
     drop(job);
 

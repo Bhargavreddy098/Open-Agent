@@ -2,40 +2,34 @@
 //! persistence, workspace-contained coding tools, permission policies, and
 //! `OpenRouter` / OpenAI-compatible SSE streaming agent loop.
 
-mod agent;
-mod context;
-mod freehand;
-mod git;
+mod config;
 mod mcp;
-mod openai_plugins;
-mod plugin_catalog;
-mod plugins;
-mod secrets;
-mod skills;
-mod store;
-mod tools;
+mod permission;
+mod process;
+mod project;
+mod session;
+mod storage;
+mod tool;
 
-pub mod attempt;
-pub mod billing;
-pub mod db;
 pub mod gateway;
-pub mod harness;
-pub mod instructions;
-pub mod lease;
-pub mod policy;
-pub mod process_service;
-pub mod recovery;
-pub mod review;
-pub mod shell_exec;
-pub mod telemetry;
-pub mod terminal;
-pub mod trust;
-pub mod update;
-pub mod workspace_fs;
+
+use config::{agent, openai_plugins, plugin_catalog, plugins, secrets, skills};
+use project::git;
+use session::{context, freehand};
+use storage::store;
+use tool::tools;
+
+pub use config::{telemetry, update};
+pub use permission::{policy, trust};
+pub use process::{process_service, shell_exec, terminal};
+pub use project::{review, workspace_fs};
+pub use session::{harness, instructions};
+pub use storage::{attempt, billing, db, lease, recovery};
 
 pub use agent::{
-    AgentEvent, execute_hooks_with_timeout, fetch_provider_models, normalize_api_base,
-    parse_openai_sse_data, run_session_start_hooks,
+    AgentEvent, HarnessNotice, HarnessNoticeKind, execute_hooks_with_timeout,
+    fetch_provider_models, is_loopback_endpoint, normalize_api_base, parse_openai_sse_data,
+    run_session_start_hooks, validate_gateway_endpoint,
 };
 pub use context::{
     compact_messages, compact_transcript, compute_context_metrics,
@@ -46,6 +40,10 @@ pub use freehand::{
     HostShellExecutor, MAX_CONCURRENT_SUBAGENTS, format_harness_footer,
     format_harness_footer_with_limit, freehand_tool_definitions, repair_dangling_tool_calls,
     resolve_bash_timeout, resolve_host_bash, run_freehand_turn, validate_transcript,
+};
+pub use gateway::handle::{
+    CancelHandle, CancelObserver, ExecutionMode, GatewayPublicError, GatewayRuntimeConfig,
+    GatewayRuntimeHandle, GatewayRuntimeLimits, PolicyEpochHandle,
 };
 pub use git::{
     add_worktree, commit_changes, head_short_sha, list_worktrees, read_git_diff,

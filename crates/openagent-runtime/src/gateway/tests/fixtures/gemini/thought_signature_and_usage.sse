@@ -1,0 +1,2 @@
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Thinking step","thought":true},{"text":"Done.","thoughtSignature":"gem_sig_1"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":200,"cachedContentTokenCount":50,"candidatesTokenCount":40,"thoughtsTokenCount":30}}
+

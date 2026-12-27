@@ -2,7 +2,7 @@
 
 Reference for the four decoupled Tier 2 GPUI crates. None depend on `openagent-runtime` or sibling feature crates. All runtime calls route through `OpenAgentShell` callbacks (`Rc<dyn Fn(...)>`), except direct shell and file calls in `inspector_view.rs`.
 
-For host wiring and event flow, see [`shell-and-wiring.md`](shell-and-wiring.md). For tokens and icons, see [`../protocol-and-theme.md`](../protocol-and-theme.md).
+For host wiring and event flow, see [`shell-and-wiring.md`](shell-and-wiring.md). For tokens and icons, see [`../protocol-and-theme.md`](protocol-and-theme.md).
 
 ## `openagent-feature-workspace` (`features/workspace/`)
 
@@ -39,7 +39,7 @@ Exports `SettingsView` and `ExtensionsTab` across two cohesive modules (`src/set
 | --- | --- | --- | --- |
 | General | `General` | `settings_view.rs` | `Send on Enter`, `Auto-scroll transcript`, `Max agent steps`, `Extra system prompt`, `FreehandConfig` timeouts/budgets/pricing |
 | Appearance | `Appearance` | `settings_view.rs` | `Light`, `Dark`, `System` (`System` resolves to `Light`), `MotionPreference` selector (`Full`, `Reduced`, `Off`) with callback port for shell sync |
-| Providers & Models | `Gateway` | `settings_view.rs` | OpenRouter/Bifrost presets, provider form, model search (top 80) |
+| Providers & Models | `Gateway` | `settings_view/gateway.rs` | Managed models status card, optional direct BYOK provider form, saved provider cards, model search (top 80) |
 | Permissions | `Permissions` | `settings_view.rs` | Default mode pills (`Ask`, `AcceptEdits`, `Plan`, `Auto`) and allow rules list |
 | Environment | `Environment` | `settings_view.rs` | Resolved host `bash`, `rg` availability, `store.json` path, 3 core built-in tools from `builtin_tools()` |
 | Plugins & MCP | `Mcp` | `extensions_view.rs` | Unified hub with **Installed & Servers** tab (local/Git/catalog plugins with embedded MCP `Handshake`, policy pills, encrypted credential inputs, Update, Enable/Disable, Remove + standalone custom Stdio/Streamable HTTP servers) and **Catalog** tab (11 categories with prerequisite checks) |

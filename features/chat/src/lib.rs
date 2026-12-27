@@ -5,6 +5,7 @@
 mod approval_card;
 mod chat_view;
 mod composer;
+mod composer_bar;
 mod model_picker;
 mod reasoning_block;
 mod streaming_markdown;

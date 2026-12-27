@@ -1,6 +1,6 @@
 # Observability: logging, redaction, crash reports, and diagnostics
 
-Reference for the Phase 0.1 telemetry slice described in [`../refactor-plan.md`](../refactor-plan.md). The implementation lives in [`crates/openagent-runtime/src/telemetry.rs`](../../crates/openagent-runtime/src/telemetry.rs), with secret registration in [`crates/openagent-runtime/src/secrets.rs`](../../crates/openagent-runtime/src/secrets.rs) and desktop startup wiring in [`apps/desktop/src/lib.rs`](../../apps/desktop/src/lib.rs).
+Reference for the Phase 0.1 telemetry slice described in [`../refactor-plan.md`](../plans/refactor-plan.md). The implementation lives in [`crates/openagent-runtime/src/config/telemetry/`](../../crates/openagent-runtime/src/config/telemetry/), with secret registration in [`crates/openagent-runtime/src/config/secrets/`](../../crates/openagent-runtime/src/config/secrets/) and desktop startup wiring in [`apps/desktop/src/lib.rs`](../../apps/desktop/src/lib.rs).
 
 ## Log location and naming
 

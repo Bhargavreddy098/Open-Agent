@@ -31,9 +31,9 @@ pub use models::{
     McpConnectionState, McpServerConfig, McpServerStatus, McpToolInfo, McpTransportKind,
     MessageRole, ModelCapabilities, ModelConfig, ModelPricingMeta, PermissionDecision,
     PermissionRequest, PermissionResponse, PlanStatus, PlanStep, ProviderConnection,
-    ProviderSaveRequest, RunUsage, Session, SessionCheckpoint, SessionUsage, SkillInfo,
-    SubagentMode, SubagentRecord, SubagentStatus, ToolCallCategory, ToolCallRecord, ToolStatus,
-    UsageSummary, Workspace,
+    ProviderSaveRequest, ProviderSourceKind, RunUsage, Session, SessionCheckpoint, SessionUsage,
+    SkillInfo, SubagentMode, SubagentRecord, SubagentStatus, ToolCallCategory, ToolCallRecord,
+    ToolStatus, UsageSummary, Workspace,
 };
 pub use settings::ModelRouteTarget;
 pub use settings::{

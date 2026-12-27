@@ -125,9 +125,6 @@ const loadDocument = (filePath, label) => {
 const fmt = (value, digits) => (Number.isFinite(value) ? value.toFixed(digits) : "inf");
 const pad = (text, width, right = false) => (right ? String(text).padStart(width) : String(text).padEnd(width));
 
-const summarizeDoc = (doc) =>
-  doc.cases.map((entry) => `${entry.name} median=${entry.median_ms}ms stddev=${entry.stddev_ms}ms`).join(", ");
-
 const record = (currentPath, baselinePath) => {
   const { doc, text } = loadDocument(currentPath, "current");
   const parent = dirname(baselinePath);

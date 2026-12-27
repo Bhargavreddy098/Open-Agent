@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use std::time::{Duration, Instant};
 
-use crate::motion_system::{motion_duration, motion_is_off};
+use crate::motion::{motion_duration, motion_is_off};
 
 /// Duration over which a newly appended chunk fades from translucent to solid.
 pub const REVEAL_CHUNK_FADE: Duration = Duration::from_millis(260);

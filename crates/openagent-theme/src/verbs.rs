@@ -1,18 +1,16 @@
 //! Seeded deterministic verb cycler for active agent status labels.
 
-use crate::icons::{agent_state_color, agent_state_icon};
-use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ElementId, FontWeight, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window,
-    div, px,
+    App, FontWeight, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px,
 };
 use openagent_protocol::AgentExecutionState;
 use std::time::{Duration, Instant};
 
-use crate::motion_system::motion_loops_enabled;
+use crate::motion::motion_loops_enabled;
 
 /// Interval between consecutive verbs in the active cycle.
 pub const VERB_CYCLE_INTERVAL: Duration = Duration::from_millis(2400);
@@ -200,46 +198,51 @@ impl RenderOnce for VerbCycler {
         let active = self.state.is_active();
         let waiting = matches!(self.state, AgentExecutionState::ToolPendingApproval);
         let animated = active && !waiting && motion_loops_enabled();
-        let color = agent_state_color(self.state, cx);
         let muted_fg = cx.theme().muted_foreground;
-        let verb = select_verb(self.state, self.pack, self.seed, self.elapsed);
-        let text_size = (self.size * 0.72).max(11.0);
-        let label = if active && !waiting {
-            format!("{verb}…")
-        } else {
-            verb.to_owned()
+        let warning = cx.theme().colors.warning;
+        let text_color = if waiting { warning } else { muted_fg };
+        let label = match self.state {
+            AgentExecutionState::Streaming => "Writing…".to_owned(),
+            AgentExecutionState::ToolPendingApproval => "Awaiting approval".to_owned(),
+            state if active => format!("{}…", state.label()),
+            state => state.label().to_owned(),
         };
+        let text_size = (self.size * 0.85).max(12.0);
+        let _ = (self.pack, self.seed, self.elapsed);
 
         h_flex()
             .gap_1p5()
             .items_center()
             .flex_shrink_0()
-            .when_some(
-                (active && !waiting).then(|| agent_state_icon(self.state)),
-                |row, icon| {
-                    if animated {
-                        row.child(Spinner::new().icon(Icon::new(icon)).color(color))
-                    } else {
-                        row.child(Icon::new(icon).size(px(14.)).text_color(color))
-                    }
-                },
-            )
-            .child(if animated {
-                ShimmerText::new(label)
-                    .id(ElementId::from(format!("verb-cycler-{}", self.seed)))
-                    .duration(Duration::from_millis(1800))
-                    .text_size(px(text_size))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color)
-                    .into_any_element()
-            } else {
+            .when(active && !waiting, |row| {
+                if animated {
+                    row.child(
+                        Spinner::new()
+                            .icon(Icon::new(IconName::LoaderCircle).size(px(12.5)))
+                            .color(muted_fg),
+                    )
+                } else {
+                    row.child(
+                        Icon::new(IconName::LoaderCircle)
+                            .size(px(12.5))
+                            .text_color(muted_fg),
+                    )
+                }
+            })
+            .when(waiting, |row| {
+                row.child(
+                    Icon::new(IconName::ShieldAlert)
+                        .size(px(12.5))
+                        .text_color(warning),
+                )
+            })
+            .child(
                 div()
                     .text_size(px(text_size))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if waiting || active { color } else { muted_fg })
-                    .child(label)
-                    .into_any_element()
-            })
+                    .text_color(text_color)
+                    .child(label),
+            )
     }
 }
 

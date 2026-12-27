@@ -4,7 +4,7 @@ Reference for workspace lint configuration, automated structural checks under `s
 
 ## Running verification
 
-Run these commands from `d:\craft\code-desktop`:
+Run these commands from the repository root:
 
 ```powershell
 cargo fmt --all -- --check
@@ -27,11 +27,11 @@ Use `-j 1` (or `-j 2`) on Windows machines with limited paging file space; linki
 | `.rustfmt.toml` | `max_width = 100`, `tab_spaces = 4`, `edition = "2024"`, `merge_derives = true`, `use_field_init_shorthand = true`, `use_try_shorthand = true`. |
 | `rust-toolchain.toml` | `channel = "stable"`, components `clippy` and `rustfmt`. |
 | `.cargo/config.toml` | `[net] git-fetch-with-cli = true`. |
-| `.env.example` | Optional env var fallbacks: `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `BIFROST_VIRTUAL_KEY`. |
+| `.env.example` | Desktop-only optional env vars: `OPENAGENT_MANAGED_GATEWAY_URL` and BYOK fallbacks (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`). Server-side Bifrost settings live in `backend/.env.example`. |
 
 ## Automated guardrails (`scripts/guardrails/`)
 
-`run.mjs` runs five scripts in order and exits non-zero if any script fails:
+`run.mjs` runs seven scripts in order and exits non-zero if any script fails:
 
 1. **`arch-check.mjs`.** Verifies `unsafe_code = "forbid"` in root `Cargo.toml`, queries `cargo metadata --no-deps`, enforces the four-tier downward DAG (`openagent-protocol` leaf, `openagent-feature-*` naming, zero cross-feature deps, zero feature-to-runtime deps, zero upward deps), blocks `Command::new("git")` in `features/`, caps `apps/desktop/src/` at 10 root `.rs` files, and forbids `use crate::*;` in `apps/desktop/src/`.
 2. **`file-size.mjs`.** Monitor-only script warning on `.rs` files over **800 lines** (never fails the run) and printing how many files are over the limit.
@@ -41,6 +41,8 @@ Use `-j 1` (or `-j 2`) on Windows machines with limited paging file space; linki
 	- Symbol table violations in [`scripts/guardrails/doc-symbols.json`](../../scripts/guardrails/doc-symbols.json), an explicit list of `{ "doc", "symbol", "source" }` entries asserting that a doc references a symbol defined in that source file. The check fails closed when the doc or source file is missing, when the source has no `fn`/`struct`/`enum`/`trait`/`const`/`static`/`type`/`mod`/`macro_rules!` definition or `pub use` re-export of the symbol, or when the doc no longer mentions the symbol. Add or update entries in the same change that moves a symbol or rewrites its doc.
 	- Known-stale hardcoded count phrases (the file, line, and test counts removed from these docs) returning to any scanned doc. `pendingCountCleanup` in `doc-check.mjs` is an empty, shrink-only escape hatch; an entry with no remaining stale phrase is an error.
 5. **`feature-io-check.mjs`.** Scans `features/**/*.rs` for direct I/O, process, and network usage: `std::fs`, `std::process`, `Command::new`, `std::net`, `TcpStream`, `UdpSocket`, `reqwest::`, `hyper::`, `ureq::`. Current usage is recorded exactly in [`scripts/guardrails/feature-io-grandfather.json`](../../scripts/guardrails/feature-io-grandfather.json) (`{ "<file>": { "<pattern>": <count> } }`). A file not listed with any hit fails; a listed count above the recorded count fails as new usage; a count below the recorded count fails so the entry is lowered or removed in the same change; zero counts, unknown patterns, and entries for missing files or files with no hits fail. The list only shrinks: route new feature work through `openagent-runtime` callbacks instead. The grandfather file is now empty (`{}`): the last entry, the `features/chat/src/chat_view.rs` `std::fs::metadata` stat for attached-file sizes, was replaced by the `set_on_file_size` callback port wired to `openagent_runtime::shell_exec::file_size_bytes`. The inspector's former direct `std::fs` / `Command::new("powershell.exe")` / `Command::new("sh")` usage was removed earlier and routes through `openagent-runtime::shell_exec` callbacks wired in `apps/desktop/src/app.rs`.
+6. **`typography-check.mjs`.** Scans `features/` and `apps/` `.rs` files for raw `.text_size(px/rem(...))` and `.font_size(px/rem(...))` calls so typography flows through `TypeRole` (`openagent_theme::typography`). Grandfathered legacy sites are tracked in `scripts/guardrails/typography-grandfather.json` (currently empty).
+7. **`motion-check.mjs`.** Scans `features/` and `apps/` `.rs` files for raw animation calls so motion respects `openagent_theme::motion` and reduced-motion preferences. Grandfathered legacy sites are tracked in `scripts/guardrails/motion-grandfather.json` (currently empty).
 
 ## Test inventory
 

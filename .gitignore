@@ -7,3 +7,4 @@ target/
 .audit-tools/
 .test-shots/
 spikes/*/target/
+.audit-ref/

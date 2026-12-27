@@ -1,51 +1,65 @@
 # Documentation index
 
-This directory holds the technical documentation for `openagent` (`2.0.0`), a native Rust and GPUI Kit desktop coding assistant. The root files stay concise for orientation, and the pages below document the current source implementation down to module symbols, limits, and gaps.
+Technical documentation for `openagent` (`2.0.0`), a native Rust and GPUI Kit desktop coding assistant. Root documents cover orientation and governance; active technical docs live under `docs/`; historical and in-progress plans are archived under `docs/plans/`.
 
-## Reading paths
+## User and setup
 
-Pick the path that matches your task.
+- [`../README.md`](../README.md) — quick start, provider and managed gateway setup, workspace commands.
+- [`../FEATURES.md`](../FEATURES.md) — implemented user-facing features and keyboard shortcuts.
+- [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — local setup, branch/PR style, and verification checklist.
+- [`../SECURITY.md`](../SECURITY.md) — security invariants, secret hygiene, and vulnerability reporting.
+- [`../backend/README.md`](../backend/README.md) — managed gateway and Bifrost Docker setup.
 
-- **New contributor:** Read [`../README.md`](../README.md), [`../ARCHITECTURE.md`](../ARCHITECTURE.md), [`development/guardrails-and-testing.md`](development/guardrails-and-testing.md), and [`development/benchmarks.md`](development/benchmarks.md).
-- **Agent runtime engineer:** Read [`runtime/freehand.md`](runtime/freehand.md), [`runtime/agent-loop.md`](runtime/agent-loop.md), [`runtime/tools-and-permissions.md`](runtime/tools-and-permissions.md), [`runtime/persistence-and-security.md`](runtime/persistence-and-security.md), and [`development/observability.md`](development/observability.md).
-- **Extension and plugin author:** Read [`../plugins/README.md`](../plugins/README.md), [`extensions/plugins-and-openai-marketplace.md`](extensions/plugins-and-openai-marketplace.md), [`extensions/mcp.md`](extensions/mcp.md), and [`extensions/skills-hooks-memory.md`](extensions/skills-hooks-memory.md).
-- **Desktop and UI engineer:** Read [`protocol-and-theme.md`](protocol-and-theme.md), [`desktop/shell-and-wiring.md`](desktop/shell-and-wiring.md), and [`desktop/feature-crates.md`](desktop/feature-crates.md).
-- **Security reviewer or auditor:** Read [`development/policy.md`](development/policy.md), [`runtime/tools-and-permissions.md`](runtime/tools-and-permissions.md), [`runtime/persistence-and-security.md`](runtime/persistence-and-security.md), [`runtime/freehand.md`](runtime/freehand.md), and [`known-gaps.md`](known-gaps.md).
+## Internals (recommended reading order)
 
-## Documentation map
+Read in sequence to understand how the workspace fits together:
 
-| Document | Mode | Primary source files |
+1. [`../ARCHITECTURE.md`](../ARCHITECTURE.md) — four-tier DAG, module layout, and execution flow.
+2. [`desktop/protocol-and-theme.md`](desktop/protocol-and-theme.md) — `openagent-protocol` contracts and `openagent-theme` design system.
+3. [`runtime/agent-loop.md`](runtime/agent-loop.md) — shared HTTP/SSE helpers, model discovery, `AgentEvent`, and hooks.
+4. [`runtime/freehand.md`](runtime/freehand.md) — active direct host Freehand harness and editable transcript.
+5. [`runtime/tools-and-permissions.md`](runtime/tools-and-permissions.md) — core built-in tools, extension routing, path containment, and permissions.
+6. [`development/policy.md`](development/policy.md) — workspace trust, capabilities, and policy precedence.
+7. [`runtime/persistence-and-security.md`](runtime/persistence-and-security.md) — `store.json`, OS keychain secrets, context compaction, and git helpers.
+8. [`runtime/services.md`](runtime/services.md) — foundational runtime services (`db`, `billing`, `recovery`, `lease`, `attempt`, `process_service`, `harness`, `terminal`, `review`, `update`, `messages`).
+9. [`extensions/plugins-and-openai-marketplace.md`](extensions/plugins-and-openai-marketplace.md) — unified plugins, `plugins/catalog.json`, and `openai/plugins` sync.
+10. [`extensions/mcp.md`](extensions/mcp.md) — pooled stdio and Streamable HTTP MCP client.
+11. [`extensions/skills-hooks-memory.md`](extensions/skills-hooks-memory.md) — Agent Skills discovery, dynamic `load_skill`, hooks, and `AGENTS.md` memory.
+12. [`desktop/shell-and-wiring.md`](desktop/shell-and-wiring.md) — `OpenAgentShell`, event pumping, extension wiring, and command palette.
+13. [`desktop/feature-crates.md`](desktop/feature-crates.md) — the four Tier 2 feature crates.
+
+## Development, operations, and gaps
+
+- [`../AGENTS.md`](../AGENTS.md) — workspace rules, routing table, and CI summary.
+- [`development/guardrails-and-testing.md`](development/guardrails-and-testing.md) — lints, all 7 guardrail checks, and test strategy.
+- [`development/observability.md`](development/observability.md) — tracing, log redaction, crash reports, and diagnostics export.
+- [`development/benchmarks.md`](development/benchmarks.md) — benchmark baseline harness, regression gate, and desktop smoke script.
+- [`known-gaps.md`](known-gaps.md) — verified discrepancies, unwired features, remaining feasibility spike, and risks.
+
+## Documentation ownership
+
+| Area | Owner doc | Primary code path |
 | --- | --- | --- |
-| [`../README.md`](../README.md) | How-to | Workspace entry point, quick start, commands |
-| [`../AGENTS.md`](../AGENTS.md) | Reference | Contributor and coding-agent rules, routing table |
-| [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | Explanation | Four-tier workspace DAG, file inventory, execution overview |
-| [`../FEATURES.md`](../FEATURES.md) | Reference | Implemented user-facing feature catalog by surface |
-| [`runtime/freehand.md`](runtime/freehand.md) | Reference and explanation | `crates/openagent-runtime/src/freehand.rs` |
-| [`runtime/agent-loop.md`](runtime/agent-loop.md) | Reference | `crates/openagent-runtime/src/agent.rs` (shared HTTP/SSE helpers, hooks) |
-| [`runtime/tools-and-permissions.md`](runtime/tools-and-permissions.md) | Reference | `crates/openagent-runtime/src/tools.rs` |
-| [`runtime/persistence-and-security.md`](runtime/persistence-and-security.md) | Reference | `store.rs`, `secrets.rs`, `context.rs`, `git.rs` |
-| [`extensions/plugins-and-openai-marketplace.md`](extensions/plugins-and-openai-marketplace.md) | Reference | `plugins.rs`, `plugin_catalog.rs`, `openai_plugins.rs`, `plugins/catalog.json` |
-| [`extensions/mcp.md`](extensions/mcp.md) | Reference | `crates/openagent-runtime/src/mcp.rs` |
-| [`extensions/skills-hooks-memory.md`](extensions/skills-hooks-memory.md) | Reference | `skills.rs`, timed hooks in `agent.rs`, memory wiring |
-| [`protocol-and-theme.md`](protocol-and-theme.md) | Reference | `crates/openagent-protocol/`, `crates/openagent-theme/` |
-| [`desktop/shell-and-wiring.md`](desktop/shell-and-wiring.md) | Reference and explanation | `apps/desktop/src/` (`app.rs`, `extensions.rs`, `dialogs/palette.rs`) |
-| [`desktop/feature-crates.md`](desktop/feature-crates.md) | Reference | `features/workspace/`, `chat/`, `inspector/`, `settings/` |
-| [`development/guardrails-and-testing.md`](development/guardrails-and-testing.md) | Reference and how-to | `scripts/guardrails/`, `.github/workflows/ci.yml`, `Cargo.toml`, config files |
-| [`development/observability.md`](development/observability.md) | Reference and how-to | `telemetry.rs`, `secrets.rs`, `apps/desktop/src/lib.rs` |
-| [`development/policy.md`](development/policy.md) | Reference and explanation | `crates/openagent-protocol/src/policy.rs`, `crates/openagent-runtime/src/policy.rs` |
-| [`development/runtime-services.md`](development/runtime-services.md) | Reference | Phases 2, 3, 4, 6, 7, 9 modules: `db.rs`, `billing.rs`, `recovery.rs`, `lease.rs`, `attempt.rs`, `process_service.rs`, `harness.rs`, `terminal.rs`, `review.rs`, `update.rs`, `messages.rs` |
-| [`development/benchmarks.md`](development/benchmarks.md) | Reference and how-to | `crates/openagent-runtime/benches/baseline.rs`, `scripts/bench/gate.mjs`, `scripts/cua-smoke.ps1` |
-| [`known-gaps.md`](known-gaps.md) | Reference | Verified discrepancies, unwired features, and risks |
-| [`audit-and-roadmap.md`](audit-and-roadmap.md) | Explanation and plan | 25-concept architecture audit, competitive comparison, and phased roadmap |
+| Quick start & onboarding | [`../README.md`](../README.md) | `Cargo.toml`, `.env.example` |
+| Contributor & agent rules | [`../AGENTS.md`](../AGENTS.md), [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | `scripts/guardrails/`, `.github/workflows/ci.yml` |
+| Security invariants | [`../SECURITY.md`](../SECURITY.md) | `crates/openagent-sandbox-windows/`, `config/secrets/`, `permission/` |
+| Architecture & DAG | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | `apps/`, `features/`, `crates/`, `plugins/` |
+| Runtime harness & tools | `docs/runtime/*` | `crates/openagent-runtime/src/` |
+| Plugins, MCP, skills | `docs/extensions/*`, [`../plugins/README.md`](../plugins/README.md) | `crates/openagent-runtime/src/{mcp,config}/`, `plugins/` |
+| Protocol, theme & UI | `docs/desktop/*` | `crates/openagent-{protocol,theme}/`, `features/`, `apps/desktop/` |
+| Guardrails, policy, telemetry, perf | `docs/development/*` | `scripts/`, `config/telemetry/`, `permission/policy/`, `benches/` |
+| Open gaps & risks | [`known-gaps.md`](known-gaps.md) | Workspace-wide |
 
-## Moved pages
+## Archived plans and audits (`docs/plans/`)
 
-Earlier single-file docs remain as short redirect pages so existing bookmarks resolve.
+Historical designs and in-progress roadmaps kept for context. When they disagree with active docs above, the active docs and source code win.
 
-- [`runtime-and-tools.md`](runtime-and-tools.md) redirects to `runtime/`.
-- [`mcp-skills-hooks.md`](mcp-skills-hooks.md) redirects to `extensions/`.
-- [`ui-and-protocol.md`](ui-and-protocol.md) redirects to `protocol-and-theme.md` and `desktop/`.
+- [`plans/refactor-plan.md`](plans/refactor-plan.md) — phased remediation plan for the runtime and security hardening.
+- [`plans/audit-and-roadmap.md`](plans/audit-and-roadmap.md) — 25-concept architecture audit and roadmap.
+- [`plans/design-system-plan.md`](plans/design-system-plan.md) — design system implementation plan (tokens, typography, motion).
+- [`plans/design-system-audit.md`](plans/design-system-audit.md) — design system audit against reference apps.
+- [`plans/gateway-implementation-plan.md`](plans/gateway-implementation-plan.md) — managed backend gateway and Bifrost Docker integration plan.
 
-## Structure conventions
+## Conventions
 
-Each document targets one primary Diataxis mode. Facts cite real crate names, file paths, symbol names, and constants from the workspace; file, line, and test counts are computed on demand rather than hardcoded. Where code comments disagree with behavior, the documentation describes the code and logs the discrepancy in [`known-gaps.md`](known-gaps.md).
+Facts cite real crate names, paths, and symbol names. File, line, and test counts are computed on demand rather than hardcoded. Where code and comments disagree, docs describe current behavior and log discrepancies in [`known-gaps.md`](known-gaps.md).

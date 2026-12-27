@@ -1,33 +1,114 @@
 //! Native model discovery across OpenAI/OpenAI-compatible, Anthropic, and Gemini.
 
-use crate::agent::{apply_auth, build_client, normalize_api_base};
-use crate::secrets::redact_secrets;
+use crate::agent::{apply_auth, build_client};
+use crate::gateway::url::{normalize_openai_base, normalize_provider_root};
+use crate::secrets::{redact_secrets, redact_with_values};
 use openagent_protocol::messages::ApiKind;
 use openagent_protocol::{
     AuthHeaderMode, ModelCapabilities, ModelConfig, ModelPricingMeta, ProviderId,
+    ProviderSourceKind,
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::io::Read as _;
+
+pub(crate) const MAX_DISCOVERY_PAGES: usize = 20;
+pub(crate) const MAX_PAGE_TOKEN_BYTES: usize = 4_096;
+pub(crate) const MAX_DISCOVERY_MODELS: usize = 5_000;
+const MAX_DISCOVERY_BODY_BYTES: u64 = 4 * 1024 * 1024;
+
+fn scrub_with_key(text: &str, api_key: Option<&str>) -> String {
+    match api_key.filter(|k| !k.is_empty()) {
+        Some(k) => redact_with_values(text, &[k]),
+        None => redact_secrets(text),
+    }
+}
+
+fn read_bounded_bytes(mut resp: reqwest::blocking::Response, cap: u64) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    resp.by_ref()
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read response body: {e}"))?;
+    if buf.len() as u64 > cap {
+        return Err(format!("Response body exceeded {cap} byte limit"));
+    }
+    Ok(buf)
+}
+
+/// Returns the health probe endpoint for a provider connection mode, if defined.
+pub fn health_endpoint(base_url: &str, source_kind: ProviderSourceKind) -> Option<String> {
+    let url = crate::agent::parse_endpoint_url(base_url).ok()?;
+    let origin = url.origin().ascii_serialization();
+    let path = url.path().trim_end_matches('/');
+    match source_kind {
+        ProviderSourceKind::SelfHostedGateway => {
+            let root = normalize_provider_root(&format!("{origin}{path}"));
+            Some(format!("{root}/health"))
+        }
+        ProviderSourceKind::ManagedBackend => {
+            let clean = format!("{origin}{path}");
+            Some(format!("{}/health", normalize_openai_base(&clean)))
+        }
+        _ => None,
+    }
+}
+
+/// Probes gateway health without following redirects or leaking credentials.
+///
+/// Unauthenticated `SelfHostedGateway` `/health` probes deliberately omit auth
+/// headers so virtual keys are never sent to status endpoints. HTTP `404`/`405`
+/// responses are treated as non-fatal so model discovery can still proceed on
+/// gateways that do not expose `/health`.
+pub fn probe_gateway_health(
+    base_url: &str,
+    source_kind: ProviderSourceKind,
+    api_key: Option<&str>,
+    auth_mode: AuthHeaderMode,
+) -> Result<(), String> {
+    let Some(url) = health_endpoint(base_url, source_kind) else {
+        return Ok(());
+    };
+    let client = build_client(10)?;
+    let req = if source_kind == ProviderSourceKind::SelfHostedGateway {
+        client.get(&url)
+    } else {
+        apply_auth(client.get(&url), api_key, auth_mode, base_url)
+    };
+    let resp = req.send().map_err(|e| {
+        scrub_with_key(
+            &format!("Failed to reach health endpoint {url}: {e}"),
+            api_key,
+        )
+    })?;
+    let status = resp.status();
+    if status.is_success() || matches!(status.as_u16(), 404 | 405) {
+        return Ok(());
+    }
+    let body = read_bounded_bytes(resp, 16 * 1024)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let scrubbed_body = scrub_with_key(&body, api_key);
+    let excerpt: String = scrubbed_body.chars().take(200).collect();
+    Err(format!("Health check failed (HTTP {status}): {excerpt}"))
+}
 
 /// Builds the native discovery endpoint URL and non-secret headers for `api_kind`.
 pub fn discovery_endpoint(base_url: &str, api_kind: ApiKind) -> (String, Vec<(String, String)>) {
-    let trimmed = base_url.trim().trim_end_matches('/');
     match api_kind {
         ApiKind::AnthropicMessages => {
-            let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+            let root = normalize_provider_root(base_url);
             (
                 format!("{root}/v1/models"),
                 vec![("anthropic-version".to_owned(), "2023-06-01".to_owned())],
             )
         }
         ApiKind::GeminiGenerateContent => {
-            let root = trimmed
-                .strip_suffix("/v1beta")
-                .or_else(|| trimmed.strip_suffix("/v1"))
-                .unwrap_or(trimmed);
+            let root = normalize_provider_root(base_url);
             (format!("{root}/v1beta/models"), Vec::new())
         }
         ApiKind::OpenAiChatCompletions | ApiKind::OpenAiResponses => (
-            format!("{}/models", normalize_api_base(base_url)),
+            format!("{}/models", normalize_openai_base(base_url)),
             Vec::new(),
         ),
     }
@@ -48,6 +129,7 @@ pub fn discover_provider_models(
     api_key: Option<&str>,
     auth_mode: AuthHeaderMode,
 ) -> Result<Vec<ModelConfig>, String> {
+    let _ = crate::agent::parse_endpoint_url(base_url)?;
     let client = build_client(25)?;
     let (url, extra_headers) = discovery_endpoint(base_url, api_kind);
     let span = tracing::info_span!(
@@ -58,31 +140,107 @@ pub fn discover_provider_models(
     );
     let _guard = span.enter();
 
-    let mut req = apply_auth(client.get(&url), api_key, auth_mode, base_url);
-    for (k, v) in extra_headers {
-        req = req.header(k, v);
+    let mut all_models = Vec::new();
+    let mut page_token: Option<String> = None;
+    let mut seen_tokens: BTreeSet<String> = BTreeSet::new();
+    let mut exhausted_pages = true;
+    for _page in 0..MAX_DISCOVERY_PAGES {
+        let page_url = match (api_kind, page_token.as_deref()) {
+            (ApiKind::GeminiGenerateContent, Some(tok)) if !tok.is_empty() => {
+                let mut parsed = reqwest::Url::parse(&url).map_err(|_| {
+                    scrub_with_key(&format!("Invalid discovery URL: {url}"), api_key)
+                })?;
+                parsed.query_pairs_mut().append_pair("pageToken", tok);
+                parsed.to_string()
+            }
+            _ => url.clone(),
+        };
+        let mut req = apply_auth(client.get(&page_url), api_key, auth_mode, base_url);
+        for (k, v) in &extra_headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let resp = req
+            .send()
+            .map_err(|e| scrub_with_key(&format!("Failed to reach {url}: {e}"), api_key))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = read_bounded_bytes(resp, 16 * 1024)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let scrubbed_body = scrub_with_key(&body, api_key);
+            let excerpt: String = scrubbed_body.chars().take(240).collect();
+            return Err(format!("HTTP {status}: {excerpt}"));
+        }
+        let bytes = read_bounded_bytes(resp, MAX_DISCOVERY_BODY_BYTES)
+            .map_err(|e| scrub_with_key(&e, api_key))?;
+        let payload: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| scrub_with_key(&format!("Invalid models JSON payload: {e}"), api_key))?;
+        let page_models =
+            parse_models_payload(provider_name, provider_id, api_kind, base_url, &payload);
+        if all_models.len().saturating_add(page_models.len()) > MAX_DISCOVERY_MODELS {
+            tracing::warn!(
+                provider = %provider_name,
+                max_models = MAX_DISCOVERY_MODELS,
+                "Discovery stopped after reaching aggregate model limit"
+            );
+            all_models.extend(
+                page_models
+                    .into_iter()
+                    .take(MAX_DISCOVERY_MODELS - all_models.len()),
+            );
+            exhausted_pages = false;
+            break;
+        }
+        all_models.extend(page_models);
+        if api_kind != ApiKind::GeminiGenerateContent {
+            exhausted_pages = false;
+            break;
+        }
+        let next = payload
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        match next {
+            Some(tok) if tok.len() > MAX_PAGE_TOKEN_BYTES => {
+                tracing::warn!(
+                    provider = %provider_name,
+                    token_len = tok.len(),
+                    "Gemini discovery nextPageToken exceeded limit; stopping pagination"
+                );
+                exhausted_pages = false;
+                break;
+            }
+            Some(tok) => {
+                if !seen_tokens.insert(tok.to_owned()) {
+                    tracing::warn!(
+                        provider = %provider_name,
+                        "Gemini discovery returned cyclic nextPageToken; stopping pagination"
+                    );
+                    exhausted_pages = false;
+                    break;
+                }
+                page_token = Some(tok.to_owned());
+            }
+            None => {
+                exhausted_pages = false;
+                break;
+            }
+        }
     }
-    let resp = req
-        .send()
-        .map_err(|e| redact_secrets(&format!("Failed to reach {url}: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().unwrap_or_default();
-        return Err(redact_secrets(&format!(
-            "HTTP {status}: {}",
-            body.chars().take(240).collect::<String>()
-        )));
+    if exhausted_pages {
+        tracing::warn!(
+            provider = %provider_name,
+            max_pages = MAX_DISCOVERY_PAGES,
+            "Gemini discovery stopped after reaching page limit"
+        );
     }
-    let payload: Value = resp
-        .json()
-        .map_err(|e| format!("Invalid models JSON payload: {e}"))?;
-    Ok(parse_models_payload(
-        provider_name,
-        provider_id,
-        api_kind,
-        base_url,
-        &payload,
-    ))
+    all_models.sort_by(|a, b| {
+        b.is_favorite
+            .cmp(&a.is_favorite)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    all_models.dedup_by(|a, b| a.id == b.id);
+    Ok(all_models)
 }
 
 /// Pure parser turning a provider `/models` JSON payload into [`ModelConfig`] rows.
@@ -112,13 +270,12 @@ fn parse_openai_models(
     provider_name: &str,
     provider_id: &ProviderId,
     api_kind: ApiKind,
-    base_url: &str,
+    _base_url: &str,
     payload: &Value,
 ) -> Vec<ModelConfig> {
     let Some(items) = payload.get("data").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let is_local = base_url.contains("127.0.0.1") || base_url.contains("localhost");
     let mut models = Vec::with_capacity(items.len());
     for item in items {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
@@ -138,9 +295,6 @@ fn parse_openai_models(
             .or_else(|| item.pointer("/top_provider/max_completion_tokens"))
             .and_then(Value::as_u64);
         let mut capabilities = ModelCapabilities::conservative_for(api_kind, id);
-        if is_local && api_kind == ApiKind::OpenAiChatCompletions {
-            capabilities.stream_usage = false;
-        }
         if let Some(mods) = item
             .pointer("/architecture/input_modalities")
             .and_then(Value::as_array)
@@ -149,6 +303,10 @@ fn parse_openai_models(
         }
         if let Some(params) = item.get("supported_parameters").and_then(Value::as_array) {
             capabilities.tools = params.iter().any(|p| p.as_str() == Some("tools"));
+            capabilities.parallel_tool_calls = params
+                .iter()
+                .any(|p| p.as_str() == Some("parallel_tool_calls"));
+            capabilities.stream_usage = params.iter().any(|p| p.as_str() == Some("stream_options"));
             capabilities.reasoning = params
                 .iter()
                 .any(|p| matches!(p.as_str(), Some("reasoning" | "include_reasoning")));
@@ -382,5 +540,182 @@ mod tests {
             ApiKind::GeminiGenerateContent,
         );
         assert_eq!(g, "https://generativelanguage.googleapis.com/v1beta/models");
+    }
+
+    #[test]
+    fn url_normalize_strips_query_fragment_and_handles_v1beta_case_insensitive() {
+        let normalized =
+            crate::agent::normalize_api_base("https://api.openai.com/v1?key=leaked#frag");
+        assert!(
+            !normalized.contains('?') && !normalized.contains('#'),
+            "expected query/fragment stripped, got {normalized}"
+        );
+        let (g, _) = discovery_endpoint(
+            "https://generativelanguage.googleapis.com/V1BETA",
+            ApiKind::GeminiGenerateContent,
+        );
+        assert_eq!(g, "https://generativelanguage.googleapis.com/v1beta/models");
+        let (a, _) = discovery_endpoint(
+            "https://api.anthropic.com/anthropic",
+            ApiKind::AnthropicMessages,
+        );
+        assert_eq!(a, "https://api.anthropic.com/v1/models");
+    }
+
+    #[test]
+    fn discovery_supported_parameters_derives_parallel_tool_calls_and_stream_usage() {
+        let payload = json!({
+            "data": [{
+                "id": "openai/gpt-4o",
+                "name": "GPT-4o",
+                "supported_parameters": ["tools", "temperature"]
+            }]
+        });
+        let models = parse_models_payload(
+            "OpenRouter",
+            &ProviderId::new("prov-or"),
+            ApiKind::OpenAiChatCompletions,
+            "https://openrouter.ai/api/v1",
+            &payload,
+        );
+        assert_eq!(models.len(), 1);
+        assert!(
+            !models[0].capabilities.parallel_tool_calls,
+            "expected parallel_tool_calls=false when absent from supported_parameters"
+        );
+        assert!(
+            !models[0].capabilities.stream_usage,
+            "expected stream_usage=false when stream_options absent from supported_parameters"
+        );
+    }
+
+    #[test]
+    fn localhost_bifrost_models_keep_stream_usage_enabled() {
+        let payload = json!({
+            "data": [
+                { "id": "freepi/deepseek-v4.1-flash", "owned_by": "freepi" }
+            ]
+        });
+        let models = parse_models_payload(
+            "Bifrost (Local)",
+            &ProviderId::new("prov-bf"),
+            ApiKind::OpenAiChatCompletions,
+            "http://127.0.0.1:8080/v1",
+            &payload,
+        );
+        assert_eq!(models.len(), 1);
+        assert!(models[0].capabilities.stream_usage);
+        assert!(crate::agent::is_stream_options_error(
+            400,
+            "unknown field: stream_options"
+        ));
+    }
+
+    #[test]
+    fn health_endpoint_and_probe_respect_source_kind_and_no_redirects() -> Result<(), String> {
+        use openagent_protocol::ProviderSourceKind;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        assert_eq!(
+            health_endpoint(
+                "http://127.0.0.1:8080/v1",
+                ProviderSourceKind::SelfHostedGateway
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8080/health")
+        );
+        assert_eq!(
+            health_endpoint(
+                "http://127.0.0.1:8787/v1",
+                ProviderSourceKind::ManagedBackend
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8787/v1/health")
+        );
+        assert_eq!(
+            health_endpoint("https://api.openai.com/v1", ProviderSourceKind::Byok),
+            None
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let handle = std::thread::spawn(move || {
+            let responses = [
+                (200, r#"{"components":{"db_pings":"ok"},"status":"ok"}"#),
+                (404, r#"{"error":"not found"}"#),
+                (405, r#"{"error":"method not allowed"}"#),
+                (503, r#"{"error":"down"}"#),
+                (302, ""),
+            ];
+            for (idx, (code, body)) in responses.into_iter().enumerate() {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).unwrap_or(0);
+                if idx == 0 {
+                    let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    assert!(
+                        !req.contains("x-bf-vk") && !req.contains("bf-test-secret"),
+                        "SelfHostedGateway /health probe must not send credentials: {req}"
+                    );
+                }
+                let extra = if code == 302 {
+                    "Location: http://127.0.0.1:1/steal\r\n"
+                } else {
+                    ""
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code} TEST\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let base = format!("http://{addr}/v1");
+        assert!(
+            probe_gateway_health(
+                &base,
+                ProviderSourceKind::SelfHostedGateway,
+                Some("bf-test-secret"),
+                AuthHeaderMode::BifrostVirtualKey
+            )
+            .is_ok()
+        );
+        // 404 and 405 on /health are non-fatal so discovery proceeds to /v1/models.
+        for _ in 0..2 {
+            assert!(
+                probe_gateway_health(
+                    &base,
+                    ProviderSourceKind::SelfHostedGateway,
+                    Some("bf-test-secret"),
+                    AuthHeaderMode::BifrostVirtualKey
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            probe_gateway_health(
+                &base,
+                ProviderSourceKind::SelfHostedGateway,
+                Some("bf-test-secret"),
+                AuthHeaderMode::BifrostVirtualKey
+            )
+            .is_err()
+        );
+        let redir_err = probe_gateway_health(
+            &base,
+            ProviderSourceKind::SelfHostedGateway,
+            Some("bf-test-secret"),
+            AuthHeaderMode::BifrostVirtualKey,
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(redir_err.contains("302"));
+        assert!(!redir_err.contains("bf-test-secret"));
+        let _ = handle.join();
+        Ok(())
     }
 }

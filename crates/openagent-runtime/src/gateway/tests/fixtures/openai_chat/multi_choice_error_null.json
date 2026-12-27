@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-multi",
+  "object": "chat.completion",
+  "error": null,
+  "choices": [
+    {
+      "index": 0,
+      "message": { "role": "assistant", "content": "primary choice" },
+      "finish_reason": "stop"
+    },
+    {
+      "index": 1,
+      "message": { "role": "assistant", "content": "secondary must not merge" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 50,
+    "completion_tokens": 12,
+    "prompt_tokens_details": { "cached_tokens": 10 }
+  }
+}

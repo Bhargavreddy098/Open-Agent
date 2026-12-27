@@ -11,7 +11,7 @@ use gpui_kit::{
     relative,
 };
 
-use crate::motion_system::motion_loops_enabled;
+use crate::motion::motion_loops_enabled;
 
 /// Structural shape rendered while a [`Skeleton`] is loading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

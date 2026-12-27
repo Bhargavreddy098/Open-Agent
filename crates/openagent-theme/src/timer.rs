@@ -1,9 +1,9 @@
 //! Live elapsed-time clock and badge that exclude time spent waiting for user approval.
 
 use crate::icons::agent_state_color;
-use crate::motion::pulse_dot;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px,
 };
@@ -131,37 +131,33 @@ impl RenderOnce for ElapsedTimer {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let waiting = matches!(self.state, AgentExecutionState::ToolPendingApproval);
         let working = counts_as_working(self.state);
-        let accent = agent_state_color(self.state, cx);
         let muted_fg = cx.theme().muted_foreground;
+        let fg = if waiting {
+            agent_state_color(self.state, cx)
+        } else {
+            muted_fg
+        };
         let mono = cx.theme().mono_font_family.clone();
-        let text_size = (self.size * 0.78).max(10.0);
+        let text_size = (self.size * 0.85).max(11.0);
         let icon_size = (self.size * 0.85).max(10.0);
         let label = format_elapsed(self.elapsed);
-        let fg = if waiting || working { accent } else { muted_fg };
 
         h_flex()
             .gap_1()
             .items_center()
             .flex_shrink_0()
-            .child(if working {
-                pulse_dot(
-                    "elapsed-timer-dot",
-                    accent,
-                    (self.size * 0.4).max(5.0),
-                    true,
+            .when_some((!working).then_some(()), |row, ()| {
+                row.child(
+                    Icon::new(IconName::Clock)
+                        .size(px(icon_size))
+                        .text_color(fg),
                 )
-                .into_any_element()
-            } else {
-                Icon::new(IconName::Clock)
-                    .size(px(icon_size))
-                    .text_color(fg)
-                    .into_any_element()
             })
             .child(
                 div()
                     .font_family(mono)
                     .text_size(px(text_size))
-                    .font_weight(if waiting || working {
+                    .font_weight(if waiting {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL

@@ -51,7 +51,7 @@ Implemented in `features/settings/src/settings_view.rs` and `features/settings/s
 | --- | --- | --- |
 | General | `General` | `Send on Enter`, `Auto-scroll transcript`, `Max agent steps per turn`, `Extra system prompt instructions`, `FreehandConfig` timeouts/budgets/pricing. |
 | Appearance | `Appearance` | `Light`, `Dark`, `System` (`System` resolves to `Light`). |
-| Providers & Models | `Gateway` | Presets (`Preset: OpenRouter (DeepSeek)`, `Preset: Bifrost Local`), OS-keychain-backed provider keys, `Save & Fetch Models`, saved provider cards, searchable model list (top 80). |
+| Providers & Models | `Gateway` | Read-only managed model card with automatic backend catalog sync, optional direct BYOK provider presets (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `Custom`) with OS-keychain keys, `Save & Fetch Models`, saved provider cards, and searchable model list (top 80). |
 | Permissions | `Permissions` | Default mode pills (`Ask`, `Accept edits`, `Plan`, `Auto`), saved allow rules list, and a Trusted Workspaces list with per-workspace Revoke. |
 | Environment | `Environment` | Resolved host `bash` path, `rg` check, path boundary info, `store.json` path, and active 3 core built-in tools from `builtin_tools()`. |
 | Plugins & MCP | `Mcp` | Unified home for plugins and MCP servers. **Installed & Servers** tab manages local/Git/catalog plugins (embedded MCP `Handshake`, policy pills, encrypted secret inputs, update, enable/disable, remove) alongside standalone custom Stdio and Streamable HTTP MCP servers. **Catalog** tab lists 11 real integration categories with host prerequisite checks. |

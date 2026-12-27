@@ -1,3 +1,9 @@
+[build]
+# Keep the committed target directory portable across Windows, Linux, macOS, and CI.
+# To share one centralized target directory across git worktrees locally, set
+# CARGO_TARGET_DIR (or `[build] target-dir` in user-level ~/.cargo/config.toml).
+target-dir = "target"
+
 [net]
 # Fetch git dependencies with the git CLI's configured credentials.
 git-fetch-with-cli = true

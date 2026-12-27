@@ -3,30 +3,54 @@
 //! Raw hex literals live exclusively in this crate so all feature crates consume
 //! semantic colors via `cx.theme()` as required by the GPUI Kit Coding Guides.
 
+/// Shared component primitives.
+pub mod components;
+/// Bundled font assets and their registration.
+pub mod fonts;
 mod icons;
-mod motion;
-mod motion_system;
+/// Native motion engine and its GPUI wrappers.
+pub mod motion;
 mod reveal;
+/// Development-only typography and component showcase.
+#[cfg(debug_assertions)]
+pub mod showcase;
+/// Development-only interactive motion showcase.
+#[cfg(debug_assertions)]
+#[path = "showcase_motion.rs"]
+pub mod showcase_motion;
 mod skeleton;
 mod timer;
+/// Numeric design tokens: spacing, radius, elevation, border and sizing.
+pub mod tokens;
+/// Numerical type scale and semantic typography roles.
+pub mod typography;
 mod verbs;
+
+pub use components::{
+    Badge, BadgeTone, ButtonVariant, ControlSize, Divider, EmptyState, Field, Keycap, ListRow,
+    Progress, Segmented, SegmentedItem, Spinner, StatusIndicator, StatusTone, TextField, button,
+    dropdown_trigger, focus_ring, hairline_shadow, icon_button, menu_item, menu_surface, panel,
+};
+pub use tokens::*;
+pub use typography::{TypeFamily, TypeRole, TypeStep, TypographyExt};
 
 pub use icons::{
     FileIconTone, agent_state_color, agent_state_icon, file_icon_for, tool_category_icon,
     tool_status_color, tool_status_icon,
 };
 pub use motion::{
-    MotionDiv, PULSE_DURATION, REVEAL_DURATION, agent_state_pill, fade_reveal, fade_reveal_delayed,
-    fade_reveal_staggered, format_duration_ms, format_tokens, live_beacon, motion_div,
-    motion_fade_up, motion_slide_x, motion_spring_in, pulse_dot,
-};
-pub use motion_system::{
-    CINEMATIC_DURATION, COMPONENT_DURATION, EasingPreset, MICRO_DURATION, MotionDuration,
-    MotionPresence, PAGE_DURATION, PANEL_DURATION, PresencePhase, STAGGER_MAX_INDEX, STAGGER_STEP,
-    ambient_animation, duration_ms, ease_emphasized, ease_enter, ease_exit, ease_standard,
-    motion_duration, motion_duration_ms, motion_is_full, motion_is_off, motion_is_reduced,
-    motion_loops_enabled, motion_preference, motion_stagger, motion_stagger_enabled,
-    reveal_animation, set_motion_preference, spring_gentle, spring_precise, spring_snappy,
+    Animator, CAMERA, CINEMATIC_DURATION, COMPONENT_DURATION, Clock, Curve, DRIFT, EasingPreset,
+    ExitState, GLIDE, INSTANT, MAX_DELTA, MICRO_DURATION, MORPH, MotionDiv, MotionDuration,
+    MotionId, MotionKind, MotionPresence, MotionProperty, OwnerId, PAGE_DURATION, PANEL_DURATION,
+    POP, PULSE_DURATION, PresencePhase, Preset, REFLOW, REVEAL_DURATION, ReducedAction, SETTLE,
+    SNAP, STAGGER_MAX_INDEX, STAGGER_STEP, Sample, Shape, Spring, SpringPair, SpringTrack,
+    Transition, active_action, agent_state_pill, ambient_animation, duration_ms, ease_emphasized,
+    ease_enter, ease_exit, ease_standard, fade_reveal, fade_reveal_delayed, fade_reveal_staggered,
+    format_duration_ms, format_tokens, interpolate, live_beacon, motion_div, motion_duration,
+    motion_duration_ms, motion_fade_up, motion_is_full, motion_is_off, motion_is_reduced,
+    motion_loops_enabled, motion_preference, motion_slide_x, motion_spring_in, motion_stagger,
+    motion_stagger_enabled, policy, pulse_dot, reduced_opacity, reveal_animation,
+    set_motion_preference,
 };
 pub use reveal::{REVEAL_CHUNK_FADE, TextReveal, TextRevealState};
 pub use skeleton::{Skeleton, SkeletonShape, skeleton_line_width};
@@ -87,41 +111,6 @@ pub fn openagent_mark(size: gpui_kit::Pixels, color: Hsla) -> gpui_kit::Div {
                 .rounded_full()
                 .border(px(1.25))
                 .border_color(color),
-        )
-}
-
-/// Renders the rounded-square `affectui` brand mark adapting to light and dark themes.
-pub fn affectui_mark(size: gpui_kit::Pixels, cx: &App) -> Div {
-    let dark = is_dark(cx);
-    let bg = if dark {
-        rgb(0xf4_f4_f5)
-    } else {
-        rgb(0x0014_1416)
-    };
-    let fg = if dark {
-        rgb(0x0014_1416)
-    } else {
-        rgb(0xff_ff_ff)
-    };
-    let inner = size * 0.44;
-    let hole = size * 0.20;
-    div()
-        .size(size)
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(size * 0.28)
-        .bg(bg)
-        .child(
-            div()
-                .size(inner)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(fg)
-                .child(div().size(hole).rounded_full().bg(bg)),
         )
 }
 
@@ -217,6 +206,8 @@ pub struct OpenAgentTokens {
     pub smoke: Hsla,
     /// Base workspace canvas surface.
     pub paper: Hsla,
+    /// Elevated card and popover surface.
+    pub elevated: Hsla,
     /// Slightly recessed chrome surface (sidebar, title bar, status bar).
     pub sidebar: Hsla,
     /// Subtle plane shift for elevated cards, code wells, and selections.
@@ -240,43 +231,45 @@ pub struct OpenAgentTokens {
 }
 
 impl OpenAgentTokens {
-    /// Crisp light neutral palette aligned with the Kestrel Studio Stitch design tokens.
+    /// Crisp light neutral palette inspired by Codex and modern desktop coding tools.
     pub fn light() -> Self {
         Self {
-            obsidian: rgb(0x11_18_27).into(),
-            graphite: rgb(0x5f_66_73).into(),
-            smoke: rgb(0x9c_a3_af).into(),
-            paper: rgb(0xff_ff_ff).into(),
-            sidebar: rgb(0xf4_f4_f5).into(),
-            ash: rgb(0xea_ec_ee).into(),
-            hairline: rgb(0xe5_e7_eb).into(),
-            hairline_strong: rgb(0xd1_d5_db).into(),
-            whisper: rgb(0xf3_f4_f6).into(),
-            primary_hover: rgb(0x1b_1b_1e).into(),
-            success: rgb(0x15_80_3d).into(),
-            warning: rgb(0xea_58_0c).into(),
-            danger: rgb(0xba_1a_1a).into(),
-            info: rgb(0x3b_82_f6).into(),
+            obsidian: rgb(0x17_17_17).into(),
+            graphite: rgb(0x4d_4d_4d).into(),
+            smoke: rgb(0x8f_8f_8f).into(),
+            paper: rgb(0xfa_fa_fa).into(),
+            elevated: rgb(0xff_ff_ff).into(),
+            sidebar: rgb(0xfa_fa_fa).into(),
+            ash: rgb(0xf2_f2_f2).into(),
+            hairline: rgb(0xeb_eb_eb).into(),
+            hairline_strong: rgb(0xd4_d4_d4).into(),
+            whisper: rgb(0xf2_f2_f2).into(),
+            primary_hover: rgb(0x38_38_38).into(),
+            success: rgb(0x39_8e_4a).into(),
+            warning: rgb(0xff_99_0a).into(),
+            danger: rgb(0xe5_48_4d).into(),
+            info: rgb(0x00_72_f5).into(),
         }
     }
 
-    /// Deep charcoal dark palette aligned with the Kestrel Studio Stitch dark tokens.
+    /// Deep obsidian dark palette inspired by Codex, Cursor, and Claude Code.
     pub fn dark() -> Self {
         Self {
-            obsidian: rgb(0xe5_e2_e1).into(),
-            graphite: rgb(0x9c_a3_af).into(),
-            smoke: rgb(0x91_90_95).into(),
-            paper: rgb(0x1c_1b_1c).into(),
-            sidebar: rgb(0x14_13_13).into(),
-            ash: rgb(0x35_34_35).into(),
-            hairline: rgb(0x47_46_4b).into(),
-            hairline_strong: rgb(0x63_62_68).into(),
-            whisper: rgb(0x2b_2a_2a).into(),
-            primary_hover: rgb(0xc8_c5_ca).into(),
-            success: rgb(0x4a_de_80).into(),
-            warning: rgb(0xfb_bf_24).into(),
-            danger: rgb(0xff_b4_ab).into(),
-            info: rgb(0x60_a5_fa).into(),
+            obsidian: rgb(0xed_ed_ed).into(),
+            graphite: rgb(0xa1_a1_a1).into(),
+            smoke: rgb(0x6f_6f_6f).into(),
+            paper: rgb(0x0a_0a_0a).into(),
+            elevated: rgb(0x11_11_11).into(),
+            sidebar: rgb(0x0a_0a_0a).into(),
+            ash: rgb(0x1a_1a_1a).into(),
+            hairline: rgb(0x26_26_26).into(),
+            hairline_strong: rgb(0x3a_3a_3a).into(),
+            whisper: rgb(0x1f_1f_1f).into(),
+            primary_hover: rgb(0xd4_d4_d4).into(),
+            success: rgb(0x45_a5_57).into(),
+            warning: rgb(0xff_99_0a).into(),
+            danger: rgb(0xe5_48_4d).into(),
+            info: rgb(0x52_ae_ff).into(),
         }
     }
 }
@@ -295,9 +288,11 @@ pub fn apply_appearance(appearance: ThemeAppearance, cx: &mut App) {
     };
 
     Theme::update(cx, |theme| {
-        theme.font_size = px(13.5);
-        theme.radius = px(8.);
-        theme.radius_lg = px(16.);
+        theme.font_size = crate::typography::BODY.size;
+        theme.font_family = fonts::UI_FAMILY.into();
+        theme.mono_font_family = fonts::MONO_FAMILY.into();
+        theme.radius = crate::tokens::MD;
+        theme.radius_lg = px(12.);
         theme.shadow = true;
 
         theme.colors.background = tokens.paper;
@@ -311,7 +306,7 @@ pub fn apply_appearance(appearance: ThemeAppearance, cx: &mut App) {
         theme.colors.primary_active = tokens.primary_hover;
         theme.colors.primary_foreground = tokens.paper;
         theme.colors.secondary = tokens.ash;
-        theme.colors.secondary_hover = tokens.whisper;
+        theme.colors.secondary_hover = tokens.hairline;
         theme.colors.secondary_active = tokens.ash;
         theme.colors.secondary_foreground = tokens.obsidian;
         theme.colors.accent = tokens.whisper;
@@ -324,7 +319,7 @@ pub fn apply_appearance(appearance: ThemeAppearance, cx: &mut App) {
         theme.colors.sidebar_border = tokens.hairline;
         theme.colors.sidebar_accent = tokens.ash;
         theme.colors.sidebar_accent_foreground = tokens.obsidian;
-        theme.colors.popover = tokens.paper;
+        theme.colors.popover = tokens.elevated;
         theme.colors.popover_foreground = tokens.obsidian;
         theme.colors.table_head = tokens.ash;
         theme.colors.table_head_foreground = tokens.obsidian;
@@ -332,7 +327,7 @@ pub fn apply_appearance(appearance: ThemeAppearance, cx: &mut App) {
         theme.colors.table_row_border = tokens.hairline;
         theme.colors.title_bar = tokens.sidebar;
         theme.colors.title_bar_border = tokens.hairline;
-        theme.colors.ring = tokens.hairline_strong;
+        theme.colors.ring = tokens.info;
         theme.colors.success = tokens.success;
         theme.colors.success_foreground = tokens.paper;
         theme.colors.warning = tokens.warning;
@@ -349,47 +344,79 @@ pub fn is_dark(cx: &App) -> bool {
     cx.theme().mode.is_dark()
 }
 
-/// Returns a subtle elevation shadow suitable for popovers, composers, and modals.
-pub fn subtle_shadow() -> Vec<gpui_kit::BoxShadow> {
-    vec![
-        gpui_kit::BoxShadow {
-            color: rgba(0x00_00_00_08).into(),
-            offset: gpui_kit::point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        gpui_kit::BoxShadow {
-            color: rgba(0x00_00_00_0c).into(),
-            offset: gpui_kit::point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ]
+/// Slightly elevated surface for the floating prompt composer and interactive cards.
+pub fn composer_surface(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgb(0x11_11_11).into()
+    } else {
+        rgb(0xff_ff_ff).into()
+    }
 }
 
-/// Returns a delicate card elevation shadow matching the `affectui` composer and sidebar cards.
-pub fn card_shadow() -> Vec<gpui_kit::BoxShadow> {
-    vec![
-        gpui_kit::BoxShadow {
-            color: rgba(0x00_00_00_06).into(),
-            offset: gpui_kit::point(px(0.), px(2.)),
-            blur_radius: px(8.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        gpui_kit::BoxShadow {
-            color: rgba(0x00_00_00_0a).into(),
-            offset: gpui_kit::point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ]
+/// Elevated card surface used by settings panels and floating controls.
+pub fn card_surface(cx: &App) -> Hsla {
+    composer_surface(cx)
 }
 
-/// Returns a hairline transparent color for invisible borders without layout shift.
-pub fn transparent_color() -> Hsla {
-    rgba(0x00_00_00_00).into()
+/// Quiet recessed surface for code wells, terminal consoles, and diff panes.
+pub fn code_well_surface(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgb(0x0a_0a_0a).into()
+    } else {
+        rgb(0xf2_f2_f2).into()
+    }
+}
+
+/// Subtle header surface for terminal wells, diff headers, and inline strips.
+pub fn well_header_surface(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgb(0x15_15_15).into()
+    } else {
+        rgb(0xf2_f2_f2).into()
+    }
+}
+
+/// Soft green tint for added diff lines tuned for legibility in both themes.
+pub fn diff_add_bg(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgba(0x22_c5_5e_1a).into()
+    } else {
+        rgba(0x16_a3_4a_14).into()
+    }
+}
+
+/// Soft red tint for removed diff lines tuned for legibility in both themes.
+pub fn diff_del_bg(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgba(0xef_44_44_1a).into()
+    } else {
+        rgba(0xdc_26_26_14).into()
+    }
+}
+
+/// Soft green tint for the `+` diff gutter lane.
+pub fn diff_add_gutter_bg(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgba(0x22_c5_5e_2c).into()
+    } else {
+        rgba(0x16_a3_4a_22).into()
+    }
+}
+
+/// Soft red tint for the `-` diff gutter lane.
+pub fn diff_del_gutter_bg(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgba(0xef_44_44_2c).into()
+    } else {
+        rgba(0xdc_26_26_22).into()
+    }
+}
+
+/// Subtle user message bubble surface distinct from the main canvas.
+pub fn user_bubble_surface(cx: &App) -> Hsla {
+    if is_dark(cx) {
+        rgb(0x1a_1a_1a).into()
+    } else {
+        rgb(0xf2_f2_f2).into()
+    }
 }

@@ -33,7 +33,14 @@ pub fn run_native() {
         .run(|cx| {
             let _startup = startup_span(env!("CARGO_PKG_VERSION"));
             gpui_kit::init(cx);
-            apply_appearance(ThemeAppearance::Light, cx);
+            if let Err(error) = openagent_theme::fonts::register_fonts(cx) {
+                eprintln!("bundled font registration failed: {error}");
+            }
+            let appearance = match std::env::var("OPENAGENT_THEME").as_deref() {
+                Ok("dark") => ThemeAppearance::Dark,
+                _ => ThemeAppearance::Light,
+            };
+            apply_appearance(appearance, cx);
 
             // Bind desktop shortcuts before opening the window.
             cx.bind_keys([
@@ -45,14 +52,36 @@ pub fn run_native() {
                 KeyBinding::new("ctrl-n", shell::NewSession, None),
             ]);
 
-            let bounds = Bounds::centered(None, size(px(1440.), px(920.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.), px(640.))),
-                ..ComponentTitleBar::window_options()
+            let make_options = || {
+                let bounds = Bounds::centered(None, size(px(1440.), px(920.)), cx);
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(960.), px(640.))),
+                    ..ComponentTitleBar::window_options()
+                }
             };
 
-            gpui_kit::open_window(options, cx, |window, cx| {
+            if let Ok(showcase) = std::env::var("OPENAGENT_SHOWCASE") {
+                if showcase == "components" {
+                    gpui_kit::open_window(make_options(), cx, move |_window, cx| {
+                        cx.new(|_| openagent_theme::showcase::ComponentShowcase)
+                    })
+                    .detach_and_log_err(cx);
+                } else if showcase == "motion" {
+                    gpui_kit::open_window(make_options(), cx, move |_window, cx| {
+                        cx.new(|_| openagent_theme::showcase_motion::MotionShowcase::default())
+                    })
+                    .detach_and_log_err(cx);
+                } else {
+                    gpui_kit::open_window(make_options(), cx, move |_window, cx| {
+                        cx.new(|_| openagent_theme::showcase::TypographyShowcase)
+                    })
+                    .detach_and_log_err(cx);
+                }
+                return;
+            }
+
+            gpui_kit::open_window(make_options(), cx, |window, cx| {
                 cx.new(|cx| OpenAgentShell::new(window, cx))
             })
             .detach_and_log_err(cx);

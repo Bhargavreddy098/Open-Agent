@@ -1,0 +1,20 @@
+{
+  "error": null,
+  "candidates": [
+    {
+      "index": 0,
+      "content": {
+        "role": "model",
+        "parts": [
+          { "functionCall": { "name": "bash", "args": { "command": "echo ok" } }, "thoughtSignature": "gem_fc_sig" }
+        ]
+      },
+      "finishReason": "STOP"
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 120,
+    "candidatesTokenCount": 18,
+    "thoughtsTokenCount": 22
+  }
+}

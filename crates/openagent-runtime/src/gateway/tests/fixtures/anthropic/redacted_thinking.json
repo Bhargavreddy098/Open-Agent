@@ -1,0 +1,16 @@
+{
+  "id": "msg_redacted_1",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    { "type": "redacted_thinking", "data": "opaque_redacted_payload" },
+    { "type": "text", "text": "Safe summary." }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 30,
+    "cache_read_input_tokens": 50,
+    "cache_creation_input_tokens": 10,
+    "output_tokens": 15
+  }
+}

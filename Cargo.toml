@@ -29,6 +29,12 @@ gpui-kit = "1.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+# Isolated async gateway runtime (Phase 2). `macros` is deliberately omitted: the
+# foundation uses `std::future::poll_fn` for cancellation, so `tokio-macros`
+# must never be pulled into the build. `rt`, `time` and `sync` are the only
+# features the gateway client depends on directly.
+# `tokio/net` is enabled transitively by `reqwest`/`hyper-util` (no extra crate).
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync"] }
 
 # Observability and content hashing (refactor-plan Phase 0)
 tracing = "0.1"
@@ -76,8 +82,7 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 # Structural lints suppressed workspace-wide (Wave 2 cleanup tranche):
-# too_many_lines — giant legacy UI/runtime modules (freehand.rs, app.rs,
-# inspector_view.rs, settings_view.rs, chat_view.rs, …) are monitored by
+# too_many_lines — large UI/runtime modules are monitored by
 # scripts/guardrails/file-size.mjs instead; splitting them is out of scope
 # for a lint cleanup and risks behavior changes.
 too_many_lines = "allow"
@@ -85,3 +90,25 @@ too_many_lines = "allow"
 # boolean flags by design (feature toggles, view flags); converting them to
 # enums is a refactor, not a lint fix.
 struct_excessive_bools = "allow"
+
+# Keep `target/` compact on Windows MSVC (prevents 25-50 GB debug/PDB/incremental bloat).
+# `[profile.test]` inherits these settings automatically.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.build-override]
+debug = 0
+
+# Storage-efficient release profile (inherited by `[profile.bench]`).
+# Keeps default `panic = "unwind"` for crash recovery and FFI safety.
+[profile.release]
+debug = "none"
+lto = "thin"
+strip = "symbols"
+
+[profile.release.build-override]
+debug = 0

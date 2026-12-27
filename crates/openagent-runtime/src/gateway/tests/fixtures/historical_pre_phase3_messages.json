@@ -1,0 +1,33 @@
+[
+  {
+    "id": "m_hist_1",
+    "role": "user",
+    "blocks": [
+      { "type": "text", "text": "Historical prompt before Phase 3" }
+    ]
+  },
+  {
+    "id": "m_hist_2",
+    "role": "assistant",
+    "blocks": [
+      {
+        "type": "tool_call",
+        "id": "call_hist_1",
+        "name": "bash",
+        "arguments": { "command": "whoami" }
+      }
+    ]
+  },
+  {
+    "id": "m_hist_3",
+    "role": "tool",
+    "blocks": [
+      {
+        "type": "tool_result",
+        "toolCallId": "call_hist_1",
+        "content": "user",
+        "isError": false
+      }
+    ]
+  }
+]

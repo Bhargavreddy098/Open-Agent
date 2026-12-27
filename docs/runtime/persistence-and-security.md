@@ -57,7 +57,7 @@ All operations error on invalid paths instead of guessing. Callers own persisten
 
 ### Scoped credentials
 
-- Provider keys use `set_key`, `get_key`, `remove_key`, `has_key`, and `masked_key` with host-based env var fallbacks (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `BIFROST_VIRTUAL_KEY`).
+- Provider keys use `set_key`, `get_key`, `remove_key`, `has_key`, and `masked_key` with host-based env var fallbacks (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`).
 - Plugin and MCP credentials use `scoped_secret_key(scope, owner_id, env_var)` (`plugin:<id>:<ENV>` or `mcp:<id>:<ENV>`) via `set_scoped_secret`, `get_scoped_secret`, `get_scoped_secret_or_env`, `remove_scoped_secret`, `remove_all_scoped_secrets`, `has_scoped_secret_or_env`, `masked_scoped_secret`, and `list_scoped_keys`.
 - `secret_snapshot()` returns a cloned map for immutable cross-thread resolution in MCP probes and Freehand turns.
 
