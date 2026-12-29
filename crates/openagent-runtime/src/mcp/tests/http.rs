@@ -110,14 +110,18 @@ fn streamable_http_supports_json_sse_auth_and_session_id() -> std::io::Result<()
         "http-secret-xyz123".to_owned(),
     );
 
-    let status = probe_mcp_server_with_secrets(&cfg, &secrets);
+    let status = probe_mcp_server_with_secrets(
+        &cfg,
+        &secrets,
+        openagent_protocol::policy::WorkspaceTrust::trusted(0),
+    );
     assert_eq!(status.state, McpConnectionState::Connected);
     assert_eq!(status.tools.len(), 1);
     assert_eq!(status.protocol_version.as_deref(), Some("2025-03-26"));
 
     let pool = McpConnectionPool::new();
     let (res, _) = pool
-        .call_tool_with_secrets(&cfg, "hello", json!({}), &secrets)
+        .call_tool_with_secrets(&cfg, "hello", json!({}), &secrets, None)
         .map_err(io_err)?;
     assert_eq!(res, "sse-ok;sid=true");
     let _ = server.join();

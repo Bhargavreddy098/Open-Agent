@@ -219,6 +219,16 @@ fn build_scoped_command(
 }
 
 #[cfg(target_os = "windows")]
+struct SetDoneGuard<'a>(&'a AtomicBool);
+
+#[cfg(target_os = "windows")]
+impl Drop for SetDoneGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub(super) fn run_with_cancel_relay(
     cancel: Option<&AtomicBool>,
     run: impl FnOnce(Option<Arc<AtomicBool>>) -> Result<openagent_sandbox_windows::ScopedOutput, String>,
@@ -238,8 +248,11 @@ pub(super) fn run_with_cancel_relay(
                     thread::sleep(SANDBOX_CANCEL_POLL_INTERVAL);
                 }
             });
-            let result = run(Some(shared));
-            done.store(true, Ordering::Relaxed);
+            let result = {
+                // Ensure the relay exits before `thread::scope` joins it even if `run` panics.
+                let _done_guard = SetDoneGuard(&done);
+                run(Some(shared))
+            };
             let _ = relay.join();
             result
         })

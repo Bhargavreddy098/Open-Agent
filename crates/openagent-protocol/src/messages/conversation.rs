@@ -141,7 +141,7 @@ pub enum ReplayValidationError {
         tool_call_id: String,
         /// Declared name from the originating [`ToolCallBlock::name`](super::blocks::ToolCallBlock::name).
         expected: String,
-        /// Mismatched `tool_name` carried on the [`ToolResultBlock`](super::blocks::ToolResultBlock).
+        /// Mismatched `tool_name` carried on the [`ToolResultBlock`](super::tool_result::ToolResultBlock).
         actual: String,
     },
     /// A tool call has no matching tool result (enforced by [`validate_replay_strict`]).
@@ -266,6 +266,7 @@ pub fn validate_replay_with_options(
                 ContentBlock::Text(_)
                 | ContentBlock::Image(_)
                 | ContentBlock::Reasoning(_)
+                | ContentBlock::Refusal(_)
                 | ContentBlock::Opaque(_) => {}
             }
         }

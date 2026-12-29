@@ -70,6 +70,7 @@ impl RunUsage {
         self.cached_tokens = self.cached_tokens.saturating_add(child.cached_tokens);
         self.output_tokens = self.output_tokens.saturating_add(child.output_tokens);
         self.cost_usd += child.cost_usd;
+        self.estimated |= child.estimated;
 
         self.subagent_input_tokens = self
             .subagent_input_tokens

@@ -44,7 +44,7 @@ fn malformed_update_plan_and_bash_args_emit_errors_cleanly() -> std::io::Result<
 }
 
 #[test]
-fn multi_tool_turn_http_400_revert_keeps_transcript_valid() -> std::io::Result<()> {
+fn multi_tool_turn_http_400_preserves_valid_transcript_without_rollback() -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
     let transcript_path = session.join("transcript.json");
     let server = MockServer::start(vec![
@@ -60,15 +60,22 @@ fn multi_tool_turn_http_400_revert_keeps_transcript_valid() -> std::io::Result<(
             None,
         )),
         MockResponse::status(400, r#"{"error":"bad transcript payload"}"#),
-        MockResponse::ok(json_final("recovered", None)),
     ])?;
     let cfg = config(server.base_url.clone(), workspace, session);
     let events = run_events(&cfg, &MockExecutor::successful());
-    let _ = server.finish();
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2, "must not rollback and replay");
     let (ok, err, _) = finished_outcome(&events);
-    assert!(ok, "{err:?}");
+    assert!(!ok, "post-tool HTTP 400 must fail without auto-rollback");
+    let err_text = err.unwrap_or_default();
+    assert!(err_text.contains("HTTP 400"), "{err_text}");
+    assert!(err_text.contains("preserved"), "{err_text}");
     let transcript = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
     assert!(validate_transcript(&transcript, None).is_ok());
+    let dumped = transcript.to_string();
+    assert!(dumped.contains("b_call"), "{dumped}");
+    assert!(dumped.contains("p_call"), "{dumped}");
+    assert!(!dumped.contains("Harness revert"), "{dumped}");
     Ok(())
 }
 
@@ -212,7 +219,11 @@ fn subagent_isolation_rollup_and_retry() -> std::io::Result<()> {
         MockResponse::status(500, "transient"),
         MockResponse::ok(
             json!({
-                "choices": [{ "message": { "role": "assistant", "content": "Subagent summary." } }],
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": "Subagent summary." }
+                }],
                 "usage": { "prompt_tokens": 40, "completion_tokens": 10 }
             })
             .to_string(),
@@ -227,6 +238,21 @@ fn subagent_isolation_rollup_and_retry() -> std::io::Result<()> {
     let _ = server.finish();
     let (ok, err, _) = finished_outcome(&events);
     assert!(ok, "{err:?}");
+    let completed_sub = events.iter().find_map(|event| match event {
+        AgentEvent::SubagentUpdate(rec) if rec.status == SubagentStatus::Completed => Some(rec),
+        _ => None,
+    });
+    assert!(
+        completed_sub.is_some_and(|rec| rec.output.as_deref() == Some("Subagent summary.")),
+        "ER-I9: subagent must reach SubagentStatus::Completed with summary; events={events:?}"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SubagentUpdate(rec) if rec.status == SubagentStatus::Failed
+        )),
+        "ER-I9: subagent must not fail silently"
+    );
     let usage = finished_run_usage(&events);
     assert_eq!(usage.subagent_input_tokens, 40);
     assert_eq!(usage.subagent_output_tokens, 10);

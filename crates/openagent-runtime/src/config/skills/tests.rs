@@ -128,3 +128,73 @@ fn bundled_gap_fill_skills_have_valid_frontmatter() {
         );
     }
 }
+
+#[test]
+fn skill_symlink_escape_and_oversized_instructions_rejected() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("openagent-skill-sec-{}", new_id("sec")));
+    let skill_root = base.join("skills");
+    let skill_dir = skill_root.join("big-skill");
+    let outside_dir = base.join("outside");
+    std::fs::create_dir_all(&skill_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&outside_dir).map_err(|e| e.to_string())?;
+    let secret_file = outside_dir.join("secret.txt");
+    std::fs::write(&secret_file, "TOP_SECRET").map_err(|e| e.to_string())?;
+
+    // Oversized SKILL.md (exceeds 256 KiB hard byte cap).
+    let oversized_body = "x".repeat(300 * 1024);
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        format!("---\nname: big-skill\ndescription: too big\n---\n{oversized_body}"),
+    )
+    .map_err(|e| e.to_string())?;
+    let big_info = SkillInfo {
+        id: "big-skill".to_owned(),
+        name: "big-skill".to_owned(),
+        description: "too big".to_owned(),
+        scope: "workspace".to_owned(),
+        path: skill_dir.join("SKILL.md").display().to_string(),
+        enabled: true,
+        active: false,
+        mode: SkillMode::Auto,
+        plugin_id: None,
+        license: None,
+        compatibility: None,
+        metadata: BTreeMap::new(),
+        allowed_tools: Vec::new(),
+        has_scripts: false,
+        has_references: false,
+        has_assets: false,
+    };
+    assert!(
+        read_skill_instructions(&skill_dir.join("SKILL.md"), 1000).is_none(),
+        "oversized SKILL.md must be rejected instead of read unboundedly"
+    );
+    assert!(
+        read_skill_resource(&big_info, None, 1000).is_err(),
+        "oversized SKILL.md resource must be rejected"
+    );
+
+    // Symlink escape inside references/ (only when OS permits creating symlinks).
+    let refs_dir = skill_dir.join("references");
+    std::fs::create_dir_all(&refs_dir).map_err(|e| e.to_string())?;
+    let link_path = refs_dir.join("escape.md");
+    #[cfg(unix)]
+    let link_ok = std::os::unix::fs::symlink(&secret_file, &link_path).is_ok();
+    #[cfg(windows)]
+    let link_ok = std::os::windows::fs::symlink_file(&secret_file, &link_path).is_ok();
+    if link_ok {
+        assert!(
+            read_skill_resource(&big_info, Some("references/escape.md"), 1000).is_err(),
+            "symlink escaping skill directory must be rejected"
+        );
+        assert!(
+            !list_skill_resources(&big_info)
+                .iter()
+                .any(|p| p.ends_with("escape.md")),
+            "list_skill_resources must not advertise symlink escapes"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}

@@ -1,6 +1,8 @@
 //! Portable content blocks and block-local validation errors.
 
 use super::opaque::{CacheControl, OpaqueBlock, OpaqueBlockError};
+pub use super::refusal::RefusalBlock;
+pub use super::tool_result::ToolResultBlock;
 use crate::ids::ToolCallId;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -17,6 +19,12 @@ pub struct TextBlock {
     /// Optional `Gemini` `thoughtSignature` bound to this text part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_signature: Option<String>,
+    /// Optional owning connection identifier for `thought_signature` provenance (`P1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    /// Optional owning model identifier for `thought_signature` provenance (`P1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     /// Optional provider cache-control marker preserved on replay.
     #[serde(
         rename = "cache_control",
@@ -35,9 +43,23 @@ impl TextBlock {
         Self {
             text: text.into(),
             thought_signature: None,
+            connection_id: None,
+            model_id: None,
             cache_control: None,
             extra: BTreeMap::new(),
         }
+    }
+
+    /// Attaches optional connection and model provenance for `thought_signature` (`P1`).
+    #[must_use]
+    pub fn with_signature_provenance(
+        mut self,
+        connection_id: Option<String>,
+        model_id: Option<String>,
+    ) -> Self {
+        self.connection_id = connection_id;
+        self.model_id = model_id;
+        self
     }
 
     /// Validates block-local invariants and rejects conflicting promoted metadata keys.
@@ -49,6 +71,10 @@ impl TextBlock {
                 ("text", "text"),
                 ("thoughtSignature", "thoughtSignature"),
                 ("thought_signature", "thoughtSignature"),
+                ("connectionId", "connectionId"),
+                ("connection_id", "connectionId"),
+                ("modelId", "modelId"),
+                ("model_id", "modelId"),
                 ("cache_control", "cache_control"),
                 ("cacheControl", "cache_control"),
             ],
@@ -63,6 +89,8 @@ impl TextBlock {
                 detail: "thoughtSignature must not be empty or whitespace-only".to_owned(),
             });
         }
+        validate_optional_provenance(self.connection_id.as_deref(), "connectionId")?;
+        validate_optional_provenance(self.model_id.as_deref(), "modelId")?;
         Ok(())
     }
 }
@@ -78,6 +106,8 @@ impl<'de> Deserialize<'de> for TextBlock {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut text: Option<String> = None;
                 let mut thought_signature: Option<Option<String>> = None;
+                let mut connection_id: Option<Option<String>> = None;
+                let mut model_id: Option<Option<String>> = None;
                 let mut cache_control: Option<Option<CacheControl>> = None;
                 let mut extra = BTreeMap::new();
                 while let Some(key) = map.next_key::<String>()? {
@@ -88,10 +118,14 @@ impl<'de> Deserialize<'de> for TextBlock {
                             map.next_value()?,
                             "thoughtSignature",
                         )?,
+                        "connectionId" => {
+                            set_once(&mut connection_id, map.next_value()?, "connectionId")?;
+                        }
+                        "modelId" => set_once(&mut model_id, map.next_value()?, "modelId")?,
                         "cache_control" => {
                             set_once(&mut cache_control, map.next_value()?, "cache_control")?;
                         }
-                        "thought_signature" | "cacheControl" => {
+                        "thought_signature" | "connection_id" | "model_id" | "cacheControl" => {
                             return Err(de::Error::custom(format!(
                                 "conflicting alias key `{key}`; use canonical field name"
                             )));
@@ -109,6 +143,8 @@ impl<'de> Deserialize<'de> for TextBlock {
                 Ok(TextBlock {
                     text,
                     thought_signature: thought_signature.flatten(),
+                    connection_id: connection_id.flatten(),
+                    model_id: model_id.flatten(),
                     cache_control: cache_control.flatten(),
                     extra,
                 })
@@ -231,6 +267,12 @@ pub struct ToolCallBlock {
     /// Optional `Gemini` `thoughtSignature` bound to this `functionCall` part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_signature: Option<String>,
+    /// Optional owning connection identifier for `thought_signature` provenance (`P1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    /// Optional owning model identifier for `thought_signature` provenance (`P1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     /// Optional `OpenAI` Responses item identifier (for example `fc_...`), distinct from `id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
@@ -255,6 +297,8 @@ impl ToolCallBlock {
             arguments,
             raw_arguments: None,
             thought_signature: None,
+            connection_id: None,
+            model_id: None,
             item_id: None,
             cache_control: None,
             extra: BTreeMap::new(),
@@ -273,10 +317,24 @@ impl ToolCallBlock {
             arguments: Value::Null,
             raw_arguments: Some(raw_arguments.into()),
             thought_signature: None,
+            connection_id: None,
+            model_id: None,
             item_id: None,
             cache_control: None,
             extra: BTreeMap::new(),
         }
+    }
+
+    /// Attaches optional connection and model provenance for `thought_signature` (`P1`).
+    #[must_use]
+    pub fn with_signature_provenance(
+        mut self,
+        connection_id: Option<String>,
+        model_id: Option<String>,
+    ) -> Self {
+        self.connection_id = connection_id;
+        self.model_id = model_id;
+        self
     }
 
     /// Validates block-local invariants including `arguments`/`rawArguments` exclusivity.
@@ -296,6 +354,10 @@ impl ToolCallBlock {
                 ("arguments", "arguments"),
                 ("thoughtSignature", "thoughtSignature"),
                 ("thought_signature", "thoughtSignature"),
+                ("connectionId", "connectionId"),
+                ("connection_id", "connectionId"),
+                ("modelId", "modelId"),
+                ("model_id", "modelId"),
                 ("rawArguments", "rawArguments"),
                 ("raw_arguments", "rawArguments"),
                 ("itemId", "itemId"),
@@ -318,6 +380,8 @@ impl ToolCallBlock {
                 detail: "thoughtSignature must not be empty or whitespace-only".to_owned(),
             });
         }
+        validate_optional_provenance(self.connection_id.as_deref(), "connectionId")?;
+        validate_optional_provenance(self.model_id.as_deref(), "modelId")?;
         if self.item_id.as_deref().is_some_and(|s| s.trim().is_empty()) {
             return Err(BlockValidationError::MetadataConflict {
                 field: "itemId",
@@ -342,6 +406,8 @@ impl<'de> Deserialize<'de> for ToolCallBlock {
                 let mut arguments: Option<Value> = None;
                 let mut raw_arguments: Option<Option<String>> = None;
                 let mut thought_signature: Option<Option<String>> = None;
+                let mut connection_id: Option<Option<String>> = None;
+                let mut model_id: Option<Option<String>> = None;
                 let mut item_id: Option<Option<String>> = None;
                 let mut cache_control: Option<Option<CacheControl>> = None;
                 let mut extra = BTreeMap::new();
@@ -358,11 +424,16 @@ impl<'de> Deserialize<'de> for ToolCallBlock {
                             map.next_value()?,
                             "thoughtSignature",
                         )?,
+                        "connectionId" => {
+                            set_once(&mut connection_id, map.next_value()?, "connectionId")?;
+                        }
+                        "modelId" => set_once(&mut model_id, map.next_value()?, "modelId")?,
                         "itemId" => set_once(&mut item_id, map.next_value()?, "itemId")?,
                         "cache_control" => {
                             set_once(&mut cache_control, map.next_value()?, "cache_control")?;
                         }
-                        "raw_arguments" | "thought_signature" | "item_id" | "cacheControl" => {
+                        "raw_arguments" | "thought_signature" | "connection_id" | "model_id"
+                        | "item_id" | "cacheControl" => {
                             return Err(de::Error::custom(format!(
                                 "conflicting alias key `{key}`; use camelCase"
                             )));
@@ -389,6 +460,8 @@ impl<'de> Deserialize<'de> for ToolCallBlock {
                     arguments,
                     raw_arguments,
                     thought_signature: thought_signature.flatten(),
+                    connection_id: connection_id.flatten(),
+                    model_id: model_id.flatten(),
                     item_id: item_id.flatten(),
                     cache_control: cache_control.flatten(),
                     extra,
@@ -396,134 +469,6 @@ impl<'de> Deserialize<'de> for ToolCallBlock {
             }
         }
         deserializer.deserialize_map(ToolCallBlockVisitor)
-    }
-}
-
-/// A tool result block addressed to a prior tool call identifier.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolResultBlock {
-    /// Identifier of the tool call this block answers.
-    pub tool_call_id: ToolCallId,
-    /// Optional declared function name matching the originating [`ToolCallBlock::name`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    /// Result text returned to the model (`String`-only in Phase 3; R4).
-    pub content: String,
-    /// Whether the tool invocation failed.
-    #[serde(default)]
-    pub is_error: bool,
-    /// Optional provider cache-control marker preserved on replay.
-    #[serde(
-        rename = "cache_control",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub cache_control: Option<CacheControl>,
-    /// Unknown block fields preserved verbatim.
-    #[serde(flatten, default)]
-    pub extra: BTreeMap<String, Value>,
-}
-
-impl ToolResultBlock {
-    /// Creates a successful tool result block.
-    pub fn new(tool_call_id: impl Into<ToolCallId>, content: impl Into<String>) -> Self {
-        Self {
-            tool_call_id: tool_call_id.into(),
-            tool_name: None,
-            content: content.into(),
-            is_error: false,
-            cache_control: None,
-            extra: BTreeMap::new(),
-        }
-    }
-
-    /// Validates block-local invariants and rejects conflicting promoted metadata keys.
-    pub fn validate(&self) -> Result<(), BlockValidationError> {
-        validate_cache_control(self.cache_control.as_ref())?;
-        if self.tool_call_id.as_str().trim().is_empty() {
-            return Err(BlockValidationError::EmptyToolResultId);
-        }
-        validate_no_promoted_extra(
-            &self.extra,
-            &[
-                ("toolCallId", "toolCallId"),
-                ("tool_call_id", "toolCallId"),
-                ("toolName", "toolName"),
-                ("tool_name", "toolName"),
-                ("content", "content"),
-                ("isError", "isError"),
-                ("is_error", "isError"),
-                ("cache_control", "cache_control"),
-                ("cacheControl", "cache_control"),
-            ],
-        )?;
-        if self
-            .tool_name
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty())
-        {
-            return Err(BlockValidationError::MetadataConflict {
-                field: "toolName",
-                detail: "toolName must not be empty or whitespace-only".to_owned(),
-            });
-        }
-        Ok(())
-    }
-}
-
-impl<'de> Deserialize<'de> for ToolResultBlock {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ToolResultBlockVisitor;
-        impl<'de> Visitor<'de> for ToolResultBlockVisitor {
-            type Value = ToolResultBlock;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a ToolResultBlock JSON object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut tool_call_id: Option<ToolCallId> = None;
-                let mut tool_name: Option<Option<String>> = None;
-                let mut content: Option<String> = None;
-                let mut is_error: Option<bool> = None;
-                let mut cache_control: Option<Option<CacheControl>> = None;
-                let mut extra = BTreeMap::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "toolCallId" => {
-                            set_once(&mut tool_call_id, map.next_value()?, "toolCallId")?;
-                        }
-                        "toolName" => set_once(&mut tool_name, map.next_value()?, "toolName")?,
-                        "content" => set_once(&mut content, map.next_value()?, "content")?,
-                        "isError" => set_once(&mut is_error, map.next_value()?, "isError")?,
-                        "cache_control" => {
-                            set_once(&mut cache_control, map.next_value()?, "cache_control")?;
-                        }
-                        "tool_name" | "tool_call_id" | "is_error" | "cacheControl" => {
-                            return Err(de::Error::custom(format!(
-                                "conflicting alias key `{key}`; use canonical field name"
-                            )));
-                        }
-                        _ => {
-                            if extra.contains_key(&key) {
-                                return Err(de::Error::custom(format!("duplicate field `{key}`")));
-                            }
-                            let value = map.next_value()?;
-                            extra.insert(key, value);
-                        }
-                    }
-                }
-                Ok(ToolResultBlock {
-                    tool_call_id: tool_call_id
-                        .ok_or_else(|| de::Error::missing_field("toolCallId"))?,
-                    tool_name: tool_name.flatten(),
-                    content: content.ok_or_else(|| de::Error::missing_field("content"))?,
-                    is_error: is_error.unwrap_or(false),
-                    cache_control: cache_control.flatten(),
-                    extra,
-                })
-            }
-        }
-        deserializer.deserialize_map(ToolResultBlockVisitor)
     }
 }
 
@@ -566,6 +511,8 @@ pub enum ContentBlock {
     ToolResult(ToolResultBlock),
     /// Plain reasoning text content.
     Reasoning(ReasoningBlock),
+    /// Provider-neutral model refusal content.
+    Refusal(RefusalBlock),
     /// Provider-bound opaque block preserved verbatim.
     Opaque(OpaqueBlock),
 }
@@ -599,12 +546,17 @@ impl ContentBlock {
             Self::ToolCall(block) => block.validate(),
             Self::ToolResult(block) => block.validate(),
             Self::Reasoning(_) => Ok(()),
+            Self::Refusal(block) => block.validate(),
             Self::Opaque(block) => block.validate().map_err(BlockValidationError::Opaque),
         }
     }
 }
 
-fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T, field: &'static str) -> Result<(), E> {
+pub(super) fn set_once<T, E: de::Error>(
+    slot: &mut Option<T>,
+    value: T,
+    field: &'static str,
+) -> Result<(), E> {
     if slot.is_some() {
         return Err(de::Error::duplicate_field(field));
     }
@@ -612,7 +564,7 @@ fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T, field: &'static str
     Ok(())
 }
 
-fn validate_no_promoted_extra(
+pub(super) fn validate_no_promoted_extra(
     extra: &BTreeMap<String, Value>,
     forbidden: &[(&str, &'static str)],
 ) -> Result<(), BlockValidationError> {
@@ -627,13 +579,26 @@ fn validate_no_promoted_extra(
     Ok(())
 }
 
-fn validate_cache_control(
+pub(super) fn validate_cache_control(
     cache_control: Option<&CacheControl>,
 ) -> Result<(), BlockValidationError> {
     if let Some(marker) = cache_control {
         if marker.cache_type.trim().is_empty() {
             return Err(BlockValidationError::EmptyCacheControlType);
         }
+    }
+    Ok(())
+}
+
+fn validate_optional_provenance(
+    value: Option<&str>,
+    field: &'static str,
+) -> Result<(), BlockValidationError> {
+    if value.is_some_and(|s| s.trim().is_empty()) {
+        return Err(BlockValidationError::MetadataConflict {
+            field,
+            detail: format!("{field} must not be empty or whitespace-only"),
+        });
     }
     Ok(())
 }
@@ -651,6 +616,8 @@ pub enum BlockValidationError {
     EmptyImageField(&'static str),
     /// A cache-control marker has an empty type.
     EmptyCacheControlType,
+    /// A refusal block has empty or whitespace-only refusal text.
+    EmptyRefusal,
     /// Promoted metadata key conflicts with `extra`, is empty, or disagrees with an alias.
     MetadataConflict {
         /// Canonical promoted field name.
@@ -660,6 +627,11 @@ pub enum BlockValidationError {
     },
     /// `ToolCallBlock.arguments` and `raw_arguments` violate exclusivity (`Some(_)` requires `Null`; `None` requires `Object`).
     InvalidToolCallArgumentsState,
+    /// A tool result content array violated structural, MIME, base64, or size limits.
+    InvalidToolResultContent {
+        /// Human-readable error detail (never embeds base64 image payloads).
+        detail: String,
+    },
     /// An opaque block failed provider validation.
     Opaque(OpaqueBlockError),
 }
@@ -672,12 +644,16 @@ impl fmt::Display for BlockValidationError {
             Self::EmptyToolResultId => f.write_str("tool result tool_call_id is empty"),
             Self::EmptyImageField(field) => write!(f, "image source field `{field}` is empty"),
             Self::EmptyCacheControlType => f.write_str("cache control type is empty"),
+            Self::EmptyRefusal => f.write_str("refusal text is empty"),
             Self::MetadataConflict { field, detail } => {
                 write!(f, "metadata conflict on `{field}`: {detail}")
             }
             Self::InvalidToolCallArgumentsState => f.write_str(
                 "tool call must have either object `arguments` without `rawArguments` or null `arguments` with `rawArguments`",
             ),
+            Self::InvalidToolResultContent { detail } => {
+                write!(f, "tool result content invalid: {detail}")
+            }
             Self::Opaque(error) => write!(f, "opaque block invalid: {error}"),
         }
     }

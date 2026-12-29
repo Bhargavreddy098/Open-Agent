@@ -85,16 +85,10 @@ pub(super) fn resolve_secret_var(
         }
     }
     let mcp_key = scoped_secret_key("mcp", &config.id, name);
-    if let Some(val) = secrets.get(&mcp_key).filter(|v| !v.trim().is_empty()) {
-        return Some(val.clone());
-    }
-    if let Some(val) = secrets.get(name).filter(|v| !v.trim().is_empty()) {
-        return Some(val.clone());
-    }
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
+    secrets
+        .get(&mcp_key)
+        .filter(|v| !v.trim().is_empty())
+        .cloned()
 }
 
 pub(super) fn collect_secret_values(

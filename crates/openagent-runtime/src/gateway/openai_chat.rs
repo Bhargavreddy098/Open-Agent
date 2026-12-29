@@ -7,15 +7,19 @@ pub(crate) use decode::{ChatStreamDecoder, decode_completion_json};
 
 use crate::agent::parse_endpoint_url;
 use crate::gateway::alias::ToolAliasMap;
-use crate::gateway::schema::extract_function_tool;
+use crate::gateway::schema::{
+    extract_function_tool, normalize_schema_for_api, validate_openai_strict_schema,
+};
+use crate::gateway::target::{downgrade_multimodal_tool_result, track_turn_image_wire_bytes};
 use crate::gateway::url::normalize_openai_base;
 use crate::gateway::{
     CompileError, CompileOptions, CompiledProviderRequest, ProviderTarget, ReasoningMode,
-    ResponseFormat, ToolChoice,
+    ResponseFormat, ToolChoice, ToolResultRepresentation,
 };
 use openagent_protocol::EffortLevel;
 use openagent_protocol::messages::{
-    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource,
+    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource, OmittedBlock,
+    ToolResultBlock,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +45,41 @@ fn should_use_developer_role(target: &ProviderTarget) -> bool {
         || lower.contains("gpt-5")
 }
 
+#[allow(clippy::too_many_arguments)]
+fn encode_chat_tool_result(
+    tr: &ToolResultBlock,
+    target: &ProviderTarget,
+    options: &CompileOptions,
+    msg_idx: usize,
+    block_idx: usize,
+    turn_image_wire_bytes: &mut usize,
+    omitted_blocks: &mut Vec<OmittedBlock>,
+    representations: &mut Vec<ToolResultRepresentation>,
+) -> Result<Value, CompileError> {
+    track_turn_image_wire_bytes(turn_image_wire_bytes, tr)?;
+    let content = if tr.content.has_images() {
+        downgrade_multimodal_tool_result(
+            tr,
+            ApiKind::OpenAiChatCompletions,
+            target,
+            options,
+            msg_idx,
+            block_idx,
+            "OpenAI Chat Completions does not support image parts inside role: tool messages",
+            omitted_blocks,
+            representations,
+        )?
+    } else {
+        representations.push(ToolResultRepresentation::Complete);
+        tr.content.text_only().into_owned()
+    };
+    Ok(json!({
+        "role": "tool",
+        "tool_call_id": tr.tool_call_id.as_str(),
+        "content": content,
+    }))
+}
+
 /// Checked `OpenAI` Chat Completions request compiler.
 pub(crate) fn compile_request_checked(
     target: &ProviderTarget,
@@ -53,6 +92,9 @@ pub(crate) fn compile_request_checked(
         normalize_openai_base(&target.base_url)
     );
     let mut wire_messages = Vec::with_capacity(messages.len() + 1);
+    let mut omitted_blocks = Vec::new();
+    let mut tool_result_representations = Vec::new();
+    let mut turn_image_wire_bytes = 0usize;
     if !options.system_prompt.trim().is_empty() {
         let sys_role = if should_use_developer_role(target) {
             "developer"
@@ -70,7 +112,7 @@ pub(crate) fn compile_request_checked(
             CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content_parts = Vec::new();
-                for block in &msg.blocks {
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
                     match block {
                         ContentBlock::Text(t) if !t.text.is_empty() => {
                             content_parts.push(json!({ "type": "text", "text": t.text }));
@@ -93,25 +135,47 @@ pub(crate) fn compile_request_checked(
                         }
                         ContentBlock::ToolResult(tr) => {
                             flush_user_parts(&mut content_parts, &mut wire_messages);
-                            wire_messages.push(json!({
-                                "role": "tool",
-                                "tool_call_id": tr.tool_call_id.as_str(),
-                                "content": tr.content,
-                            }));
+                            let tool_msg = encode_chat_tool_result(
+                                tr,
+                                target,
+                                options,
+                                msg_idx,
+                                block_idx,
+                                &mut turn_image_wire_bytes,
+                                &mut omitted_blocks,
+                                &mut tool_result_representations,
+                            )?;
+                            wire_messages.push(tool_msg);
                         }
-                        _ => {}
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(
+                                    msg_idx,
+                                    block_idx,
+                                    target,
+                                    "refusal block omitted: OpenAI Chat Completions only accepts refusal on assistant messages",
+                                ));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 flush_user_parts(&mut content_parts, &mut wire_messages);
             }
             CanonicalRole::Assistant => {
                 let mut text = String::new();
+                let mut refusal_text = String::new();
                 let mut reasoning_text = String::new();
                 let mut reasoning_details = Vec::new();
                 let mut tool_calls = Vec::new();
                 for block in &msg.blocks {
                     match block {
                         ContentBlock::Text(t) => text.push_str(&t.text),
+                        ContentBlock::Refusal(r) => refusal_text.push_str(&r.refusal),
                         ContentBlock::Reasoning(r) => reasoning_text.push_str(&r.text),
                         ContentBlock::Opaque(ob)
                             if ob.api_kind == ApiKind::OpenAiChatCompletions
@@ -149,21 +213,30 @@ pub(crate) fn compile_request_checked(
                                 }
                             }));
                         }
-                        _ => {}
+                        ContentBlock::Image(_)
+                        | ContentBlock::ToolResult(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 // E-02: omit assistant turns emptied after foreign/reasoning omission.
-                if text.is_empty() && tool_calls.is_empty() && reasoning_details.is_empty() {
+                if text.is_empty()
+                    && refusal_text.is_empty()
+                    && tool_calls.is_empty()
+                    && reasoning_details.is_empty()
+                {
                     continue;
                 }
                 let mut obj = json!({
                     "role": "assistant",
-                    "content": if text.is_empty() && !tool_calls.is_empty() {
+                    "content": if text.is_empty() && (!tool_calls.is_empty() || !refusal_text.is_empty()) {
                         Value::Null
                     } else {
                         Value::String(text)
                     },
                 });
+                if !refusal_text.is_empty() {
+                    obj["refusal"] = Value::String(refusal_text);
+                }
                 if !tool_calls.is_empty() {
                     obj["tool_calls"] = Value::Array(tool_calls);
                 }
@@ -178,13 +251,36 @@ pub(crate) fn compile_request_checked(
                 wire_messages.push(obj);
             }
             CanonicalRole::Tool => {
-                for block in &msg.blocks {
-                    if let ContentBlock::ToolResult(tr) = block {
-                        wire_messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": tr.tool_call_id.as_str(),
-                            "content": tr.content,
-                        }));
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
+                    match block {
+                        ContentBlock::ToolResult(tr) => {
+                            let tool_msg = encode_chat_tool_result(
+                                tr,
+                                target,
+                                options,
+                                msg_idx,
+                                block_idx,
+                                &mut turn_image_wire_bytes,
+                                &mut omitted_blocks,
+                                &mut tool_result_representations,
+                            )?;
+                            wire_messages.push(tool_msg);
+                        }
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(
+                                    msg_idx,
+                                    block_idx,
+                                    target,
+                                    "refusal block omitted: OpenAI Chat Completions only accepts refusal on assistant messages",
+                                ));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
             }
@@ -218,13 +314,22 @@ pub(crate) fn compile_request_checked(
                 })?,
                 None => name,
             };
+            let normalized =
+                normalize_schema_for_api(name, &params, ApiKind::OpenAiChatCompletions, false)?;
+            let mut fn_obj = json!({
+                "name": wire_name,
+                "description": desc,
+                "parameters": normalized,
+            });
+            if let Some(strict) = tool.get("function").unwrap_or(tool).get("strict") {
+                if strict.as_bool() == Some(true) {
+                    validate_openai_strict_schema(name, &normalized)?;
+                }
+                fn_obj["strict"] = strict.clone();
+            }
             tools.push(json!({
                 "type": "function",
-                "function": {
-                    "name": wire_name,
-                    "description": desc,
-                    "parameters": params,
-                }
+                "function": fn_obj,
             }));
         }
         body["tools"] = Value::Array(tools);
@@ -260,14 +365,21 @@ pub(crate) fn compile_request_checked(
                 name,
                 schema,
                 strict,
-            } => json!({
-                "type": "json_schema",
-                "json_schema": {
-                    "name": name,
-                    "schema": schema,
-                    "strict": strict,
+            } => {
+                let normalized =
+                    normalize_schema_for_api(name, schema, ApiKind::OpenAiChatCompletions, false)?;
+                if *strict {
+                    validate_openai_strict_schema(name, &normalized)?;
                 }
-            }),
+                json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": name,
+                        "schema": normalized,
+                        "strict": strict,
+                    }
+                })
+            }
         };
     }
     if target.capabilities.supports_temperature
@@ -312,10 +424,27 @@ pub(crate) fn compile_request_checked(
         url,
         headers: Vec::new(),
         body,
-        omitted_blocks: Vec::new(),
+        omitted_blocks,
+        tool_result_representations,
         aliases: std::sync::Arc::default(),
         connection_id: None,
     })
+}
+
+fn refusal_omission(
+    message_index: usize,
+    block_index: usize,
+    target: &ProviderTarget,
+    notice: &str,
+) -> OmittedBlock {
+    OmittedBlock {
+        message_index,
+        block_index,
+        provider_id: target.provider_id.clone(),
+        api_kind: ApiKind::OpenAiChatCompletions,
+        block_type: "refusal".to_owned(),
+        notice: notice.to_owned(),
+    }
 }
 
 fn flush_user_parts(content_parts: &mut Vec<Value>, wire_messages: &mut Vec<Value>) {
@@ -358,6 +487,7 @@ pub fn compile_request(
                 "stream": options.stream,
             }),
             omitted_blocks: Vec::new(),
+            tool_result_representations: Vec::new(),
             aliases: std::sync::Arc::default(),
             connection_id: None,
         }

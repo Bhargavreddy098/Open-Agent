@@ -32,6 +32,10 @@ fn metadata_link_count(_meta: &std::fs::Metadata) -> Option<u64> {
 }
 
 pub(super) fn read_in(dir: &Dir, name: &str) -> Result<Vec<u8>, FsError> {
+    read_in_bounded(dir, name, MAX_READ_BYTES)
+}
+
+pub(super) fn read_in_bounded(dir: &Dir, name: &str, max_bytes: u64) -> Result<Vec<u8>, FsError> {
     let file = dir.open(name).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             FsError::ParentMissing(name.to_owned())
@@ -43,19 +47,15 @@ pub(super) fn read_in(dir: &Dir, name: &str) -> Result<Vec<u8>, FsError> {
     if meta.is_dir() {
         return Err(FsError::IsDirectory(name.to_owned()));
     }
-    if meta.len() > MAX_READ_BYTES {
-        return Err(FsError::TooLarge {
-            limit: MAX_READ_BYTES,
-        });
+    if meta.len() > max_bytes {
+        return Err(FsError::TooLarge { limit: max_bytes });
     }
     let mut bytes = Vec::new();
-    file.take(MAX_READ_BYTES + 1)
+    file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| io_err(&e))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_READ_BYTES {
-        return Err(FsError::TooLarge {
-            limit: MAX_READ_BYTES,
-        });
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(FsError::TooLarge { limit: max_bytes });
     }
     Ok(bytes)
 }
@@ -146,7 +146,10 @@ pub(super) fn write_in(
         let _ = parent.remove_file(&tmp_name);
         return Err(io_err(&err));
     }
-    if let Err(err) = parent.rename(&tmp_name, parent, name) {
+    if let Err(err) = crate::store::retry_windows_rename(
+        || parent.rename(&tmp_name, parent, name),
+        std::thread::sleep,
+    ) {
         let _ = parent.remove_file(&tmp_name);
         return Err(io_err(&err));
     }

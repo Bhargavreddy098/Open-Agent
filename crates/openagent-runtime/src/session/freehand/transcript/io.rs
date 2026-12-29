@@ -27,18 +27,34 @@ pub(crate) fn unix_timestamp_secs() -> u64 {
 
 pub(crate) fn unique_timestamped_backup_path(dir: &Path, prefix: &str) -> PathBuf {
     let ts = unix_timestamp_secs();
-    let candidate = dir.join(format!("{prefix}.{ts}.json"));
-    if !candidate.exists() {
-        return candidate;
+    let mut candidate = dir.join(format!("{prefix}.{ts}.json"));
+    while candidate.exists() {
+        let seq = CORRUPT_BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+        candidate = dir.join(format!("{prefix}.{ts}.{seq}.json"));
     }
-    let seq = CORRUPT_BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("{prefix}.{ts}.{seq}.json"))
+    candidate
 }
 
 pub(crate) fn backup_corrupt_transcript(path: &Path) -> Result<PathBuf, String> {
+    backup_corrupt_transcript_with_rename(
+        path,
+        |src, dst| std::fs::rename(src, dst),
+        std::thread::sleep,
+    )
+}
+
+pub(crate) fn backup_corrupt_transcript_with_rename<R, S>(
+    path: &Path,
+    rename_fn: R,
+    sleep_fn: S,
+) -> Result<PathBuf, String>
+where
+    R: FnMut(&Path, &Path) -> std::io::Result<()>,
+    S: FnMut(std::time::Duration),
+{
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let backup = unique_timestamped_backup_path(dir, "transcript.corrupt");
-    std::fs::copy(path, &backup)
+    crate::store::atomic_copy_file_with_rename(path, &backup, rename_fn, sleep_fn)
         .map_err(|e| format!("Failed to back up corrupt transcript: {e}"))?;
     Ok(backup)
 }
@@ -49,7 +65,7 @@ pub(crate) const TRANSCRIPT_V1_BACKUP_FILE: &str = "transcript.json.v1.bak";
 pub(crate) fn is_transcript_storage_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("transcript") && name.contains(".json"))
+        .is_some_and(|name| matches!(name, "transcript.json" | "transcript.json.bak"))
 }
 
 pub(crate) fn transcript_bundle_id(path: &Path) -> String {
@@ -117,13 +133,14 @@ pub(crate) fn decode_transcript_storage(value: Value, allow_v1: bool) -> Result<
 }
 
 pub(crate) fn atomic_write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let stored = if is_transcript_storage_path(path) {
-        transcript_envelope_for_disk(path, value)
+    if is_transcript_storage_path(path) {
+        let stored = transcript_envelope_for_disk(path, value);
+        let bytes = serde_json::to_vec(&stored).map_err(|e| e.to_string())?;
+        atomic_write_bytes(path, &bytes)
     } else {
-        value.clone()
-    };
-    let text = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
-    atomic_write_bytes(path, text.as_bytes())
+        let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+        atomic_write_bytes(path, text.as_bytes())
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +169,11 @@ pub(crate) fn snapshot_transcript(
     atomic_write_bytes(backup_path, &bytes)
 }
 
+/// Restores `transcript_path` from an explicit backup snapshot.
+///
+/// Retained for explicit user checkpoint restore; automatic post-tool rollback
+/// on provider HTTP 400/422 was retired (`R2`).
+#[allow(dead_code)]
 pub(crate) fn revert_from_backup(
     transcript_path: &Path,
     backup_path: &Path,
@@ -165,4 +187,215 @@ pub(crate) fn revert_from_backup(
     atomic_write_bytes(transcript_path, &bytes)?;
     *transcript = value;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::freehand::persistence::{
+        IncrementalToolCommitter, ToolMessageMetadata, ToolOutcomeKind,
+    };
+    use serde_json::json;
+    use std::time::Instant;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Result<Self, String> {
+            let dir = std::env::temp_dir().join(format!(
+                "oa_tx_io_{}_{}_{label}",
+                std::process::id(),
+                crate::store::new_id("t")
+            ));
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            Ok(Self(dir))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn is_transcript_storage_path_excludes_backup_and_quarantine_files() -> Result<(), String> {
+        assert!(is_transcript_storage_path(Path::new("transcript.json")));
+        assert!(is_transcript_storage_path(Path::new(
+            "/sessions/s1/transcript.json"
+        )));
+        assert!(is_transcript_storage_path(Path::new("transcript.json.bak")));
+        assert!(is_transcript_storage_path(Path::new(
+            "/sessions/s1/transcript.json.bak"
+        )));
+
+        for excluded in [
+            "transcript.pre-compact.1.json",
+            "transcript.corrupt.1.json",
+            "transcript.quarantine.1.json",
+            "transcript.json.v1.bak",
+            "instruction-bundle.json",
+            "store.json",
+        ] {
+            assert!(
+                !is_transcript_storage_path(Path::new(excluded)),
+                "expected {excluded} to be excluded"
+            );
+        }
+
+        // Cross-restart collision avoidance: loop until a non-existent path is found.
+        let dir = TempDirGuard::new("backup_collision")?;
+        let ts = unix_timestamp_secs();
+        let p0 = dir.path().join(format!("transcript.corrupt.{ts}.json"));
+        std::fs::write(&p0, b"existing0").map_err(|e| e.to_string())?;
+        let chosen = unique_timestamped_backup_path(dir.path(), "transcript.corrupt");
+        assert!(
+            !chosen.exists(),
+            "must never return an existing backup path"
+        );
+        std::fs::write(&chosen, b"existing1").map_err(|e| e.to_string())?;
+        let chosen2 = unique_timestamped_backup_path(dir.path(), "transcript.corrupt");
+        assert!(
+            !chosen2.exists() && chosen2 != chosen && chosen2 != p0,
+            "collision loop must skip previously created backup paths"
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
+    #[test]
+    fn corrupt_backup_uses_atomic_temp_and_rename() -> Result<(), String> {
+        let dir = TempDirGuard::new("corrupt_tx_atomic")?;
+        let tx_path = dir.path().join("transcript.json");
+        std::fs::write(&tx_path, b"{corrupt").map_err(|e| e.to_string())?;
+
+        let mut rename_called = false;
+        let err = backup_corrupt_transcript_with_rename(
+            &tx_path,
+            |src, _dst| {
+                rename_called = true;
+                assert!(src.exists(), "expected staged temp file before rename");
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "injected rename failure",
+                ))
+            },
+            |_| {},
+        );
+        assert!(
+            rename_called,
+            "backup_corrupt_transcript must use atomic temp+rename"
+        );
+        assert!(err.is_err(), "injected rename failure must propagate");
+        for entry in std::fs::read_dir(dir.path()).map_err(|e| e.to_string())? {
+            let name = entry
+                .map_err(|e| e.to_string())?
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+            assert!(
+                !name.starts_with("transcript.corrupt."),
+                "partial corrupt transcript backup left behind: {name}"
+            );
+            assert!(!name.ends_with(".tmp"), "leftover temp file found: {name}");
+        }
+        assert_eq!(
+            std::fs::read(&tx_path).map_err(|e| e.to_string())?,
+            b"{corrupt"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn persistence_benchmark_10_tool_batch_and_long_path() -> Result<(), String> {
+        let dir = TempDirGuard::new("bench")?;
+        let (tx_path, _) = transcript_paths(dir.path());
+        let mut transcript = json!([
+            { "role": "user", "content": "run 10 tools" },
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": (0..10).map(|i| json!({
+                    "id": format!("call_{i}"),
+                    "type": "function",
+                    "function": { "name": "bash", "arguments": "{\"cmd\":\"echo hi\"}" }
+                })).collect::<Vec<_>>()
+            }
+        ]);
+        let mut committer = IncrementalToolCommitter::new(0, "bundle-bench".to_owned());
+        committer.persist_transcript(&tx_path, &transcript)?;
+
+        let mut samples_ms: Vec<f64> = Vec::with_capacity(10);
+        for i in 0..10 {
+            let call_id = format!("call_{i}");
+            let content = format!("output payload for tool {i}: {}", "x".repeat(256));
+            let start = Instant::now();
+            committer.commit_tool_result(
+                &tx_path,
+                &mut transcript,
+                &call_id,
+                &content,
+                ToolMessageMetadata {
+                    name: "bash",
+                    is_error: false,
+                    outcome: ToolOutcomeKind::Confirmed,
+                    attempt_id: Some("att_bench"),
+                    run_id: Some("run_bench"),
+                    agent_scope: Some("main"),
+                    logical_turn_id: Some(1),
+                },
+            )?;
+            samples_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples_ms.sort_by(f64::total_cmp);
+        let p50 = samples_ms[samples_ms.len() / 2];
+        let p95_idx = ((samples_ms.len() * 95) / 100).min(samples_ms.len() - 1);
+        let p95 = samples_ms[p95_idx];
+        let raw_bytes = std::fs::read(&tx_path).map_err(|e| e.to_string())?;
+        eprintln!(
+            "[bench] 10-tool incremental commit p50={p50:.2}ms p95={p95:.2}ms bytes={}",
+            raw_bytes.len()
+        );
+        // Active transcripts must be serialized compactly (no pretty-print indentation).
+        let raw_text = std::str::from_utf8(&raw_bytes).map_err(|e| e.to_string())?;
+        assert!(
+            !raw_text.contains("\n  "),
+            "expected compact JSON serialization in persist_transcript"
+        );
+
+        // Long path (> 220 chars, within legacy NTFS MAX_PATH 260 budget).
+        let mut long_dir = dir.path().to_path_buf();
+        while long_dir.join("transcript.json").as_os_str().len() <= 220 {
+            long_dir.push("nested_session_segment");
+        }
+        let long_tx = long_dir.join("transcript.json");
+        let path_len = long_tx.as_os_str().len();
+        assert!(path_len > 220, "expected path length > 220, got {path_len}");
+        let mut long_committer = IncrementalToolCommitter::new(0, "bundle-long".to_owned());
+        long_committer.persist_transcript(&long_tx, &transcript)?;
+        let reloaded = load_transcript_strict(&long_tx)?;
+        assert_eq!(reloaded, transcript);
+        eprintln!("[bench] long path commit succeeded (len={path_len})");
+        Ok(())
+    }
+
+    #[test]
+    fn min6_atomic_write_json_uses_compact_json_for_active_transcript() -> Result<(), String> {
+        let dir = TempDirGuard::new("min6_compact")?;
+        let (tx_path, _) = transcript_paths(dir.path());
+        let transcript = json!([
+            { "role": "user", "content": "hello compact" }
+        ]);
+        atomic_write_json(&tx_path, &transcript)?;
+        let raw = std::fs::read_to_string(&tx_path).map_err(|e| e.to_string())?;
+        assert!(
+            !raw.contains("\n  "),
+            "active transcript written via atomic_write_json must be compact JSON, got:\n{raw}"
+        );
+        Ok(())
+    }
 }

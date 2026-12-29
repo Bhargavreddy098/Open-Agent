@@ -20,8 +20,8 @@ fn parent_cancel_stops_active_subagent_cleanly() -> std::io::Result<()> {
             ))
         }
     })?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_bg = Arc::clone(&cancel);
+    let cancel = CancelHandle::new();
+    let cancel_bg = cancel.clone();
     let child_started = Arc::new(AtomicBool::new(false));
     let child_started_exec = Arc::clone(&child_started);
     let exec = MockExecutor::new(move |_, _, flag| {
@@ -52,7 +52,7 @@ fn parent_cancel_stops_active_subagent_cleanly() -> std::io::Result<()> {
         child_started.load(Ordering::Acquire),
         "subagent never entered bash execution before timeout"
     );
-    cancel.store(true, Ordering::Relaxed);
+    cancel.cancel();
     let _ = handle.join();
     stop.store(true, Ordering::Relaxed);
     let _ = h.join();
@@ -103,12 +103,15 @@ fn freehand_dispatches_load_skill_and_blocks_traversal() -> std::io::Result<()> 
     let exec = MockExecutor::successful();
     let (tx, rx) = std::sync::mpsc::channel();
     let (_ptx, prx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancelHandle::new();
     run_freehand_turn(&cfg, &exec, &tx, &prx, &cancel);
 
     let transcript = std::fs::read_to_string(session.join("transcript.json"))?;
     assert!(transcript.contains("Follow step A then step B."));
-    assert!(transcript.contains("escapes workspace root"));
+    assert!(
+        transcript.contains("Access denied") || transcript.contains("escapes workspace root"),
+        "expected path containment error in transcript: {transcript}"
+    );
     let events: Vec<AgentEvent> = rx.try_iter().collect();
     assert!(events.iter().any(|e| matches!(
         e,
@@ -163,7 +166,7 @@ if (m.method === 'initialize') {
         default_policy: openagent_protocol::ToolApprovalDefault::Ask,
         cached_tools: Vec::new(),
     };
-    let status = crate::mcp::probe_mcp_server(&mcp_cfg);
+    let status = crate::mcp::probe_mcp_server(&mcp_cfg, WorkspaceTrust::trusted(0));
     assert_eq!(status.tools.len(), 1);
 
     let server = MockServer::start(vec![
@@ -194,15 +197,11 @@ if (m.method === 'initialize') {
         ..Default::default()
     });
     let exec = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (ptx, prx) = std::sync::mpsc::channel();
-    let _ = ptx.send(PermissionResponse::new(PermissionDecision::AllowOnce, None));
-    let cancel = Arc::new(AtomicBool::new(false));
-    run_freehand_turn(&cfg, &exec, &tx, &prx, &cancel);
+    let events =
+        run_events_with_decisions(&cfg, &exec, vec![(PermissionDecision::AllowOnce, false)]);
 
     let transcript = std::fs::read_to_string(session.join("transcript.json"))?;
     assert!(transcript.contains("mcp-pong:hi"));
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
     assert!(
         events
             .iter()
@@ -231,19 +230,16 @@ fn session_allow_grants_only_the_approved_command() -> std::io::Result<()> {
     cfg.permission_mode = PermissionMode::Ask;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
     // First prompt (`echo alpha`): Allow session.
     // Second prompt (`echo beta`, a different command): Deny.
-    let _ = perm_tx.send(PermissionResponse::new(
-        PermissionDecision::AllowSession,
-        None,
-    ));
-    let _ = perm_tx.send(PermissionResponse::new(PermissionDecision::Deny, None));
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events = run_events_with_decisions(
+        &cfg,
+        &executor,
+        vec![
+            (PermissionDecision::AllowSession, false),
+            (PermissionDecision::Deny, false),
+        ],
+    );
     let _ = server.finish();
     // Only the first `echo alpha` and the different `echo beta` prompt; the
     // repeated `echo alpha` is covered by the scoped session grant.
@@ -278,7 +274,7 @@ fn persistent_prefix_rule_still_matches_scoped_commands() -> std::io::Result<()>
     let executor = MockExecutor::successful();
     let (tx, rx) = std::sync::mpsc::channel();
     let (_perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancelHandle::new();
     run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
     drop(tx);
     let events: Vec<AgentEvent> = rx.try_iter().collect();
@@ -300,8 +296,10 @@ fn session_grant_covers_matches_scoped_rules_only() {
     args.insert("command".to_owned(), json!("cargo test"));
     let exact = BTreeSet::from(["bash:cargo test".to_owned()]);
     assert!(session_grant_covers(&exact, "bash", &args));
+    // Bash session grants are literal (no `*`-stripping) so commands ending in
+    // `*` can never escalate into prefix wildcards (`HPC-1`).
     let prefix = BTreeSet::from(["bash:cargo*".to_owned()]);
-    assert!(session_grant_covers(&prefix, "bash", &args));
+    assert!(!session_grant_covers(&prefix, "bash", &args));
     // A bare tool name is not a scoped grant (evaluate_permission handles it).
     let bare = BTreeSet::from(["bash".to_owned()]);
     assert!(!session_grant_covers(&bare, "bash", &args));

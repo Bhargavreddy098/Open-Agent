@@ -7,7 +7,7 @@ use crate::gateway::client::{
 };
 use crate::gateway::tests::mock_http::{MockBehavior, MockMilestone, MockServer};
 use openagent_protocol::messages::ApiKind;
-use openagent_protocol::{AuthHeaderMode, BearerToken, ProviderSourceKind};
+use openagent_protocol::{AuthHeaderMode, BearerToken, ProviderId, ProviderSourceKind};
 use serde_json::json;
 use std::time::Duration;
 
@@ -23,6 +23,8 @@ fn reentrant_call_returns_reentrant_error() -> Result<(), Box<dyn std::error::Er
     local_rt.block_on(async {
         let probe_res = client.probe(
             DiscoveryRequest {
+                provider_id: ProviderId::new("prov-reent"),
+                provider_name: "Reentrant".to_owned(),
                 source_kind: ProviderSourceKind::SelfHostedGateway,
                 api_kind: ApiKind::OpenAiChatCompletions,
                 base_url: "http://127.0.0.1:1/v1".to_owned(),
@@ -36,6 +38,8 @@ fn reentrant_call_returns_reentrant_error() -> Result<(), Box<dyn std::error::Er
 
         let discover_res = client.discover(
             DiscoveryRequest {
+                provider_id: ProviderId::new("prov-reent"),
+                provider_name: "Reentrant".to_owned(),
                 source_kind: ProviderSourceKind::SelfHostedGateway,
                 api_kind: ApiKind::OpenAiChatCompletions,
                 base_url: "http://127.0.0.1:1/v1".to_owned(),
@@ -414,6 +418,8 @@ fn probe_never_sends_credentials_and_handles_404_405() -> Result<(), Box<dyn std
     let cancel = CancelToken::new();
     let secret = "bf-probe-secret-never-sent";
     let make_req = || DiscoveryRequest {
+        provider_id: ProviderId::new("prov-probe"),
+        provider_name: "Probe".to_owned(),
         source_kind: ProviderSourceKind::SelfHostedGateway,
         api_kind: ApiKind::OpenAiChatCompletions,
         base_url: mock.base_url(),
@@ -459,6 +465,8 @@ fn probe_byok_returns_unsupported_status_zero() -> Result<(), Box<dyn std::error
     let cancel = CancelToken::new();
     let out = client.probe(
         DiscoveryRequest {
+            provider_id: ProviderId::new("prov-byok"),
+            provider_name: "BYOK".to_owned(),
             source_kind: ProviderSourceKind::Byok,
             api_kind: ApiKind::OpenAiChatCompletions,
             base_url: "https://api.openai.com/v1".to_owned(),
@@ -497,6 +505,8 @@ fn discover_validates_endpoint_and_parses_models() -> Result<(), Box<dyn std::er
 
     let models = client.discover(
         DiscoveryRequest {
+            provider_id: ProviderId::new("prov-disc"),
+            provider_name: "Disc".to_owned(),
             source_kind: ProviderSourceKind::SelfHostedGateway,
             api_kind: ApiKind::OpenAiChatCompletions,
             base_url: mock.base_url(),
@@ -511,6 +521,8 @@ fn discover_validates_endpoint_and_parses_models() -> Result<(), Box<dyn std::er
 
     let bad_endpoint = client.discover(
         DiscoveryRequest {
+            provider_id: ProviderId::new("prov-bad"),
+            provider_name: "Bad".to_owned(),
             source_kind: ProviderSourceKind::SelfHostedGateway,
             api_kind: ApiKind::OpenAiChatCompletions,
             base_url: "http://bifrost.internal.example/v1".to_owned(),
@@ -524,6 +536,8 @@ fn discover_validates_endpoint_and_parses_models() -> Result<(), Box<dyn std::er
 
     let redir = client.discover(
         DiscoveryRequest {
+            provider_id: ProviderId::new("prov-redir"),
+            provider_name: "Redir".to_owned(),
             source_kind: ProviderSourceKind::SelfHostedGateway,
             api_kind: ApiKind::OpenAiChatCompletions,
             base_url: mock.base_url(),

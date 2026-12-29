@@ -293,3 +293,114 @@ fn timeout_terminates_background_grandchild_and_unblocks_pipes() -> Result<(), S
     );
     Ok(())
 }
+
+#[test]
+fn legacy_run_observes_cancel_handle_without_direct_atomic_store() -> Result<(), String> {
+    let dir = test_dir("cancel-handle")?;
+    let marker = "cancel-handle-marker.txt";
+    let policy = policy_for(
+        &dir,
+        HostExecution::Allowed,
+        SandboxRequirement::NotRequired,
+        &baseline_env_names(),
+    )?;
+    let req = request(marker_program(marker), &dir, Duration::from_secs(5), 4096);
+    let cancel = crate::gateway::handle::CancelHandle::new();
+    cancel.cancel();
+    let service = ProcessService::new();
+    let outcome = service
+        .run_with_cancel_handle(&req, &policy, &cancel)
+        .map_err(|error| error.to_string())?;
+    let marker_exists = dir.join(marker).exists();
+    assert!(outcome.cancelled);
+    assert!(!outcome.timed_out);
+    assert!(!marker_exists, "pre-cancelled handle must not spawn child");
+
+    let slow_req = request(slow_program(), &dir, Duration::from_secs(10), 4096);
+    let mid_cancel = crate::gateway::handle::CancelHandle::new();
+    let mid_cancel_bg = mid_cancel.clone();
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        mid_cancel_bg.cancel();
+    });
+    let started = std::time::Instant::now();
+    let mid_outcome = service
+        .run_with_cancel_handle(&slow_req, &policy, &mid_cancel)
+        .map_err(|error| error.to_string())?;
+    let _ = trigger.join();
+    cleanup(&dir);
+    assert!(mid_outcome.cancelled, "expected mid-run cancel outcome");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cancel handle should terminate slow child promptly"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn cancel_relay_unwinds_cleanly_on_panic_under_one_second() -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::time::Instant::now();
+    // Spawn an unjoined helper thread so a deadlocking relay fails via
+    // recv_timeout(2s) instead of hanging the Cargo test runner.
+    std::thread::spawn(move || {
+        let cancel = AtomicBool::new(false);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = super::super::sandbox::run_with_cancel_relay(Some(&cancel), |_shared| {
+                #[allow(clippy::panic)]
+                {
+                    panic!("simulated runner panic inside cancel relay");
+                }
+            });
+        }));
+        let _ = tx.send((caught.is_err(), started.elapsed()));
+    });
+    let (panicked, elapsed) = rx.recv_timeout(Duration::from_secs(2)).map_err(|_| {
+        "run_with_cancel_relay deadlocked on panic (relay did not observe done flag)".to_owned()
+    })?;
+    assert!(panicked, "expected panic from closure to unwind cleanly");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "expected panic unwind in < 1s, took {elapsed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn validate_request_rejects_embedded_nul_in_program_arg_and_cwd() -> Result<(), String> {
+    let dir = test_dir("embedded-nul")?;
+    let policy = policy_for(
+        &dir,
+        HostExecution::Allowed,
+        SandboxRequirement::NotRequired,
+        &baseline_env_names(),
+    )?;
+    let service = ProcessService::new();
+
+    let mut bad_program = request(echo_program("nope"), &dir, Duration::from_secs(5), 4096);
+    bad_program.program = "cmd\0extra".to_owned();
+    let prog_res = service.run(&bad_program, &policy, None);
+
+    let mut bad_arg = request(echo_program("nope"), &dir, Duration::from_secs(5), 4096);
+    bad_arg.args = vec!["/C".to_owned(), "echo ok\0evil".to_owned()];
+    let arg_res = service.run(&bad_arg, &policy, None);
+
+    let mut bad_cwd = request(echo_program("nope"), &dir, Duration::from_secs(5), 4096);
+    bad_cwd.cwd = dir.join("sub\0dir");
+    let cwd_res = service.run(&bad_cwd, &policy, None);
+
+    cleanup(&dir);
+
+    for (label, res) in [("program", prog_res), ("arg", arg_res), ("cwd", cwd_res)] {
+        match res {
+            Err(ProcessError::InvalidRequest { .. }) => {}
+            other => {
+                return Err(format!(
+                    "expected InvalidRequest for embedded NUL in {label}, got {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}

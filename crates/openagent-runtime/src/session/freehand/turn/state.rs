@@ -1,18 +1,21 @@
 use super::{
-    AgentEvent, AgentExecutionState, Arc, AtomicBool, BTreeMap, BTreeSet, BashExecutor, Duration,
-    FreehandTurnConfig, Instant, InstructionBundle, MessageId, Mutex, Path, PermissionResponse,
-    PolicyGeneration, PolicyRequest, Receiver, ResolvedMcpTool, RunLeaseGuard, RunUsage, Sender,
-    SessionUsage, StreamedToolCall, SubagentId, SubagentRecord, UsageInfo, Value, emit_failure,
-    estimate_request_tokens, finalize_active_subagents, send_finished, try_emergency_compact,
+    AgentEvent, AgentExecutionState, AtomicBool, BTreeMap, BTreeSet, BashExecutor, Duration,
+    FreehandTurnConfig, IncrementalToolCommitter, Instant, InstructionBundle, MessageId, Mutex,
+    Path, PermissionResponse, PolicyGeneration, PolicyRequest, Receiver, ResolvedMcpTool,
+    RunLeaseGuard, RunUsage, Sender, SessionUsage, StreamedToolCall, SubagentId, SubagentRecord,
+    UsageInfo, Value, emit_failure, estimate_request_tokens, finalize_active_subagents,
+    send_finished, try_emergency_compact,
 };
+use crate::gateway::handle::CancelHandle;
 
 pub(super) struct TurnRunContext<'a> {
     pub(super) config: &'a FreehandTurnConfig,
     pub(super) executor: &'a dyn BashExecutor,
     pub(super) events: &'a Sender<AgentEvent>,
     pub(super) decisions: &'a Receiver<PermissionResponse>,
-    pub(super) cancel: &'a Arc<AtomicBool>,
-    pub(super) client: &'a reqwest::blocking::Client,
+    pub(super) cancel_handle: &'a CancelHandle,
+    pub(super) cancel: &'a AtomicBool,
+    pub(super) client: Option<&'a reqwest::blocking::Client>,
     pub(super) endpoint: &'a str,
     pub(super) run_id: &'a str,
     pub(super) pinned_generation: PolicyGeneration,
@@ -28,6 +31,10 @@ pub(super) struct TurnRunContext<'a> {
     pub(super) max_retries: u32,
     pub(super) context_limit: u64,
     pub(super) started: Instant,
+    pub(super) run_recovery_budget:
+        Option<&'a Mutex<crate::session::freehand::recovery::budgets::RunRecoveryBudget>>,
+    pub(super) budget_ledger:
+        Option<&'a crate::session::freehand::recovery::budgets::RunBudgetLedger>,
 }
 
 pub(super) struct TurnState {
@@ -38,15 +45,14 @@ pub(super) struct TurnState {
     pub(super) transcript: Value,
     pub(super) turn: u64,
     pub(super) last_batch_tool_ids: Vec<String>,
-    pub(super) last_turn_footer: Option<String>,
-    pub(super) backup_available: bool,
-    pub(super) just_reverted: bool,
     pub(super) stream_options_disabled: bool,
     pub(super) reasoning_content_stripped: bool,
     pub(super) overflow_compact_retried: bool,
     pub(super) emergency_compacted_this_turn: bool,
     pub(super) last_prompt_tokens_if_unmodified: Option<u64>,
     pub(super) transcript_revision: u64,
+    pub(super) logical_turn_id: i64,
+    pub(super) committer: IncrementalToolCommitter,
     pub(super) consecutive_tool_failures: u32,
     pub(super) last_tool_signature: Option<String>,
     pub(super) repeated_tool_calls: u32,
@@ -65,6 +71,7 @@ pub(super) struct StreamAccum {
     pub(super) turn_raw_usage: Option<Value>,
     pub(super) accepted_attempt: u32,
     pub(super) served_provider_override: Option<String>,
+    pub(super) served_connection_id: Option<String>,
     pub(super) served_model_override: Option<String>,
     pub(super) served_pricing_override: Option<openagent_protocol::ModelPricingMeta>,
 }
@@ -83,6 +90,7 @@ impl StreamAccum {
             turn_raw_usage: None,
             accepted_attempt: 0,
             served_provider_override: None,
+            served_connection_id: None,
             served_model_override: None,
             served_pricing_override: None,
         }
@@ -159,22 +167,28 @@ pub(super) fn maybe_emergency_compact(ctx: &TurnRunContext<'_>, state: &mut Turn
         return;
     }
     state.emergency_compacted_this_turn = true;
+    let reason = format!(
+        "context utilization {:.0}% >= {:.0}%",
+        utilization * 100.0,
+        threshold * 100.0
+    );
     if try_emergency_compact(
         ctx.transcript_path,
         ctx.session_dir,
         &mut state.transcript,
         ctx.events,
         ctx.config,
-        &format!(
-            "context utilization {:.0}% >= {:.0}%",
-            utilization * 100.0,
-            threshold * 100.0
-        ),
+        crate::session::freehand::compaction::EmergencyCompactOptions {
+            reason: &reason,
+            cancel: ctx.cancel_handle,
+            preserve_active_batch: true,
+        },
     )
     .is_ok()
     {
         state.last_prompt_tokens_if_unmodified = None;
         state.transcript_revision = state.transcript_revision.saturating_add(1);
+        state.committer.refresh_cache_from_disk(ctx.transcript_path);
     }
 }
 

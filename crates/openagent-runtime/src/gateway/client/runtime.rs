@@ -284,7 +284,7 @@ mod tests {
         let token = rt.cancellation_token();
         let fired = Arc::new(AtomicBool::new(false));
         let waker = Waker::from(Arc::new(PanickingWaker(Arc::clone(&fired))));
-        let mut fut = Box::pin(token.cancelled());
+        let mut fut = std::pin::pin!(token.cancelled());
         assert_eq!(
             fut.as_mut().poll(&mut Context::from_waker(&waker)),
             Poll::Pending

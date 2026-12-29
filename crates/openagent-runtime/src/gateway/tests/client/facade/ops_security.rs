@@ -22,6 +22,8 @@ fn require_credential_and_compiled_url_validated_before_io()
     // Missing credential rejected before I/O.
     let discover_err = client.discover(
         DiscoveryRequest {
+            provider_id: openagent_protocol::ProviderId::new("prov-sec"),
+            provider_name: "Security Test".to_owned(),
             source_kind: ProviderSourceKind::SelfHostedGateway,
             api_kind: ApiKind::OpenAiChatCompletions,
             base_url: mock.base_url(),

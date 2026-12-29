@@ -47,6 +47,7 @@ fn r3_c8_gemini_consecutive_unsigned_and_signed_transitions()
         &resp_two_signed,
         &limits,
         None,
+        None,
         1,
     )?;
     let mut acc = EventAccumulator::new(limits.clone());
@@ -82,8 +83,14 @@ fn r3_c8_gemini_consecutive_unsigned_and_signed_transitions()
             }
         }]
     });
-    let evs2 =
-        crate::gateway::gemini::decode_completion_json(&target, &resp_mixed, &limits, None, 2)?;
+    let evs2 = crate::gateway::gemini::decode_completion_json(
+        &target,
+        &resp_mixed,
+        &limits,
+        None,
+        None,
+        2,
+    )?;
     let mut acc_mixed = EventAccumulator::new(limits);
     for ev in evs2 {
         acc_mixed.push(ev)?;
@@ -128,9 +135,15 @@ fn r3_i7_rejects_whitespace_and_non_string_signatures_and_missing_thinking() {
             }
         }]
     });
-    let evs =
-        crate::gateway::gemini::decode_completion_json(&gem_target, &ws_sig, &limits, None, 1)
-            .unwrap_or_default();
+    let evs = crate::gateway::gemini::decode_completion_json(
+        &gem_target,
+        &ws_sig,
+        &limits,
+        None,
+        None,
+        1,
+    )
+    .unwrap_or_default();
     assert!(
         evs.iter()
             .all(|e| !matches!(e, NormalizedStreamEvent::TextSignature { .. })),
@@ -156,7 +169,8 @@ fn r3_i7_rejects_whitespace_and_non_string_signatures_and_missing_thinking() {
             &anth_target,
             &bad_thinking,
             &limits,
-            None
+            None,
+            None,
         )
         .is_err()
     );
@@ -173,7 +187,8 @@ fn r3_i7_rejects_whitespace_and_non_string_signatures_and_missing_thinking() {
             &anth_target,
             &non_str_sig,
             &limits,
-            None
+            None,
+            None,
         )
         .is_err()
     );
@@ -347,11 +362,15 @@ fn r3_c2_provenance_whitespace_filter_and_fallback_uses_fallback_id()
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target: primary_t,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: Some("primary-A".to_owned()),
             api_key: None,
             pricing: None,
         },
         &[ProviderFallbackTarget {
             target: backup_t,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: Some("backup-B".to_owned()),
             api_key: None,
             pricing: None,
         }],
@@ -397,8 +416,14 @@ fn r3_c3_stack_b_output_blocks_roundtrip_and_two_turn_provenance_check()
             }
         }]
     });
-    let evs =
-        crate::gateway::gemini::decode_completion_json(&gem_target, &payload, &limits, None, 7)?;
+    let evs = crate::gateway::gemini::decode_completion_json(
+        &gem_target,
+        &payload,
+        &limits,
+        None,
+        None,
+        7,
+    )?;
     let mut gem_acc = EventAccumulator::new(limits.clone());
     for ev in evs {
         gem_acc.push(ev)?;
@@ -413,14 +438,28 @@ fn r3_c3_stack_b_output_blocks_roundtrip_and_two_turn_provenance_check()
         },
         { "role": "user", "content": "continue" }
     ]);
-    let conv = openai_messages_to_canonical_for_provider(
+    let mut conv = openai_messages_to_canonical_for_provider(
         persisted.as_array().map_or(&[], Vec::as_slice),
         Some(&ProviderId::new("prov-gem")),
     );
+    // Attach explicit matching P1 provenance for the signed Gemini text parts.
+    for msg in &mut conv.messages {
+        for block in &mut msg.blocks {
+            if let ContentBlock::Text(t) = block
+                && t.thought_signature.is_some()
+            {
+                t.connection_id = Some("conn-gem".to_owned());
+                t.model_id = Some("gemini-2.5-pro".to_owned());
+            }
+        }
+    }
     let compiled = ProviderAdapter::GeminiGenerateContent.compile_checked(
         &gem_target,
         &conv.messages,
-        &CompileOptions::default(),
+        &CompileOptions {
+            connection_id: Some("conn-gem".to_owned()),
+            ..Default::default()
+        },
         None,
     )?;
     assert_eq!(
@@ -518,5 +557,209 @@ fn r3_c3_stack_b_output_blocks_roundtrip_and_two_turn_provenance_check()
         None,
     )?;
     assert_eq!(diff_conn.omitted_blocks.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn imp6_all_four_decode_completion_json_stamp_connection_and_model_provenance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let limits = DecoderLimits::default();
+    let conn = Some("conn-1");
+
+    // 1. OpenAI Chat Completions (reasoning_details)
+    let chat_target = target_for(
+        "prov-chat",
+        ApiKind::OpenAiChatCompletions,
+        "https://api.openai.com/v1",
+        "o3-mini",
+    );
+    let chat_evs = crate::gateway::openai_chat::decode_completion_json(
+        &chat_target,
+        &json!({
+            "id": "chatcmpl-1",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "ok",
+                    "reasoning_details": [{ "type": "reasoning.text", "text": "t" }]
+                }
+            }]
+        }),
+        &limits,
+        None,
+        conn,
+    )?;
+
+    // 2. OpenAI Responses (reasoning item)
+    let resp_target = target_for(
+        "prov-resp",
+        ApiKind::OpenAiResponses,
+        "https://api.openai.com/v1",
+        "gpt-5",
+    );
+    let resp_evs = crate::gateway::openai_responses::decode_completion_json(
+        &resp_target,
+        &json!({
+            "id": "resp-1",
+            "status": "completed",
+            "output": [{
+                "id": "rs_1",
+                "type": "reasoning",
+                "encrypted_content": "enc_xyz",
+                "summary": []
+            }]
+        }),
+        &limits,
+        None,
+        conn,
+    )?;
+
+    // 3. Anthropic Messages (thinking + redacted_thinking)
+    let anth_target = target_for(
+        "prov-anth",
+        ApiKind::AnthropicMessages,
+        "https://api.anthropic.com",
+        "claude-sonnet-4-20250514",
+    );
+    let anth_evs = crate::gateway::anthropic::decode_completion_json(
+        &anth_target,
+        &json!({
+            "id": "msg-1",
+            "type": "message",
+            "role": "assistant",
+            "stop_reason": "end_turn",
+            "content": [
+                { "type": "thinking", "thinking": "t", "signature": "sig_1" },
+                { "type": "redacted_thinking", "data": "enc_anth" }
+            ],
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        }),
+        &limits,
+        None,
+        conn,
+    )?;
+
+    // 4. Gemini GenerateContent (thought part with signature)
+    let gem_target = target_for(
+        "prov-gem",
+        ApiKind::GeminiGenerateContent,
+        "https://generativelanguage.googleapis.com",
+        "gemini-2.5-pro",
+    );
+    let gem_evs = crate::gateway::gemini::decode_completion_json(
+        &gem_target,
+        &json!({
+            "candidates": [{
+                "index": 0,
+                "finishReason": "STOP",
+                "content": {
+                    "role": "model",
+                    "parts": [{ "thought": true, "text": "t", "thoughtSignature": "sig_gem" }]
+                }
+            }]
+        }),
+        &limits,
+        None,
+        conn,
+        42,
+    )?;
+
+    for (label, target, evs) in [
+        ("openai_chat", &chat_target, chat_evs),
+        ("openai_responses", &resp_target, resp_evs),
+        ("anthropic", &anth_target, anth_evs),
+        ("gemini", &gem_target, gem_evs),
+    ] {
+        let opaques: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                NormalizedStreamEvent::OpaqueBlockComplete(ob) => Some(ob),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !opaques.is_empty(),
+            "IMP-6 {label}: expected at least one OpaqueBlockComplete"
+        );
+        for ob in &opaques {
+            assert_eq!(
+                ob.connection_id.as_deref(),
+                Some("conn-1"),
+                "IMP-6 {label}: connection_id must be stamped directly by adapter decoder"
+            );
+            assert_eq!(
+                ob.model_id.as_deref(),
+                Some(target.model_id.as_str()),
+                "IMP-6 {label}: model_id must be stamped directly by adapter decoder"
+            );
+        }
+
+        // Persist -> reload -> replay under same (conn-1, model) succeeds;
+        // mismatched conn or model omits under P1.
+        let persisted = json!([
+            { "role": "user", "content": "hi" },
+            {
+                "role": "assistant",
+                "content": "ok",
+                "canonical_blocks": opaques
+                    .iter()
+                    .map(|ob| ContentBlock::Opaque((*ob).clone()))
+                    .collect::<Vec<_>>()
+            },
+            { "role": "user", "content": "next" }
+        ]);
+        let roundtrip: Vec<Value> = serde_json::from_str(&serde_json::to_string(&persisted)?)?;
+        let reloaded =
+            openai_messages_to_canonical_for_provider(&roundtrip, Some(&target.provider_id));
+        let ok_compiled = ProviderAdapter::for_api_kind(target.api_kind).compile_checked(
+            target,
+            &reloaded.messages,
+            &CompileOptions {
+                connection_id: Some("conn-1".to_owned()),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(
+            ok_compiled.omitted_blocks.len(),
+            0,
+            "IMP-6 {label}: matching provenance must replay with 0 omissions"
+        );
+
+        let bad_conn = ProviderAdapter::for_api_kind(target.api_kind).compile_checked(
+            target,
+            &reloaded.messages,
+            &CompileOptions {
+                connection_id: Some("conn-other".to_owned()),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(
+            bad_conn.omitted_blocks.len(),
+            opaques.len(),
+            "IMP-6 {label}: mismatched connection_id must omit all opaque blocks"
+        );
+
+        let mut other_model_target = target.clone();
+        other_model_target.model_id = "other-model".to_owned();
+        let bad_model = ProviderAdapter::for_api_kind(target.api_kind).compile_checked(
+            &other_model_target,
+            &reloaded.messages,
+            &CompileOptions {
+                connection_id: Some("conn-1".to_owned()),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(
+            bad_model.omitted_blocks.len(),
+            opaques.len(),
+            "IMP-6 {label}: mismatched model_id must omit all opaque blocks"
+        );
+    }
+
     Ok(())
 }

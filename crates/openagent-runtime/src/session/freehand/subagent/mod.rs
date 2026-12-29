@@ -1,18 +1,25 @@
 //! Bounded parallel subagent lifecycle, context types, and wave orchestration.
 
 mod bash;
+mod legacy_call;
 mod request;
 mod runner;
+mod unified_call;
 mod wave;
 
 pub(crate) use self::bash::run_subagent_bash;
+#[cfg(test)]
+pub(crate) use self::request::subagent_tool_definitions_for_mode;
 pub(crate) use self::request::{parse_subagent_message, subagent_tool_call_signature};
 pub(crate) use self::runner::run_bounded_subagent;
 pub(crate) use self::wave::execute_subagent_wave;
 
 use super::config::FreehandTurnConfig;
+use super::recovery::budgets::{RunBudgetLedger, RunRecoveryBudget};
 use super::tools::BashExecutor;
 use crate::agent::AgentEvent;
+use crate::db::SqliteWriterHandle;
+use crate::gateway::handle::CancelHandle;
 use openagent_protocol::policy::PolicyGeneration;
 use openagent_protocol::{
     RunUsage, SessionUsage, SubagentId, SubagentMode, SubagentRecord, SubagentStatus, ToolCallId,
@@ -32,6 +39,7 @@ pub(crate) const SUBAGENT_MAX_REPEATED_CALLS: u32 = 2;
 pub(crate) const SUBAGENT_MAX_CONSECUTIVE_FAILURES: u32 = 3;
 
 pub(crate) struct SubagentInvocation {
+    pub(crate) slot_idx: usize,
     pub(crate) call_id: String,
     pub(crate) tool_id: ToolCallId,
     pub(crate) args_map: BTreeMap<String, Value>,
@@ -57,6 +65,7 @@ pub(crate) struct SubagentExecCtx<'a> {
     pub(crate) session_allowed: &'a BTreeSet<String>,
     pub(crate) executor: &'a dyn BashExecutor,
     pub(crate) events: &'a Sender<AgentEvent>,
+    pub(crate) cancel_handle: &'a CancelHandle,
     pub(crate) cancel: &'a AtomicBool,
     pub(crate) shared_budget: &'a Mutex<SessionUsage>,
     pub(crate) active_subagents: &'a Mutex<BTreeMap<SubagentId, SubagentRecord>>,
@@ -67,6 +76,14 @@ pub(crate) struct SubagentExecCtx<'a> {
     /// Policy generation pinned by the parent run; subagents inherit it so a
     /// revoked run cannot keep executing subagent bash.
     pub(crate) pinned_generation: PolicyGeneration,
+    /// Optional shared `SQLite` writer handle for child attempt claims under `agent_scope = sub_id`.
+    pub(crate) sqlite_store: Option<SqliteWriterHandle>,
+    /// Whether the parent turn already holds the run's exclusive workspace write lease.
+    pub(crate) parent_has_lease: bool,
+    /// Optional shared run recovery budget (supplied in `ExecutionMode::Unified`).
+    pub(crate) run_recovery_budget: Option<&'a Mutex<RunRecoveryBudget>>,
+    /// Optional shared session token budget ledger (supplied in `ExecutionMode::Unified`).
+    pub(crate) budget_ledger: Option<&'a RunBudgetLedger>,
 }
 
 #[allow(clippy::too_many_arguments)]

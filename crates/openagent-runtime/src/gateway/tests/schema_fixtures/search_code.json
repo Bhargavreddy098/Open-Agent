@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "query": { "type": "string", "minLength": 1 },
+    "path_filter": { "type": "string", "pattern": "^[a-zA-Z0-9_./-]+$" },
+    "scope": {
+      "oneOf": [
+        { "type": "string", "enum": ["workspace", "tracked"] },
+        { "type": "null" }
+      ]
+    },
+    "constraints": {
+      "allOf": [
+        { "type": "object", "properties": { "case_sensitive": { "type": "boolean" } } }
+      ]
+    }
+  },
+  "required": ["query"]
+}

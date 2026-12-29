@@ -8,13 +8,16 @@ mod http;
 mod tests;
 
 pub use hooks::{execute_hooks_with_timeout, run_session_start_hooks};
+#[cfg(test)]
+pub(crate) use http::is_context_overflow_error;
 pub use http::{
     ProviderRetryDecision, classify_provider_retry, host_matches_domain, is_loopback_endpoint,
     normalize_api_base, parse_endpoint_url, validate_gateway_endpoint,
 };
 pub(crate) use http::{
-    apply_auth, auth_header, build_client, build_stream_client, is_context_overflow_error,
+    auth_header, auth_header_for_mode_str, build_client, build_stream_client,
     is_stream_options_error, openrouter_extra_headers, retry_delay, sleep_with_cancel,
+    try_apply_auth,
 };
 
 use openagent_protocol::{
@@ -87,6 +90,13 @@ pub enum AgentEvent {
         message_id: MessageId,
         /// Incremental reasoning text delta.
         delta: String,
+    },
+    /// Refusal text emitted by the model for the active assistant message.
+    Refusal {
+        /// Message identifier receiving the refusal text.
+        message_id: MessageId,
+        /// Redacted refusal text.
+        text: String,
     },
     /// Tool call started or updated.
     ToolUpdate {

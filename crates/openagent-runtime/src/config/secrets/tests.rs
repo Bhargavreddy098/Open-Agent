@@ -687,3 +687,258 @@ fn redact_secrets_scrubs_all_multi_cookie_values_and_set_cookie() {
         "lost trailing header: {esc_nl:?}"
     );
 }
+
+#[test]
+fn crit4_pem_containing_literal_redacted_reports_nonzero_and_scrubs() -> Result<(), String> {
+    let pem = format!(
+        "{}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n[REDACTED]\nAgEAAoIBAQCsecretTailBytes9999\n{}",
+        "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----"
+    );
+    let outcome = protect_outbound_text(&pem, &[], false);
+    match outcome {
+        SecretProtectionOutcome::Scrubbed {
+            text,
+            redacted_count,
+        } => {
+            assert!(
+                redacted_count >= 1,
+                "CRIT-4: PEM containing literal [REDACTED] must report redacted_count >= 1, got {redacted_count}"
+            );
+            assert!(
+                !text.contains("BEGIN RSA PRIVATE KEY"),
+                "PEM header leaked: {text}"
+            );
+            assert!(
+                !text.contains("secretTailBytes9999"),
+                "PEM body leaked: {text}"
+            );
+            Ok(())
+        }
+        SecretProtectionOutcome::BlockOutbound { reason } => Err(format!(
+            "unexpected BlockOutbound without crypto meta: {reason}"
+        )),
+    }
+}
+
+#[test]
+fn short_registered_credential_protected_on_outbound_gate_without_breaking_logs()
+-> Result<(), String> {
+    crate::telemetry::register_redaction_value("z7q");
+    crate::telemetry::register_redaction_value("k9x4");
+    crate::telemetry::register_redaction_value("p5w8m");
+
+    // Ordinary prose logs must still skip short values (< 6 chars).
+    assert_eq!(
+        crate::telemetry::redact_for_log("z7q k9x4 p5w8m stays readable"),
+        "z7q k9x4 p5w8m stays readable"
+    );
+
+    // Non-crypto JSON body with no crypto markers still scrubs >=4 char short credential.
+    let plain_body = r#"{"messages":[{"role":"user","content":"my key is p5w8m"}]}"#;
+    match protect_outbound_text(plain_body, &[], true) {
+        SecretProtectionOutcome::Scrubbed {
+            text,
+            redacted_count,
+        } => {
+            assert!(
+                !text.contains("p5w8m") && redacted_count >= 1,
+                "short credential p5w8m escaped outbound gate: {text} (count={redacted_count})"
+            );
+        }
+        SecretProtectionOutcome::BlockOutbound { reason } => {
+            return Err(format!("unexpected BlockOutbound: {reason}"));
+        }
+    }
+
+    // Mixed JSON body with clean crypto meta scrubs 4-char registered secret without mutating signature.
+    let mixed = r#"{"messages":[{"role":"user","content":"k9x4 k9x4z"}],"thoughtSignature":"clean-sig-value"}"#;
+    match protect_outbound_text(mixed, &[], true) {
+        SecretProtectionOutcome::Scrubbed {
+            text,
+            redacted_count,
+        } => {
+            assert!(
+                redacted_count >= 1 && !text.contains("\"k9x4 "),
+                "short credential k9x4 escaped mixed outbound gate: {text}"
+            );
+            assert!(
+                text.contains("k9x4z"),
+                "word-bounded match must not corrupt longer unrelated token k9x4z: {text}"
+            );
+            assert!(
+                text.contains("clean-sig-value"),
+                "clean crypto metadata must stay intact: {text}"
+            );
+        }
+        SecretProtectionOutcome::BlockOutbound { reason } => {
+            return Err(format!("unexpected BlockOutbound on clean sig: {reason}"));
+        }
+    }
+
+    // Short 3-char credential inside crypto metadata must block outbound.
+    let bad_meta_3 = r#"{"thoughtSignature":"sig with z7q inside"}"#;
+    assert!(
+        matches!(
+            protect_outbound_text(bad_meta_3, &[], true),
+            SecretProtectionOutcome::BlockOutbound { .. }
+        ),
+        "expected BlockOutbound for 3-char registered secret inside thoughtSignature"
+    );
+
+    // Exact 2-char extra secret inside crypto metadata must block outbound.
+    let bad_meta_2 = r#"{"thoughtSignature":"q8"}"#;
+    assert!(
+        matches!(
+            protect_outbound_text(bad_meta_2, &["q8".to_owned()], true),
+            SecretProtectionOutcome::BlockOutbound { .. }
+        ),
+        "expected BlockOutbound for exact 2-char secret inside thoughtSignature"
+    );
+    Ok(())
+}
+
+#[test]
+fn imp31_jwt_pgp_aws_and_image_data_url_bypasses() -> Result<(), String> {
+    // 1. JWT with whitespace JSON header `{ "alg": "HS256" }` -> starts with `eyAi`.
+    let jwt_ws = "eyAiYWxnIjogIkhTMjU2IiB9.eyAic3ViIjogInVzZXIiIH0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let out_ws = redact_secrets(&format!("tok={jwt_ws}"));
+    assert!(
+        !out_ws.contains("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"),
+        "JWT with leading JSON whitespace leaked: {out_ws}"
+    );
+
+    // 2. Oversized JWT payload (> 4 KiB).
+    let huge_payload = format!("eyJ{}", "A".repeat(4500));
+    let jwt_big = format!("eyJhbGciOiJIUzI1NiJ9.{huge_payload}.signaturePart12345");
+    let out_big = redact_secrets(&jwt_big);
+    assert!(
+        !out_big.contains("signaturePart12345"),
+        "oversized JWT leaked: len={}",
+        out_big.len()
+    );
+
+    // 3. Unsigned alg:none JWT (`hdr.payload.`).
+    let jwt_none = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.";
+    let out_none = redact_secrets(&format!("auth {jwt_none} end"));
+    assert!(
+        !out_none.contains("eyJzdWIiOiJhZG1pbiJ9"),
+        "unsigned alg:none JWT leaked: {out_none}"
+    );
+
+    // 4. PGP PRIVATE KEY BLOCK.
+    let pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBFtestkeydata1234567890\n-----END PGP PRIVATE KEY BLOCK-----";
+    let out_pgp = redact_secrets(pgp);
+    assert!(
+        !out_pgp.contains("lQOYBFtestkeydata1234567890"),
+        "PGP private key leaked: {out_pgp}"
+    );
+
+    // 5. Unclosed PEM exceeding MAX_PEM_BLOCK_BYTES (16 KiB) with contiguous base64 lines.
+    let mut unclosed = "-----BEGIN PRIVATE KEY-----\n".to_owned();
+    let line = format!("{}\n", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw".repeat(2));
+    while unclosed.len() < 18 * 1024 {
+        unclosed.push_str(&line);
+    }
+    unclosed.push_str("TRAILINGBASE64SECRETKEYMATERIAL9999\nplain prose after blank\n");
+    let out_unclosed = redact_secrets(&unclosed);
+    assert!(
+        !out_unclosed.contains("TRAILINGBASE64SECRETKEYMATERIAL9999"),
+        "unclosed PEM tail past 16 KiB leaked"
+    );
+
+    // 6. AWS ABIA and ACCA prefixes.
+    for prefix in ["AKIA", "ASIA", "ABIA", "ACCA"] {
+        let key = format!("{prefix}IOSFODNN7EXAMPLE");
+        let aws_scrubbed = redact_secrets(&format!("aws={key}"));
+        assert!(
+            !aws_scrubbed.contains(&key),
+            "AWS {prefix} key leaked: {aws_scrubbed}"
+        );
+    }
+
+    // 7. JSON-escaped and URL-encoded registered secrets inside data:image/...;base64,...
+    let secret = "imgsec/tok+val=9999";
+    let json_esc = r"imgsec\/tok+val=9999";
+    let url_upper = "imgsec%2Ftok%2Bval%3D9999";
+    let payload = serde_json::json!({
+        "thoughtSignature": "clean-sig",
+        "image": format!("data:image/png;base64,AAAA{json_esc}BBBB{url_upper}CCCC")
+    })
+    .to_string();
+    match protect_outbound_text(&payload, &[secret.to_owned()], true) {
+        SecretProtectionOutcome::Scrubbed {
+            text,
+            redacted_count,
+        } => {
+            assert!(redacted_count >= 1, "expected image data URL redaction");
+            assert!(
+                !text.contains("imgsec"),
+                "encoded secret leaked inside image data URL: {text}"
+            );
+            Ok(())
+        }
+        SecretProtectionOutcome::BlockOutbound { reason } => {
+            Err(format!("unexpected BlockOutbound: {reason}"))
+        }
+    }
+}
+
+#[test]
+fn f_new_1_jwt_lf_and_tab_headers_redacted() {
+    let lf_jwt = format!(
+        "{}.{}.abcdefgh12345678",
+        "ewoiYWxnIjoiSFMyNTYiLCJ0eXAiOiJKV1QifQ", "ewoic3ViIjoiMTIzNDU2Nzg5MCJ9"
+    );
+    let tab_jwt = format!(
+        "{}.{}.abcdefgh12345678",
+        "ewkiYWxnIjoiSFMyNTYiLCJ0eXAiOiJKV1QifQ", "ewkic3ViIjoiMTIzNDU2Nzg5MCJ9"
+    );
+    let out_lf = redact_secrets(&format!("token={lf_jwt};"));
+    assert!(
+        !out_lf.contains("ewoiYWxnIjoiSFMyNTYi"),
+        "LF-indented JWT leaked: {out_lf}"
+    );
+    let out_tab = redact_secrets(&format!("token={tab_jwt};"));
+    assert!(
+        !out_tab.contains("ewkiYWxnIjoiSFMyNTYi"),
+        "tab-indented JWT leaked: {out_tab}"
+    );
+}
+
+#[test]
+fn f_new_3_short_secret_preserves_json_protocol_enum_keys() -> Result<(), String> {
+    let payload = serde_json::json!({
+        "role": "user",
+        "type": "text",
+        "tool_choice": "auto",
+        "finish_reason": "stop",
+        "name": "tool",
+        "content": "leaked user token with auto stop"
+    })
+    .to_string();
+    let short = vec![
+        "user".to_owned(),
+        "auto".to_owned(),
+        "stop".to_owned(),
+        "tool".to_owned(),
+        "text".to_owned(),
+    ];
+    let SecretProtectionOutcome::Scrubbed { text, .. } =
+        protect_outbound_text(&payload, &short, true)
+    else {
+        return Err("unexpected BlockOutbound for non-crypto payload".to_owned());
+    };
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("invalid scrubbed json: {e}"))?;
+    assert_eq!(parsed["role"], "user");
+    assert_eq!(parsed["type"], "text");
+    assert_eq!(parsed["tool_choice"], "auto");
+    assert_eq!(parsed["finish_reason"], "stop");
+    assert_eq!(parsed["name"], "tool");
+    let content = parsed["content"].as_str().unwrap_or_default();
+    assert!(
+        !content.contains("user") && !content.contains("auto") && !content.contains("stop"),
+        "short secrets leaked into prose content: {content}"
+    );
+    Ok(())
+}

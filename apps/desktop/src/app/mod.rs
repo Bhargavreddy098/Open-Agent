@@ -14,8 +14,10 @@ mod mcp;
 mod palette;
 mod providers;
 mod render;
+mod run_state;
 mod sessions;
 mod settings_wiring;
+mod shutdown;
 mod startup;
 mod status_bar;
 mod sync;
@@ -31,18 +33,24 @@ use openagent_feature_chat::ChatWorkspaceView;
 use openagent_feature_inspector::InspectorViewPanel;
 use openagent_feature_settings::SettingsView;
 use openagent_feature_workspace::SidebarView;
-use openagent_protocol::policy::PolicyGeneration;
 use openagent_protocol::{
-    AgentExecutionState, ChatMessage, ContextMetrics, HookExecutionRecord, McpServerStatus,
-    OpenAiMarketplaceEntry, PermissionDecision, PermissionResponse, PlanStep, PluginCatalogEntry,
-    PrerequisiteStatus, SessionId, SkillInfo, SubagentRecord, WorkspaceId,
+    ChatMessage, ContextMetrics, McpServerStatus, OpenAiMarketplaceEntry, PlanStep,
+    PluginCatalogEntry, PrerequisiteStatus, SessionId, SkillInfo, SubagentRecord, WorkspaceId,
 };
-use openagent_runtime::db::SqliteStore;
-use openagent_runtime::{LocalStore, McpConnectionPool, SecretStore};
-use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use openagent_runtime::db::{SqliteWriter, SqliteWriterHandle};
+use openagent_runtime::{
+    CancelHandle, GatewayRuntimeHandle, LocalStore, McpConnectionPool, SecretStore,
+};
+use run_state::RunCoordinator;
+use shutdown::{
+    ShutdownConfig, ShutdownResources, StoreWriter, execute_ordered_shutdown,
+    retain_sqlite_writer_on_timeout,
+};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 actions!(
     openagent,
@@ -61,6 +69,7 @@ const AUTOMATION_TIMEOUT_SECS: u64 = 600;
 const AUTOMATION_OUTPUT_CAP_BYTES: usize = 256 * 1024;
 const AUTOMATION_NOTICE_MAX_CHARS: usize = 140;
 const AUTOMATION_SUMMARY_MAX_CHARS: usize = 2_000;
+const WORKER_DONE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveScreen {
@@ -68,11 +77,21 @@ enum ActiveScreen {
     Settings,
 }
 
+struct BackgroundJob {
+    cancel: CancelHandle,
+    done: Receiver<()>,
+}
+
 /// Root workspace view coordinating the title bar, sidebar, chat canvas,
 /// right inspector hub, settings screen, and local agent runtime.
 pub struct OpenAgentShell {
     pub(crate) store: LocalStore,
-    sqlite_store: Option<Arc<Mutex<SqliteStore>>>,
+    sqlite_writer: Option<Arc<Mutex<Option<SqliteWriter>>>>,
+    sqlite_store: Option<SqliteWriterHandle>,
+    sqlite_mutating_blocked: Option<String>,
+    gateway_handle: Option<GatewayRuntimeHandle>,
+    store_writer: StoreWriter,
+    pub(crate) shutting_down: AtomicBool,
     boot_id: String,
     pub(crate) secrets: SecretStore,
     rg_available: bool,
@@ -81,7 +100,7 @@ pub struct OpenAgentShell {
     sidebar_open: bool,
     inspector_open: bool,
     active_workspace_id: Option<WorkspaceId>,
-    active_session_id: Option<SessionId>,
+    pub(crate) active_session_id: Option<SessionId>,
     active_workspace_name: String,
     active_branch: Option<String>,
     changed_files: usize,
@@ -94,17 +113,18 @@ pub struct OpenAgentShell {
     pub(crate) catalog_entries: Vec<PluginCatalogEntry>,
     pub(crate) openai_marketplace_entries: Vec<OpenAiMarketplaceEntry>,
     pub(crate) plugin_prereqs: std::collections::BTreeMap<String, PrerequisiteStatus>,
-    pub(crate) recent_hooks: Vec<HookExecutionRecord>,
-    execution_state: AgentExecutionState,
     context_metrics: ContextMetrics,
     store_notice: Option<(String, bool)>,
     palette_open: bool,
-    session_allowed_tools: BTreeSet<String>,
-    streaming: bool,
-    cancel_flag: Option<Arc<AtomicBool>>,
-    permission_tx: Option<Sender<PermissionResponse>>,
-    live_policy_generation: Arc<AtomicU64>,
-    pending_permission_generation: Option<PolicyGeneration>,
+    pub(crate) run_coord: RunCoordinator,
+    background_jobs: Vec<BackgroundJob>,
+    cached_write_lease_owner: Option<String>,
+    cached_write_lease_ws: Option<String>,
+    lease_refresh_in_flight: bool,
+    cached_transcript_raw: Option<(SessionId, Option<String>)>,
+    transcript_refresh_in_flight: Option<SessionId>,
+    cached_workspace_instructions: Option<(PathBuf, Option<String>)>,
+    instructions_refresh_in_flight: Option<PathBuf>,
     sidebar: Entity<SidebarView>,
     chat: Entity<ChatWorkspaceView>,
     inspector: Entity<InspectorViewPanel>,
@@ -112,17 +132,47 @@ pub struct OpenAgentShell {
     palette: Entity<CommandPaletteView>,
 }
 
+impl OpenAgentShell {
+    pub(super) fn register_background_job(&mut self) -> (CancelHandle, Sender<()>) {
+        self.background_jobs
+            .retain(|job| matches!(job.done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let cancel = CancelHandle::new();
+        let (done_tx, done_rx) = mpsc::channel();
+        self.background_jobs.push(BackgroundJob {
+            cancel: cancel.clone(),
+            done: done_rx,
+        });
+        (cancel, done_tx)
+    }
+
+    pub(crate) fn ordered_shutdown(&mut self) {
+        let session_workers = self.run_coord.drain_all_workers();
+        let in_flight_waits = self.run_coord.drain_in_flight_waits();
+        let background_jobs = std::mem::take(&mut self.background_jobs);
+        let report = execute_ordered_shutdown(
+            ShutdownResources {
+                shutting_down: &self.shutting_down,
+                active_run: self.run_coord.active_run.as_mut(),
+                pending_permission_request: &mut self.run_coord.pending_permission_request,
+                active_bridge: self.run_coord.active_bridge.as_ref(),
+                session_workers,
+                in_flight_waits,
+                background_jobs,
+                mcp_pool: &self.mcp_pool,
+                store_writer: &self.store_writer,
+                sqlite_writer: self.sqlite_writer.as_ref(),
+                gateway_handle: self.gateway_handle.as_ref(),
+            },
+            ShutdownConfig::default(),
+        );
+        if let Some(retained) = report.retained_sqlite {
+            retain_sqlite_writer_on_timeout(retained);
+        }
+    }
+}
+
 impl Drop for OpenAgentShell {
     fn drop(&mut self) {
-        if let Some(flag) = &self.cancel_flag {
-            flag.store(true, Ordering::Relaxed);
-        }
-        if let Some(tx) = self.permission_tx.take() {
-            let _ = tx.send(PermissionResponse::new(
-                PermissionDecision::Deny,
-                self.pending_permission_generation.take(),
-            ));
-        }
-        self.mcp_pool.shutdown_all();
+        self.ordered_shutdown();
     }
 }

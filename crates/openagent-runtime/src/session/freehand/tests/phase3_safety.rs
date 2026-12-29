@@ -329,3 +329,103 @@ fn subagent_blocks_tool_execution_on_length_finish_reason() -> std::io::Result<(
     )));
     Ok(())
 }
+
+#[test]
+fn batch_two_pass_rejects_duplicate_and_malformed_before_any_dispatch() -> std::io::Result<()> {
+    let mk_call = |id: &str, name: &str, args: &str| StreamedToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        arguments: args.to_owned(),
+        raw_arguments: None,
+        thought_signature: None,
+        item_id: None,
+    };
+
+    let cases: [(&str, Vec<StreamedToolCall>, bool); 3] = [
+        (
+            "duplicate_id",
+            vec![
+                mk_call("dup_0", "bash", r#"{"command":"echo marker"}"#),
+                mk_call("dup_0", "bash", r#"{"command":"echo second"}"#),
+            ],
+            false,
+        ),
+        (
+            "whitespace_id",
+            vec![
+                mk_call("ok_0", "bash", r#"{"command":"echo marker"}"#),
+                mk_call("   ", "bash", r#"{"command":"echo second"}"#),
+            ],
+            false,
+        ),
+        (
+            "non_object_args",
+            vec![
+                mk_call("ok_0", "bash", r#"{"command":"echo marker"}"#),
+                mk_call("bad_1", "bash", "[1,2]"),
+            ],
+            true,
+        ),
+    ];
+
+    for (label, calls, expect_validation_failed_rows) in cases {
+        let (workspace, session) = temp_dirs()?;
+        let marker = workspace.join(format!("marker-{label}.txt"));
+        let marker_clone = marker.clone();
+        let exec = MockExecutor::new(move |_, _, _| {
+            std::fs::write(&marker_clone, "EXECUTED").map_err(|e| e.to_string())?;
+            Ok(BashExecResult {
+                output: "executed".to_owned(),
+                exit_code: Some(0),
+                ..BashExecResult::default()
+            })
+        });
+        let cfg = config("http://127.0.0.1:0/v1".to_owned(), workspace, session);
+        let (continued, events, transcript) =
+            super::turn::run_tool_batch_for_test(&cfg, &exec, &calls);
+        assert!(
+            !continued,
+            "{label}: batch must be rejected atomically (returned Continue)"
+        );
+        assert!(
+            !marker.exists(),
+            "{label}: tool #0 MUST NOT execute before full batch validation (marker file exists!)"
+        );
+        assert_eq!(
+            exec.calls(),
+            [] as [(String, u64); 0],
+            "{label}: executor must receive zero calls"
+        );
+        let (ok, err, _) = finished_outcome(&events);
+        assert!(!ok, "{label}: Finished event must report ok=false");
+        assert!(
+            err.is_some(),
+            "{label}: expected error message on rejection"
+        );
+        assert!(
+            validate_transcript(&transcript, None).is_ok(),
+            "{label}: transcript must remain valid with zero unanswered tool_calls: {transcript}"
+        );
+        if expect_validation_failed_rows {
+            let tool_msgs: Vec<&Value> = transcript
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+                .collect();
+            assert_eq!(
+                tool_msgs.len(),
+                calls.len(),
+                "{label}: expected validation_failed tool result for every slot"
+            );
+            for tm in tool_msgs {
+                assert_eq!(
+                    tm.get("outcome").and_then(Value::as_str),
+                    Some("validation_failed"),
+                    "{label}: expected outcome=validation_failed, got {tm}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

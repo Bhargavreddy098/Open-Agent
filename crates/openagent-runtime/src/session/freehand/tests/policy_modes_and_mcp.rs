@@ -305,15 +305,9 @@ fn auto_mode_allows_safe_bash_and_asks_unsafe() -> std::io::Result<()> {
     cfg.permission_mode = PermissionMode::Auto;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
     // The safe command must not prompt; the unsafe one prompts and is denied.
-    let _ = perm_tx.send(PermissionResponse::new(PermissionDecision::Deny, None));
-    drop(perm_tx);
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events =
+        run_events_with_decisions(&cfg, &executor, vec![(PermissionDecision::Deny, false)]);
     let _ = server.finish();
     let prompts = events
         .iter()
@@ -337,14 +331,11 @@ fn accept_edits_mode_asks_for_bash_execution() -> std::io::Result<()> {
     cfg.permission_mode = PermissionMode::AcceptEdits;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _ = perm_tx.send(PermissionResponse::new(PermissionDecision::AllowOnce, None));
-    drop(perm_tx);
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events = run_events_with_decisions(
+        &cfg,
+        &executor,
+        vec![(PermissionDecision::AllowOnce, false)],
+    );
     let _ = server.finish();
     assert!(
         events
@@ -390,7 +381,7 @@ fn mcp_plugin_deny_rule_beats_bypass_through_loop() -> std::io::Result<()> {
     let exec = MockExecutor::successful();
     let (tx, rx) = std::sync::mpsc::channel();
     let (_perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancelHandle::new();
     run_freehand_turn(&cfg, &exec, &tx, &perm_rx, &cancel);
     drop(tx);
     let events: Vec<AgentEvent> = rx.try_iter().collect();

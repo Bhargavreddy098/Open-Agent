@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -180,7 +181,7 @@ pub(crate) fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
-fn build_command_line(program: &str, args: &[String]) -> Result<Vec<u16>, String> {
+pub(crate) fn build_command_line(program: &str, args: &[String]) -> Result<Vec<u16>, String> {
     if program.is_empty() {
         return Err("program must not be empty".to_string());
     }
@@ -313,9 +314,20 @@ fn is_explicit_program_path(program: &str) -> bool {
     program.contains('\\') || program.contains('/') || program.contains(':')
 }
 
+/// Validates that `cwd` contains no embedded NUL UTF-16 code units and returns
+/// a NUL-terminated UTF-16 buffer suitable for `CreateProcessW`.
+pub(crate) fn validate_cwd_wide(cwd: &Path) -> Result<Vec<u16>, String> {
+    let mut wide: Vec<u16> = cwd.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err("working directory must not contain NUL bytes".to_string());
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
 /// Resolves a bare executable name against `env`'s `PATH` (falling back to
 /// `None` so `CreateProcessW` searches via `lpCommandLine`).
-fn resolve_application_name(program: &str, env: &[(String, String)]) -> Option<String> {
+pub(crate) fn resolve_application_name(program: &str, env: &[(String, String)]) -> Option<String> {
     if is_explicit_program_path(program) {
         return Some(program.to_string());
     }
@@ -345,6 +357,7 @@ fn resolve_application_name(program: &str, env: &[(String, String)]) -> Option<S
 /// Runs `cmd` inside the `AppContainer` sandbox.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
+    let _ = validate_cwd_wide(&cmd.cwd)?;
     let norm_cwd = normalize_existing_path(&cmd.cwd)?;
     let cmd_line_raw = build_command_line(&cmd.program, &cmd.args)?;
     let env_block = build_environment_block(&cmd.env)?;
@@ -352,7 +365,7 @@ pub(crate) fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
     let app_name_pcwstr = app_name_w
         .as_ref()
         .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
-    let cwd_w = to_wide(&norm_cwd.to_string_lossy());
+    let cwd_w = validate_cwd_wide(&norm_cwd)?;
 
     let (ac_sid, _) = ensure_profile_sid()?;
     let net_sid = if cmd.allow_network {
@@ -433,12 +446,13 @@ pub(crate) fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
     drop(stderr_pipe.write);
 
     create_res.map_err(|e| err_text("CreateProcessW(AppContainer)", &e))?;
-    let child = ChildProcess::from_pi(pi)?;
+    let mut child = ChildProcess::from_pi(pi)?;
 
     if let Err(err) = job.assign(&child) {
-        child.terminate(1);
+        drop(child);
         return Err(err);
     }
+    child.disarm();
     if let Err(err) = child.resume() {
         job.terminate(1);
         return Err(err);
@@ -459,9 +473,7 @@ pub(crate) fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
 
     let wait_res = wait_with_limits(&child, &job, cmd.timeout, cmd.cancel.as_deref());
     // Ensure no descendant lingers with an open copy of the pipe write ends.
-    if !matches!(wait_res, Ok((Some(_), false, false))) {
-        job.terminate(1);
-    }
+    job.terminate(1);
     let (exit_code, timed_out, cancelled) = wait_res?;
     drop(job);
 
@@ -489,7 +501,7 @@ pub(crate) fn run_host_in_job(cmd: &HostProcessCommand) -> Result<ScopedOutput, 
     let app_name_pcwstr = app_name_w
         .as_ref()
         .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
-    let cwd_w = to_wide(&cmd.cwd.to_string_lossy());
+    let cwd_w = validate_cwd_wide(&cmd.cwd)?;
 
     let stdout_pipe = PipePair::new()?;
     let stderr_pipe = PipePair::new()?;
@@ -542,12 +554,13 @@ pub(crate) fn run_host_in_job(cmd: &HostProcessCommand) -> Result<ScopedOutput, 
     drop(stderr_pipe.write);
 
     create_res.map_err(|e| err_text("CreateProcessW(host)", &e))?;
-    let child = ChildProcess::from_pi(pi)?;
+    let mut child = ChildProcess::from_pi(pi)?;
 
     if let Err(err) = job.assign(&child) {
-        child.terminate(1);
+        drop(child);
         return Err(err);
     }
+    child.disarm();
     if let Err(err) = child.resume() {
         job.terminate(1);
         return Err(err);

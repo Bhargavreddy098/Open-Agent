@@ -23,6 +23,7 @@ use crate::gateway::transport::{
 use crate::gateway::{CompileOptions, NormalizedStreamEvent, ProviderAdapter};
 use openagent_protocol::messages::{
     ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, TextBlock, ToolCallBlock,
+    ToolResultBlock,
 };
 use openagent_protocol::{AuthHeaderMode, MessageId, ProviderSourceKind, ToolCallId};
 use serde_json::{Value, json};
@@ -429,6 +430,8 @@ fn r2_blocking_transport_roundtrips_alias_all_four_apis() -> Result<(), Box<dyn 
         target.auth_mode = AuthHeaderMode::None;
         let candidate = ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: Some("p1".to_owned()),
             api_key: None,
             pricing: None,
         };
@@ -624,6 +627,8 @@ fn r2_rev_identity_mutation_prefix_collision_done_alias_and_trim_guards() {
                 arguments: json!({ "command": "ls" }),
                 raw_arguments: None,
                 thought_signature: None,
+                connection_id: None,
+                model_id: None,
                 item_id: None,
                 cache_control: None,
                 extra: BTreeMap::default(),
@@ -649,4 +654,79 @@ fn r2_rev_identity_mutation_prefix_collision_done_alias_and_trim_guards() {
             Some("bash")
         );
     }
+}
+
+#[test]
+fn compile_checked_external_alias_map_merges_disconnected_mcp_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let chat_target = target_for(
+        "prov-chat",
+        ApiKind::OpenAiChatCompletions,
+        "https://api.openai.com/v1",
+        "gpt-4o",
+    );
+    let disconnected_tool = format!("mcp__disconnected_srv__{}", "query_".repeat(15));
+    let small_map = crate::gateway::alias::ToolAliasMap::build_from_names(["bash"]);
+    let before = small_map.clone();
+
+    let history = vec![
+        CanonicalMessage {
+            id: MessageId::new("u1"),
+            role: CanonicalRole::User,
+            blocks: vec![ContentBlock::Text(TextBlock::new("run old tool"))],
+            extra: BTreeMap::default(),
+        },
+        CanonicalMessage {
+            id: MessageId::new("a1"),
+            role: CanonicalRole::Assistant,
+            blocks: vec![ContentBlock::ToolCall(ToolCallBlock {
+                id: ToolCallId::new("call_old"),
+                name: disconnected_tool.clone(),
+                arguments: json!({ "q": "test" }),
+                raw_arguments: None,
+                thought_signature: None,
+                connection_id: None,
+                model_id: None,
+                item_id: None,
+                cache_control: None,
+                extra: BTreeMap::default(),
+            })],
+            extra: BTreeMap::default(),
+        },
+        CanonicalMessage {
+            id: MessageId::new("t1"),
+            role: CanonicalRole::Tool,
+            blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
+                tool_call_id: ToolCallId::new("call_old"),
+                tool_name: Some(disconnected_tool.clone()),
+                content: "ok".into(),
+                is_error: false,
+                cache_control: None,
+                extra: BTreeMap::default(),
+            })],
+            extra: BTreeMap::default(),
+        },
+    ];
+
+    let compiled = ProviderAdapter::OpenAiChatCompletions.compile_checked(
+        &chat_target,
+        &history,
+        &CompileOptions::default(),
+        Some(&small_map),
+    )?;
+    assert_eq!(small_map, before, "external alias map must not be mutated");
+    let wire_name = compiled
+        .body
+        .pointer("/messages/1/tool_calls/0/function/name")
+        .and_then(Value::as_str)
+        .ok_or("missing compiled tool call name")?;
+    assert!(
+        crate::gateway::alias::is_valid_wire_name(wire_name),
+        "compiled wire name must be valid: {wire_name}"
+    );
+    assert_eq!(
+        compiled.aliases.resolve_wire_strict(wire_name).ok(),
+        Some(disconnected_tool.as_str())
+    );
+    Ok(())
 }

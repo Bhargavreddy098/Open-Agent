@@ -72,12 +72,24 @@ impl OpenAgentShell {
         self.sync_views(cx);
 
         let secret_snapshot = self.secrets.secret_snapshot();
+        let trust = if self.active_workspace_trusted() {
+            openagent_protocol::policy::WorkspaceTrust::trusted(0)
+        } else {
+            openagent_protocol::policy::WorkspaceTrust::Untrusted
+        };
+        let (cancel_bg, done_tx) = self.register_background_job();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let status = cx
                 .background_executor()
-                .spawn(async move { probe_mcp_server_with_secrets(&cfg, &secret_snapshot) })
+                .spawn(async move {
+                    let _done_guard = super::automations::WorkerDoneGuard(done_tx);
+                    probe_mcp_server_with_secrets(&cfg, &secret_snapshot, trust)
+                })
                 .await;
+            if cancel_bg.is_cancelled() {
+                return;
+            }
             let _ = weak.update(cx, |this, cx| {
                 let msg = format!("{}: {}", status.name, status.status);
                 if let Some(srv) = this
@@ -101,7 +113,7 @@ impl OpenAgentShell {
         .detach();
     }
 
-    pub(crate) fn rescan_skills(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_discovered_skills(&mut self) {
         let root = self.active_workspace_dir();
         let plugin_roots = enabled_plugin_skill_roots(&self.store);
         let disabled: BTreeSet<String> =
@@ -113,6 +125,10 @@ impl OpenAgentShell {
             discovered.retain(|skill| skill.scope != "workspace");
         }
         self.discovered_skills = discovered;
+    }
+
+    pub(crate) fn rescan_skills(&mut self, cx: &mut Context<Self>) {
+        self.refresh_discovered_skills();
         self.sync_views(cx);
     }
 
@@ -124,17 +140,45 @@ impl OpenAgentShell {
     ) {
         self.store.data_mut().settings.global_memory = global;
         let saved_global = self.save_store(cx);
-        let msg = if let Some(root) = self.active_workspace_dir() {
-            match std::fs::write(root.join("AGENTS.md"), project) {
-                Ok(()) if saved_global => "Saved global memory and workspace AGENTS.md.".to_owned(),
-                Ok(()) => "Saved workspace AGENTS.md; failed to save global memory.".to_owned(),
-                Err(e) => {
-                    let err_msg = format!("AGENTS.md write failed: {e}");
-                    self.report_store_error(err_msg.clone(), cx);
-                    format!("Saved global memory; {err_msg}")
-                }
-            }
-        } else if !project.trim().is_empty() {
+        if let Some(root) = self.active_workspace_dir() {
+            invalidate_workspace_instructions_cache(&mut self.cached_workspace_instructions);
+            let agents_path = root.join("AGENTS.md");
+            let weak = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                let write_res = cx
+                    .background_executor()
+                    .spawn(async move { std::fs::write(&agents_path, project) })
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    invalidate_workspace_instructions_cache(
+                        &mut this.cached_workspace_instructions,
+                    );
+                    let msg = match write_res {
+                        Ok(()) if saved_global => {
+                            "Saved global memory and workspace AGENTS.md.".to_owned()
+                        }
+                        Ok(()) => {
+                            "Saved workspace AGENTS.md; failed to save global memory.".to_owned()
+                        }
+                        Err(e) => {
+                            let err_msg = format!("AGENTS.md write failed: {e}");
+                            this.report_store_error(err_msg.clone(), cx);
+                            format!("Saved global memory; {err_msg}")
+                        }
+                    };
+                    if this.active_workspace_dir().as_ref() == Some(&root) {
+                        this.schedule_workspace_instructions_refresh(&root, cx);
+                    }
+                    this.settings_view.update(cx, |v, cx| {
+                        v.set_memory_status_msg(Some(msg), cx);
+                    });
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        let msg = if !project.trim().is_empty() {
             let err_msg = "Open a project folder before saving workspace AGENTS.md.".to_owned();
             self.report_store_error(err_msg.clone(), cx);
             format!("Saved global memory; {err_msg}")
@@ -148,4 +192,10 @@ impl OpenAgentShell {
         });
         cx.notify();
     }
+}
+
+pub(super) fn invalidate_workspace_instructions_cache(
+    cache: &mut Option<(std::path::PathBuf, Option<String>)>,
+) {
+    *cache = None;
 }

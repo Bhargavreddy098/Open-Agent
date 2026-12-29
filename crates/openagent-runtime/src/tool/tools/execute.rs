@@ -68,6 +68,9 @@ pub fn execute_tool(
         "spawn_subagent" => {
             err_out("`spawn_subagent` must be dispatched through the harness subagent runner.")
         }
+        "read_artifact" => {
+            err_out("`read_artifact` must be dispatched through the harness artifact store.")
+        }
         _ => err_out(&format!("Unknown tool: {name}")),
     };
     out.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

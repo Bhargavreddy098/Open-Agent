@@ -40,6 +40,8 @@ fn r4_c7_blocking_transport_rejects_unbounded_sse_data_lines()
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: None,
             api_key: None,
             pricing: None,
         },
@@ -86,6 +88,8 @@ fn r4_i13_blocking_transport_bounds_non_2xx_error_body() -> Result<(), Box<dyn s
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: None,
             api_key: None,
             pricing: None,
         },
@@ -144,6 +148,8 @@ fn r4_i13_error_body_scrubs_before_truncating_and_i14_redacts_page_token()
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: None,
             api_key: Some(secret.to_owned()),
             pricing: None,
         },

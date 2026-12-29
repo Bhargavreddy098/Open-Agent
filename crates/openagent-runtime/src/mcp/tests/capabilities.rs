@@ -49,7 +49,7 @@ process.stdin.on('data', (chunk) => {
     std::fs::write(&script, server_js)?;
     let cfg = fake_config("no-tools-mcp", &script, &marker, 5_000);
 
-    let status = probe_mcp_server(&cfg);
+    let status = probe_mcp_server(&cfg, openagent_protocol::policy::WorkspaceTrust::trusted(0));
     assert_eq!(status.state, McpConnectionState::Connected);
     assert_eq!(status.protocol_version.as_deref(), Some("2025-03-26"));
     assert_eq!(status.tools, [] as [openagent_protocol::McpToolInfo; 0]);
@@ -156,7 +156,7 @@ process.stdin.on('data', (chunk) => {
     std::fs::write(&script, server_js)?;
     let cfg = fake_config("caps-mcp", &script, &marker, 5_000);
 
-    let status = probe_mcp_server(&cfg);
+    let status = probe_mcp_server(&cfg, openagent_protocol::policy::WorkspaceTrust::trusted(0));
     assert_eq!(status.state, McpConnectionState::Connected);
     assert_eq!(status.tools.len(), 1);
     assert!(status.error.is_none());

@@ -3,20 +3,30 @@
 use super::super::STALE_APPROVAL_MESSAGE;
 
 use super::super::POLICY_CHANGED_TOOL_MESSAGE;
-use super::super::attempt::{finalize_attempt, prepare_and_dispatch_attempt};
+use super::super::artifacts::{EXCERPT_TOTAL_BYTES, PendingToolArtifact, is_valid_json_container};
+use super::super::attempt::{
+    AttemptDispatchError, dispatch_prepared_attempt, fail_prepared_attempt, prepare_fresh_attempt,
+};
 use super::super::config::FreehandTurnConfig;
 use super::super::formatting::{build_tool_record, cap_tool_result_content};
 use super::super::lease::{RunLeaseGuard, ensure_run_lease};
+use super::super::persistence::ToolOutcomeKind;
 use super::super::policy::{
-    effective_sandbox_label, hooks_active_for_trust, mcp_policy_action, mcp_policy_request,
-    note_run_session_grant, permission_cwd, policy_generation_is_current,
+    effective_sandbox_label, hooks_active_for_trust, live_policy_generation, mcp_policy_action,
+    mcp_policy_request, note_run_session_grant, permission_cwd, policy_generation_is_current,
+};
+use super::super::policy_gate::{
+    ApprovalIdentity, ApprovalMatch, PendingApprovalSlot, compute_args_digest,
+    policy_gate_from_config,
 };
 use super::McpCallOutcome;
-use crate::agent::{AgentEvent, execute_hooks_with_timeout};
+use crate::agent::{AgentEvent, HarnessNotice, HarnessNoticeKind, execute_hooks_with_timeout};
 use crate::db::AttemptState;
-use crate::mcp::McpConnectionPool;
+use crate::gateway::handle::CancelHandle;
+use crate::gateway::schema::validate_args_against_schema;
+use crate::mcp::{McpConnectionPool, McpRpcError};
 use crate::policy::{DecisionOutcome, PolicyRequest, resolve_policy, resolve_tool_permission};
-use crate::secrets::redact_with_values;
+use crate::secrets::scrub_text_with_registry;
 use crate::store::{new_id, now_ms};
 use crate::tools::{ResolvedMcpTool, classify_mcp_tool_risk};
 use openagent_protocol::policy::{ContentOrigin, PolicyGeneration};
@@ -26,8 +36,6 @@ use openagent_protocol::{
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
@@ -41,6 +49,7 @@ pub(crate) fn handle_mcp_tool_call(
     config: &FreehandTurnConfig,
     policy_request: &mut PolicyRequest,
     run_id: &str,
+    logical_turn_id: i64,
     pinned_generation: PolicyGeneration,
     run_lease: &mut Option<RunLeaseGuard>,
     secret_values: &[String],
@@ -49,33 +58,66 @@ pub(crate) fn handle_mcp_tool_call(
     footer: &str,
     events: &Sender<AgentEvent>,
     decisions: &Receiver<PermissionResponse>,
-    cancel: &Arc<AtomicBool>,
+    cancel: &CancelHandle,
 ) -> McpCallOutcome {
     let Some(ext) = config.extensions.as_ref() else {
-        return McpCallOutcome::Continue(
-            cap_tool_result_content(
+        return McpCallOutcome::Continue {
+            feedback: cap_tool_result_content(
                 &format!("MCP runtime not configured.\n\n{footer}"),
                 config.freehand.max_tool_result_chars,
             ),
-            false,
-        );
+            artifact: None,
+            ok: false,
+            outcome: ToolOutcomeKind::ValidationFailed,
+            claim: None,
+            attempt_state: None,
+        };
     };
     let Some(server_cfg) = ext
         .mcp_servers
         .iter()
         .find(|s| s.id == resolved.server_id && s.enabled)
     else {
-        return McpCallOutcome::Continue(
-            cap_tool_result_content(
+        return McpCallOutcome::Continue {
+            feedback: cap_tool_result_content(
                 &format!(
                     "MCP server `{}` is disabled or removed.\n\n{footer}",
                     resolved.server_name
                 ),
                 config.freehand.max_tool_result_chars,
             ),
-            false,
-        );
+            artifact: None,
+            ok: false,
+            outcome: ToolOutcomeKind::ValidationFailed,
+            claim: None,
+            attempt_state: None,
+        };
     };
+    // Pre-approval argument validation (G2, GRA-5): validate canonical args
+    // against the advertised MCP schema before any permission prompt or dispatch.
+    if let Some(schema) = resolved.input_schema.as_ref()
+        && let Err(err) = validate_args_against_schema(&resolved.fn_name, schema, &args_val)
+    {
+        let reason = scrub_text_with_registry(&err.to_string(), secret_values);
+        let mut failed = build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Error);
+        failed.error = Some(reason.clone());
+        failed.result = Some(reason.clone());
+        let _ = events.send(AgentEvent::ToolUpdate {
+            message_id: msg_id.clone(),
+            record: failed,
+        });
+        return McpCallOutcome::Continue {
+            feedback: cap_tool_result_content(
+                &format!("{reason}\n\n{footer}"),
+                config.freehand.max_tool_result_chars,
+            ),
+            artifact: None,
+            ok: false,
+            outcome: ToolOutcomeKind::ValidationFailed,
+            claim: None,
+            attempt_state: None,
+        };
+    }
     let plugin_policy = server_cfg
         .plugin_id
         .as_deref()
@@ -114,13 +156,17 @@ pub(crate) fn handle_mcp_tool_call(
                 message_id: msg_id.clone(),
                 record: denied,
             });
-            return McpCallOutcome::Continue(
-                cap_tool_result_content(
+            return McpCallOutcome::Continue {
+                feedback: cap_tool_result_content(
                     &format!("{reason}\n\n{footer}"),
                     config.freehand.max_tool_result_chars,
                 ),
-                false,
-            );
+                artifact: None,
+                ok: false,
+                outcome: ToolOutcomeKind::Denied,
+                claim: None,
+                attempt_state: None,
+            };
         }
         DecisionOutcome::Ask => {
             let risk = classify_mcp_tool_risk(
@@ -142,9 +188,20 @@ pub(crate) fn handle_mcp_tool_call(
                 record: pending,
             });
             let effective = resolve_policy(&mcp_request);
+            let request_id = PermissionId::new(new_id("perm"));
+            let args_digest = compute_args_digest(&resolved.fn_name, &args_val);
+            let identity = ApprovalIdentity {
+                request_id: request_id.clone(),
+                session_id: config.session_id.clone(),
+                run_id: run_id.to_owned(),
+                tool_call_id: tool_id.as_str().to_owned(),
+                args_digest: args_digest.clone(),
+                policy_generation: pinned_generation,
+            };
+            let mut slot = PendingApprovalSlot::new(identity, None);
             let _ = events.send(AgentEvent::PermissionNeeded {
                 request: PermissionRequest {
-                    id: PermissionId::new(new_id("perm")),
+                    id: request_id,
                     session_id: config.session_id.clone(),
                     tool_name: resolved.fn_name.clone(),
                     reason: risk.reason,
@@ -157,60 +214,80 @@ pub(crate) fn handle_mcp_tool_call(
                     policy_generation: Some(pinned_generation),
                     effective_sandbox: Some(effective_sandbox_label(&effective)),
                     run_id: Some(run_id.to_owned()),
+                    tool_call_id: Some(tool_id.as_str().to_owned()),
+                    args_digest: Some(args_digest),
                     subagent_chain: Vec::new(),
                 },
             });
-            let response = decisions
-                .recv()
-                .unwrap_or_else(|_| PermissionResponse::new(PermissionDecision::Deny, None));
-            if cancel.load(Ordering::Relaxed) {
-                let mut cancelled =
-                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Cancelled);
-                cancelled.error = Some("Cancelled by user.".to_owned());
-                let _ = events.send(AgentEvent::ToolUpdate {
-                    message_id: msg_id.clone(),
-                    record: cancelled,
-                });
-                return McpCallOutcome::Cancelled;
-            }
-            if !policy_generation_is_current(config, pinned_generation) {
-                let msg = POLICY_CHANGED_TOOL_MESSAGE.to_owned();
-                let mut denied =
-                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
-                denied.error = Some(msg.clone());
-                let _ = events.send(AgentEvent::ToolUpdate {
-                    message_id: msg_id.clone(),
-                    record: denied,
-                });
-                return McpCallOutcome::PolicyRevoked(cap_tool_result_content(
-                    &format!("{msg}\n\n{footer}"),
-                    config.freehand.max_tool_result_chars,
-                ));
-            }
-            if response
-                .policy_generation
-                .is_some_and(|generation| generation != pinned_generation)
-            {
-                let msg = format!(
-                    "{STALE_APPROVAL_MESSAGE} MCP tool `{}` on `{}` denied.",
-                    resolved.tool_name, resolved.server_name
-                );
-                let mut denied =
-                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
-                denied.error = Some(msg.clone());
-                let _ = events.send(AgentEvent::ToolUpdate {
-                    message_id: msg_id.clone(),
-                    record: denied,
-                });
-                return McpCallOutcome::Continue(
-                    cap_tool_result_content(
+            let response = loop {
+                if cancel.is_cancelled() || !policy_generation_is_current(config, pinned_generation)
+                {
+                    break PermissionResponse::new(PermissionDecision::Deny, None);
+                }
+                match decisions.recv_timeout(Duration::from_millis(25)) {
+                    Ok(resp) => break resp,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        break PermissionResponse::new(PermissionDecision::Deny, None);
+                    }
+                }
+            };
+            let live_gen = live_policy_generation(config);
+            let decision = match slot.take_and_verify(&response, live_gen, cancel.is_cancelled()) {
+                ApprovalMatch::Cancelled => {
+                    let mut cancelled = build_tool_record(
+                        tool_id,
+                        &resolved.fn_name,
+                        args_map,
+                        ToolStatus::Cancelled,
+                    );
+                    cancelled.error = Some("Cancelled by user.".to_owned());
+                    let _ = events.send(AgentEvent::ToolUpdate {
+                        message_id: msg_id.clone(),
+                        record: cancelled,
+                    });
+                    return McpCallOutcome::Cancelled;
+                }
+                ApprovalMatch::Revoked => {
+                    let msg = POLICY_CHANGED_TOOL_MESSAGE.to_owned();
+                    let mut denied =
+                        build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
+                    denied.error = Some(msg.clone());
+                    let _ = events.send(AgentEvent::ToolUpdate {
+                        message_id: msg_id.clone(),
+                        record: denied,
+                    });
+                    return McpCallOutcome::PolicyRevoked(cap_tool_result_content(
                         &format!("{msg}\n\n{footer}"),
                         config.freehand.max_tool_result_chars,
-                    ),
-                    false,
-                );
-            }
-            let decision = response.decision;
+                    ));
+                }
+                ApprovalMatch::Expired | ApprovalMatch::RejectedStale { .. } => {
+                    let msg = format!(
+                        "{STALE_APPROVAL_MESSAGE} MCP tool `{}` on `{}` denied.",
+                        resolved.tool_name, resolved.server_name
+                    );
+                    let mut denied =
+                        build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
+                    denied.error = Some(msg.clone());
+                    let _ = events.send(AgentEvent::ToolUpdate {
+                        message_id: msg_id.clone(),
+                        record: denied,
+                    });
+                    return McpCallOutcome::Continue {
+                        feedback: cap_tool_result_content(
+                            &format!("{msg}\n\n{footer}"),
+                            config.freehand.max_tool_result_chars,
+                        ),
+                        artifact: None,
+                        ok: false,
+                        outcome: ToolOutcomeKind::Denied,
+                        claim: None,
+                        attempt_state: None,
+                    };
+                }
+                ApprovalMatch::Matched(decision) => decision,
+            };
             match decision {
                 PermissionDecision::AllowOnce => true,
                 PermissionDecision::AllowSession => {
@@ -220,11 +297,13 @@ pub(crate) fn handle_mcp_tool_call(
                     true
                 }
                 PermissionDecision::AllowAlways => {
-                    let grant_rule = risk.suggested_rule.clone();
-                    session_allowed.insert(grant_rule.clone());
-                    note_run_session_grant(policy_request, &grant_rule, run_id, now_ms());
-                    if response.confirmed && !new_permanent_rules.contains(&risk.suggested_rule) {
-                        new_permanent_rules.push(risk.suggested_rule);
+                    if response.confirmed {
+                        let grant_rule = risk.suggested_rule.clone();
+                        session_allowed.insert(grant_rule.clone());
+                        note_run_session_grant(policy_request, &grant_rule, run_id, now_ms());
+                        if !new_permanent_rules.contains(&risk.suggested_rule) {
+                            new_permanent_rules.push(risk.suggested_rule);
+                        }
                     }
                     true
                 }
@@ -240,30 +319,39 @@ pub(crate) fn handle_mcp_tool_call(
                         message_id: msg_id.clone(),
                         record: denied,
                     });
-                    return McpCallOutcome::Continue(
-                        cap_tool_result_content(
+                    return McpCallOutcome::Continue {
+                        feedback: cap_tool_result_content(
                             &format!("{msg}\n\n{footer}"),
                             config.freehand.max_tool_result_chars,
                         ),
-                        false,
-                    );
+                        artifact: None,
+                        ok: false,
+                        outcome: ToolOutcomeKind::Denied,
+                        claim: None,
+                        attempt_state: None,
+                    };
                 }
             }
         }
     };
     if !allowed {
-        return McpCallOutcome::Continue(
-            cap_tool_result_content(
+        return McpCallOutcome::Continue {
+            feedback: cap_tool_result_content(
                 &format!("MCP call denied.\n\n{footer}"),
                 config.freehand.max_tool_result_chars,
             ),
-            false,
-        );
+            artifact: None,
+            ok: false,
+            outcome: ToolOutcomeKind::Denied,
+            claim: None,
+            attempt_state: None,
+        };
     }
 
     if !matches!(config.permission_mode, PermissionMode::Plan)
         && let Err(err) = ensure_run_lease(run_lease, config, run_id)
     {
+        let err = scrub_text_with_registry(&err, secret_values);
         let mut denied =
             build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
         denied.error = Some(err.clone());
@@ -286,10 +374,36 @@ pub(crate) fn handle_mcp_tool_call(
             HookTrigger::PreToolUse,
             &resolved.fn_name,
             &config.workspace_root,
+            &config.workspace_trust,
             Duration::from_secs(30),
+            Some(cancel),
         ) {
             let _ = events.send(AgentEvent::HookExecuted(rec));
         }
+        if cancel.is_cancelled() {
+            let mut cancelled =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Cancelled);
+            cancelled.error = Some("Cancelled by user.".to_owned());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: cancelled,
+            });
+            return McpCallOutcome::Cancelled;
+        }
+    }
+    if !policy_generation_is_current(config, pinned_generation) {
+        let msg = POLICY_CHANGED_TOOL_MESSAGE.to_owned();
+        let mut denied =
+            build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
+        denied.error = Some(msg.clone());
+        let _ = events.send(AgentEvent::ToolUpdate {
+            message_id: msg_id.clone(),
+            record: denied,
+        });
+        return McpCallOutcome::PolicyRevoked(cap_tool_result_content(
+            &format!("{msg}\n\n{footer}"),
+            config.freehand.max_tool_result_chars,
+        ));
     }
 
     let running = build_tool_record(
@@ -312,61 +426,79 @@ pub(crate) fn handle_mcp_tool_call(
         &owned_pool
     };
 
-    let attempt_id = prepare_and_dispatch_attempt(
+    // Two-phase MCP dispatch (`IMP-13`) strictly preserving global lock order
+    // (`SqliteWriterHandle -> McpConnectionPool::slots -> McpSlot ->
+    // PolicyEpochGate -> CancelToken::waiters`):
+    // 1. T1: claim `Prepared` (`dispatch_count = 0`) outside `McpSlot`.
+    let prepared_attempt = match prepare_fresh_attempt(
         config.sqlite_store.as_ref(),
         run_id,
+        "main",
+        Some(logical_turn_id),
         tool_id.as_str(),
         &resolved.fn_name,
-    );
-    let call_res = pool.call_tool_with_secrets(
+    ) {
+        Ok(prepared) => Some(prepared),
+        Err(AttemptDispatchError::MissingStore) => None,
+        Err(err) => {
+            let err_text = format!(
+                "Refused MCP dispatch: {}",
+                scrub_text_with_registry(&err.to_string(), secret_values)
+            );
+            let mut failed =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Error);
+            failed.error = Some(err_text.clone());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: failed,
+            });
+            return McpCallOutcome::Continue {
+                feedback: cap_tool_result_content(
+                    &format!("{err_text}\n\n{footer}"),
+                    config.freehand.max_tool_result_chars,
+                ),
+                artifact: None,
+                ok: false,
+                outcome: ToolOutcomeKind::SkippedGuard,
+                claim: None,
+                attempt_state: None,
+            };
+        }
+    };
+
+    // 2. Prepare transport (connect/spawn/init/serialize) with zero SQLite lock held;
+    //    `McpSlot` is released before `prepare_call` returns.
+    let prepared_call = match pool.prepare_call(
         server_cfg,
         &resolved.tool_name,
         args_val,
         &ext.secret_snapshot,
-    );
-    finalize_attempt(
-        config.sqlite_store.as_ref(),
-        attempt_id.as_deref(),
-        match &call_res {
-            Ok(_) => AttemptState::Confirmed,
-            Err(_) => AttemptState::OutcomeUnknown,
-        },
-    );
-
-    if hooks_active_for_trust(config) && !ext.hooks.is_empty() && !cancel.load(Ordering::Relaxed) {
-        for rec in execute_hooks_with_timeout(
-            &ext.hooks,
-            HookTrigger::PostToolUse,
-            &resolved.fn_name,
-            &config.workspace_root,
-            Duration::from_secs(30),
-        ) {
-            let _ = events.send(AgentEvent::HookExecuted(rec));
-        }
-    }
-
-    let secret_refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
-    match call_res {
-        Ok((output, duration_ms)) => {
-            let scrubbed = redact_with_values(&output, &secret_refs);
-            let mut done =
-                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Completed);
-            done.duration_ms = Some(duration_ms);
-            done.result = Some(scrubbed.chars().take(600).collect());
-            let _ = events.send(AgentEvent::ToolUpdate {
-                message_id: msg_id.clone(),
-                record: done,
-            });
-            McpCallOutcome::Continue(
-                cap_tool_result_content(
-                    &format!("{scrubbed}\n\n{footer}"),
-                    config.freehand.max_tool_result_chars,
-                ),
-                true,
-            )
-        }
+        config.workspace_trust.clone(),
+        pinned_generation,
+        Some(cancel),
+    ) {
+        Ok(call) => call,
         Err(err) => {
-            let scrubbed = redact_with_values(&err, &secret_refs);
+            let reason = match &err {
+                McpRpcError::PreWriteConnect { .. } => "pre_write_connect",
+                McpRpcError::PreWriteSerialize { .. } => "pre_write_serialize",
+                McpRpcError::Cancelled => "cancelled_pre_dispatch",
+                _ => "prepare_failed_pre_dispatch",
+            };
+            if let Some(ref prepared) = prepared_attempt {
+                fail_prepared_attempt(config.sqlite_store.as_ref(), prepared, reason);
+            }
+            if matches!(err, McpRpcError::Cancelled) {
+                let mut cancelled =
+                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Cancelled);
+                cancelled.error = Some("Cancelled by user.".to_owned());
+                let _ = events.send(AgentEvent::ToolUpdate {
+                    message_id: msg_id.clone(),
+                    record: cancelled,
+                });
+                return McpCallOutcome::Cancelled;
+            }
+            let scrubbed = scrub_text_with_registry(&err.message(), secret_values);
             let mut failed =
                 build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Error);
             failed.error = Some(scrubbed.clone());
@@ -374,13 +506,210 @@ pub(crate) fn handle_mcp_tool_call(
                 message_id: msg_id.clone(),
                 record: failed,
             });
-            McpCallOutcome::Continue(
-                cap_tool_result_content(
+            return McpCallOutcome::Continue {
+                feedback: cap_tool_result_content(
                     &format!("MCP error: {scrubbed}\n\n{footer}"),
                     config.freehand.max_tool_result_chars,
                 ),
-                false,
-            )
+                artifact: None,
+                ok: false,
+                outcome: ToolOutcomeKind::SkippedGuard,
+                claim: None,
+                attempt_state: None,
+            };
+        }
+    };
+
+    // 3. Re-check cancel/policy revocation and commit T2 (`Prepared -> Dispatched`)
+    //    strictly outside `McpSlot` and before any `tools/call` bytes are written.
+    if cancel.is_cancelled() {
+        if let Some(ref prepared) = prepared_attempt {
+            fail_prepared_attempt(
+                config.sqlite_store.as_ref(),
+                prepared,
+                "cancelled_before_dispatch",
+            );
+        }
+        let mut cancelled =
+            build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Cancelled);
+        cancelled.error = Some("Cancelled by user.".to_owned());
+        let _ = events.send(AgentEvent::ToolUpdate {
+            message_id: msg_id.clone(),
+            record: cancelled,
+        });
+        return McpCallOutcome::Cancelled;
+    }
+    if !policy_generation_is_current(config, pinned_generation) {
+        if let Some(ref prepared) = prepared_attempt {
+            fail_prepared_attempt(config.sqlite_store.as_ref(), prepared, "policy_revoked");
+        }
+        let msg = POLICY_CHANGED_TOOL_MESSAGE.to_owned();
+        let mut denied =
+            build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Denied);
+        denied.error = Some(msg.clone());
+        let _ = events.send(AgentEvent::ToolUpdate {
+            message_id: msg_id.clone(),
+            record: denied,
+        });
+        return McpCallOutcome::PolicyRevoked(cap_tool_result_content(
+            &format!("{msg}\n\n{footer}"),
+            config.freehand.max_tool_result_chars,
+        ));
+    }
+
+    let attempt_claim = match (config.sqlite_store.as_ref(), prepared_attempt) {
+        (Some(store), Some(prepared)) => match dispatch_prepared_attempt(store, prepared) {
+            Ok(claim) => Some(claim),
+            Err(err) => {
+                let err_text = format!(
+                    "Refused MCP dispatch: {}",
+                    scrub_text_with_registry(&err.to_string(), secret_values)
+                );
+                let mut failed =
+                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Error);
+                failed.error = Some(err_text.clone());
+                let _ = events.send(AgentEvent::ToolUpdate {
+                    message_id: msg_id.clone(),
+                    record: failed,
+                });
+                return McpCallOutcome::Continue {
+                    feedback: cap_tool_result_content(
+                        &format!("{err_text}\n\n{footer}"),
+                        config.freehand.max_tool_result_chars,
+                    ),
+                    artifact: None,
+                    ok: false,
+                    outcome: ToolOutcomeKind::SkippedGuard,
+                    claim: None,
+                    attempt_state: None,
+                };
+            }
+        },
+        _ => None,
+    };
+
+    // 4. Re-acquire `McpSlot`, enforce `PolicyEpochGate`, and dispatch once.
+    let policy_gate = policy_gate_from_config(config);
+    let call_res = pool.dispatch_prepared(
+        prepared_call,
+        pinned_generation,
+        policy_gate.as_ref(),
+        Some(cancel),
+    );
+
+    let target_attempt_state = if attempt_claim.is_some() {
+        Some(match &call_res {
+            Ok(_) => AttemptState::Confirmed,
+            Err(_) => AttemptState::OutcomeUnknown,
+        })
+    } else {
+        None
+    };
+
+    if hooks_active_for_trust(config)
+        && !ext.hooks.is_empty()
+        && !cancel.is_cancelled()
+        && policy_generation_is_current(config, pinned_generation)
+    {
+        for rec in execute_hooks_with_timeout(
+            &ext.hooks,
+            HookTrigger::PostToolUse,
+            &resolved.fn_name,
+            &config.workspace_root,
+            &config.workspace_trust,
+            Duration::from_secs(30),
+            Some(cancel),
+        ) {
+            let _ = events.send(AgentEvent::HookExecuted(rec));
+        }
+    }
+
+    match call_res {
+        Ok(output) => {
+            if output.unsupported_images > 0 {
+                let _ = events.send(AgentEvent::HarnessNotice(HarnessNotice {
+                    kind: HarnessNoticeKind::UnsupportedMedia,
+                    message: format!(
+                        "MCP tool `{}` returned {} unsupported image block(s); placeholder emitted.",
+                        resolved.fn_name, output.unsupported_images
+                    ),
+                }));
+            }
+            let scrubbed = scrub_text_with_registry(&output.text, secret_values);
+            let mut done =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Completed);
+            done.duration_ms = Some(output.elapsed_ms);
+            done.result = Some(scrubbed.chars().take(600).collect());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: done,
+            });
+            let fallback = cap_tool_result_content(
+                &format!("{scrubbed}\n\n{footer}"),
+                config.freehand.max_tool_result_chars,
+            );
+            let artifact = if config.data_dir.is_some() && scrubbed.len() > EXCERPT_TOTAL_BYTES {
+                let (content, mime_type) = if is_valid_json_container(&scrubbed) {
+                    (scrubbed.trim().to_owned(), "application/json")
+                } else {
+                    (scrubbed, "text/plain")
+                };
+                Some(Box::new(PendingToolArtifact {
+                    content,
+                    mime_type,
+                    suffix: footer.to_owned(),
+                    fallback_content: fallback.clone(),
+                }))
+            } else {
+                None
+            };
+            McpCallOutcome::Continue {
+                feedback: fallback,
+                artifact,
+                ok: true,
+                outcome: ToolOutcomeKind::Confirmed,
+                claim: attempt_claim,
+                attempt_state: target_attempt_state,
+            }
+        }
+        Err(err) => {
+            if matches!(err, McpRpcError::Cancelled) && attempt_claim.is_none() {
+                let mut cancelled =
+                    build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Cancelled);
+                cancelled.error = Some("Cancelled by user.".to_owned());
+                let _ = events.send(AgentEvent::ToolUpdate {
+                    message_id: msg_id.clone(),
+                    record: cancelled,
+                });
+                return McpCallOutcome::Cancelled;
+            }
+            let dispatched = attempt_claim.is_some()
+                || err.is_outcome_unknown()
+                || !err.is_retryable_pre_write();
+            let outcome = if dispatched {
+                ToolOutcomeKind::OutcomeUnknown
+            } else {
+                ToolOutcomeKind::SkippedGuard
+            };
+            let scrubbed = scrub_text_with_registry(&err.message(), secret_values);
+            let mut failed =
+                build_tool_record(tool_id, &resolved.fn_name, args_map, ToolStatus::Error);
+            failed.error = Some(scrubbed.clone());
+            let _ = events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: failed,
+            });
+            McpCallOutcome::Continue {
+                feedback: cap_tool_result_content(
+                    &format!("MCP error: {scrubbed}\n\n{footer}"),
+                    config.freehand.max_tool_result_chars,
+                ),
+                artifact: None,
+                ok: false,
+                outcome,
+                claim: attempt_claim,
+                attempt_state: target_attempt_state,
+            }
         }
     }
 }

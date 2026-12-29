@@ -8,17 +8,77 @@ pub(crate) use decode::ResponsesStreamDecoder;
 pub use decode::decode_sse_json;
 
 use crate::gateway::alias::ToolAliasMap;
-use crate::gateway::schema::extract_function_tool;
+use crate::gateway::schema::{
+    extract_function_tool, normalize_schema_for_api, validate_openai_strict_schema,
+};
+use crate::gateway::target::{downgrade_multimodal_tool_result, track_turn_image_wire_bytes};
 use crate::gateway::url::normalize_openai_base;
 use crate::gateway::{
     CompileError, CompileOptions, CompiledProviderRequest, ProviderTarget, ReasoningMode,
-    ResponseFormat, ToolChoice,
+    ResponseFormat, ToolChoice, ToolResultRepresentation,
 };
 use openagent_protocol::EffortLevel;
 use openagent_protocol::messages::{
-    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource,
+    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource, OmittedBlock,
+    ToolResultBlock, ToolResultContent, ToolResultPart,
 };
 use serde_json::{Value, json};
+
+#[allow(clippy::too_many_arguments)]
+fn encode_responses_tool_result(
+    tr: &ToolResultBlock,
+    target: &ProviderTarget,
+    options: &CompileOptions,
+    msg_idx: usize,
+    block_idx: usize,
+    turn_image_wire_bytes: &mut usize,
+    omitted_blocks: &mut Vec<OmittedBlock>,
+    representations: &mut Vec<ToolResultRepresentation>,
+) -> Result<Value, CompileError> {
+    track_turn_image_wire_bytes(turn_image_wire_bytes, tr)?;
+    let output_val = match &tr.content {
+        ToolResultContent::Text(s) => {
+            representations.push(ToolResultRepresentation::Complete);
+            Value::String(s.clone())
+        }
+        ToolResultContent::Blocks(parts) => {
+            if tr.content.has_images() && !target.capabilities.vision_input {
+                let downgraded = downgrade_multimodal_tool_result(
+                    tr,
+                    ApiKind::OpenAiResponses,
+                    target,
+                    options,
+                    msg_idx,
+                    block_idx,
+                    "target model does not advertise vision_input capability",
+                    omitted_blocks,
+                    representations,
+                )?;
+                Value::String(downgraded)
+            } else {
+                representations.push(ToolResultRepresentation::Complete);
+                let arr: Vec<Value> = parts
+                    .iter()
+                    .map(|p| match p {
+                        ToolResultPart::Text { text } => {
+                            json!({ "type": "input_text", "text": text })
+                        }
+                        ToolResultPart::Image { media_type, data } => json!({
+                            "type": "input_image",
+                            "image_url": format!("data:{media_type};base64,{data}"),
+                        }),
+                    })
+                    .collect();
+                Value::Array(arr)
+            }
+        }
+    };
+    Ok(json!({
+        "type": "function_call_output",
+        "call_id": tr.tool_call_id.as_str(),
+        "output": output_val,
+    }))
+}
 
 /// Checked `OpenAI` Responses API request compiler (Q1 stateless replay).
 pub(crate) fn compile_request_checked(
@@ -47,13 +107,16 @@ pub(crate) fn compile_request_checked(
 
     let url = format!("{}/responses", normalize_openai_base(&target.base_url));
     let mut input_items = Vec::new();
+    let mut omitted_blocks = Vec::new();
+    let mut tool_result_representations = Vec::new();
+    let mut turn_image_wire_bytes = 0usize;
 
     for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role {
             CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content = Vec::new();
-                for block in &msg.blocks {
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
                     match block {
                         ContentBlock::Text(t) if !t.text.is_empty() => {
                             content.push(json!({ "type": "input_text", "text": t.text }));
@@ -79,13 +142,33 @@ pub(crate) fn compile_request_checked(
                                     "content": std::mem::take(&mut content),
                                 }));
                             }
-                            input_items.push(json!({
-                                "type": "function_call_output",
-                                "call_id": tr.tool_call_id.as_str(),
-                                "output": tr.content,
-                            }));
+                            let item = encode_responses_tool_result(
+                                tr,
+                                target,
+                                options,
+                                msg_idx,
+                                block_idx,
+                                &mut turn_image_wire_bytes,
+                                &mut omitted_blocks,
+                                &mut tool_result_representations,
+                            )?;
+                            input_items.push(item);
                         }
-                        _ => {}
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(
+                                    msg_idx,
+                                    block_idx,
+                                    target,
+                                    "refusal block omitted: OpenAI Responses API only accepts refusal on assistant messages",
+                                ));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 if !content.is_empty() {
@@ -115,6 +198,9 @@ pub(crate) fn compile_request_checked(
                         }
                         ContentBlock::Text(t) if !t.text.is_empty() => {
                             text_parts.push(json!({ "type": "output_text", "text": t.text }));
+                        }
+                        ContentBlock::Refusal(r) if !r.refusal.is_empty() => {
+                            text_parts.push(json!({ "type": "refusal", "refusal": r.refusal }));
                         }
                         ContentBlock::ToolCall(tc) => {
                             if tc.raw_arguments.is_some() {
@@ -155,7 +241,12 @@ pub(crate) fn compile_request_checked(
                             }
                             input_items.push(fc_obj);
                         }
-                        _ => {}
+                        ContentBlock::Text(_)
+                        | ContentBlock::Refusal(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolResult(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 if !text_parts.is_empty() {
@@ -167,13 +258,36 @@ pub(crate) fn compile_request_checked(
                 }
             }
             CanonicalRole::Tool => {
-                for block in &msg.blocks {
-                    if let ContentBlock::ToolResult(tr) = block {
-                        input_items.push(json!({
-                            "type": "function_call_output",
-                            "call_id": tr.tool_call_id.as_str(),
-                            "output": tr.content,
-                        }));
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
+                    match block {
+                        ContentBlock::ToolResult(tr) => {
+                            let item = encode_responses_tool_result(
+                                tr,
+                                target,
+                                options,
+                                msg_idx,
+                                block_idx,
+                                &mut turn_image_wire_bytes,
+                                &mut omitted_blocks,
+                                &mut tool_result_representations,
+                            )?;
+                            input_items.push(item);
+                        }
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(
+                                    msg_idx,
+                                    block_idx,
+                                    target,
+                                    "refusal block omitted: OpenAI Responses API only accepts refusal on assistant messages",
+                                ));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
             }
@@ -219,12 +333,21 @@ pub(crate) fn compile_request_checked(
                 })?,
                 None => name,
             };
-            tools.push(json!({
+            let normalized =
+                normalize_schema_for_api(name, &params, ApiKind::OpenAiResponses, false)?;
+            let mut tool_obj = json!({
                 "type": "function",
                 "name": wire_name,
                 "description": desc,
-                "parameters": params,
-            }));
+                "parameters": normalized,
+            });
+            if let Some(strict) = t.get("function").unwrap_or(t).get("strict") {
+                if strict.as_bool() == Some(true) {
+                    validate_openai_strict_schema(name, &normalized)?;
+                }
+                tool_obj["strict"] = strict.clone();
+            }
+            tools.push(tool_obj);
         }
         body["tools"] = Value::Array(tools);
         if target.capabilities.parallel_tool_calls {
@@ -252,18 +375,28 @@ pub(crate) fn compile_request_checked(
         }
     }
     if let Some(format) = &options.response_format {
-        body["text"] = json!({
-            "format": match format {
-                ResponseFormat::Text => json!({ "type": "text" }),
-                ResponseFormat::JsonObject => json!({ "type": "json_object" }),
-                ResponseFormat::JsonSchema { name, schema, strict } => json!({
+        let format_val = match format {
+            ResponseFormat::Text => json!({ "type": "text" }),
+            ResponseFormat::JsonObject => json!({ "type": "json_object" }),
+            ResponseFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            } => {
+                let normalized =
+                    normalize_schema_for_api(name, schema, ApiKind::OpenAiResponses, false)?;
+                if *strict {
+                    validate_openai_strict_schema(name, &normalized)?;
+                }
+                json!({
                     "type": "json_schema",
                     "name": name,
-                    "schema": schema,
+                    "schema": normalized,
                     "strict": strict,
-                }),
+                })
             }
-        });
+        };
+        body["text"] = json!({ "format": format_val });
     }
     if target.capabilities.supports_temperature
         && let Some(temp) = gen_params.temperature
@@ -311,10 +444,27 @@ pub(crate) fn compile_request_checked(
         url,
         headers: Vec::new(),
         body,
-        omitted_blocks: Vec::new(),
+        omitted_blocks,
+        tool_result_representations,
         aliases: std::sync::Arc::default(),
         connection_id: None,
     })
+}
+
+fn refusal_omission(
+    message_index: usize,
+    block_index: usize,
+    target: &ProviderTarget,
+    notice: &str,
+) -> OmittedBlock {
+    OmittedBlock {
+        message_index,
+        block_index,
+        provider_id: target.provider_id.clone(),
+        api_kind: ApiKind::OpenAiResponses,
+        block_type: "refusal".to_owned(),
+        notice: notice.to_owned(),
+    }
 }
 
 /// Compiles a canonical conversation into an `OpenAI` Responses API request.
@@ -334,6 +484,7 @@ pub fn compile_request(
                 "stream": options.stream,
             }),
             omitted_blocks: Vec::new(),
+            tool_result_representations: Vec::new(),
             aliases: std::sync::Arc::default(),
             connection_id: None,
         }

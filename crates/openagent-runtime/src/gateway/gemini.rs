@@ -6,15 +6,19 @@ pub use decode::decode_sse_json;
 pub(crate) use decode::{GeminiStreamDecoder, decode_completion_json};
 
 use crate::gateway::alias::ToolAliasMap;
-use crate::gateway::schema::{extract_function_tool, translate_schema_for_gemini};
+use crate::gateway::schema::{extract_function_tool, normalize_schema_for_api};
+use crate::gateway::target::{
+    downgrade_multimodal_tool_result, is_gemini_3_or_later, track_turn_image_wire_bytes,
+};
 use crate::gateway::url::normalize_provider_root;
 use crate::gateway::{
     CompileError, CompileOptions, CompiledProviderRequest, ProviderTarget, ReasoningMode,
-    ResponseFormat, ToolChoice,
+    ResponseFormat, ToolChoice, ToolResultRepresentation,
 };
 use openagent_protocol::EffortLevel;
 use openagent_protocol::messages::{
-    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource,
+    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource, OmittedBlock,
+    ToolResultContent, ToolResultPart,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -67,12 +71,15 @@ pub(crate) fn compile_request_checked(
     }
 
     let mut contents = Vec::new();
+    let mut omitted_blocks = Vec::new();
+    let mut tool_result_representations = Vec::new();
+    let mut turn_image_wire_bytes = 0usize;
     for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role {
             CanonicalRole::System => {}
             CanonicalRole::User | CanonicalRole::Tool => {
                 let mut parts = Vec::new();
-                for block in &msg.blocks {
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
                     match block {
                         ContentBlock::Text(t) if !t.text.is_empty() => {
                             parts.push(json!({ "text": t.text }));
@@ -127,17 +134,86 @@ pub(crate) fn compile_request_checked(
                                 })?,
                                 None => orig_name,
                             };
-                            parts.push(json!({
-                                "functionResponse": {
+                            track_turn_image_wire_bytes(&mut turn_image_wire_bytes, tr)?;
+                            let fr = if tr.content.has_images() {
+                                if is_gemini_3_or_later(&target.model_id)
+                                    && target.capabilities.vision_input
+                                {
+                                    tool_result_representations
+                                        .push(ToolResultRepresentation::Complete);
+                                    let inline_parts: Vec<Value> = match &tr.content {
+                                        ToolResultContent::Blocks(ps) => ps
+                                            .iter()
+                                            .filter_map(|p| match p {
+                                                ToolResultPart::Image { media_type, data } => {
+                                                    Some(json!({
+                                                        "inlineData": {
+                                                            "mimeType": media_type,
+                                                            "data": data,
+                                                        }
+                                                    }))
+                                                }
+                                                ToolResultPart::Text { .. } => None,
+                                            })
+                                            .collect(),
+                                        ToolResultContent::Text(_) => Vec::new(),
+                                    };
+                                    json!({
+                                        "name": wire_name,
+                                        "response": {
+                                            "content": tr.content.text_only(),
+                                            "isError": tr.is_error,
+                                        },
+                                        "parts": inline_parts,
+                                    })
+                                } else {
+                                    let reason = if is_gemini_3_or_later(&target.model_id) {
+                                        "target model does not advertise vision_input capability"
+                                    } else {
+                                        "Gemini multimodal functionResponse.parts requires Gemini 3+"
+                                    };
+                                    let downgraded = downgrade_multimodal_tool_result(
+                                        tr,
+                                        ApiKind::GeminiGenerateContent,
+                                        target,
+                                        options,
+                                        msg_idx,
+                                        block_idx,
+                                        reason,
+                                        &mut omitted_blocks,
+                                        &mut tool_result_representations,
+                                    )?;
+                                    json!({
+                                        "name": wire_name,
+                                        "response": {
+                                            "content": downgraded,
+                                            "isError": tr.is_error,
+                                        }
+                                    })
+                                }
+                            } else {
+                                tool_result_representations
+                                    .push(ToolResultRepresentation::Complete);
+                                json!({
                                     "name": wire_name,
                                     "response": {
-                                        "content": tr.content,
+                                        "content": tr.content.text_only(),
                                         "isError": tr.is_error,
                                     }
-                                }
-                            }));
+                                })
+                            };
+                            parts.push(json!({ "functionResponse": fr }));
                         }
-                        _ => {}
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(msg_idx, block_idx, target));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 // C-07: coalesce consecutive user/tool turns.
@@ -163,10 +239,14 @@ pub(crate) fn compile_request_checked(
                                 inline_sigs.insert(sig.clone());
                             }
                         }
-                        _ => {}
+                        ContentBlock::Image(_)
+                        | ContentBlock::ToolResult(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Refusal(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
-                for block in &msg.blocks {
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
                     match block {
                         ContentBlock::Opaque(ob)
                             if ob.api_kind == ApiKind::GeminiGenerateContent =>
@@ -192,6 +272,11 @@ pub(crate) fn compile_request_checked(
                                     part["thoughtSignature"] = json!(sig);
                                 }
                                 parts.push(part);
+                            }
+                        }
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(msg_idx, block_idx, target));
                             }
                         }
                         ContentBlock::ToolCall(tc) => {
@@ -228,7 +313,10 @@ pub(crate) fn compile_request_checked(
                             }
                             parts.push(part);
                         }
-                        _ => {}
+                        ContentBlock::Image(_)
+                        | ContentBlock::ToolResult(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 push_or_coalesce_gemini_turn(&mut contents, "model", parts);
@@ -260,19 +348,24 @@ pub(crate) fn compile_request_checked(
                 })?,
                 None => name,
             };
-            // Q6: use parametersJsonSchema only where verified supported; else strict OpenAPI translator.
+            // Q6: normalize schema (bounded local $ref expansion, caps, and strict OpenAPI translation when needed).
+            let normalized = normalize_schema_for_api(
+                name,
+                &params,
+                ApiKind::GeminiGenerateContent,
+                target.capabilities.supports_parameters_json_schema,
+            )?;
             if target.capabilities.supports_parameters_json_schema {
                 decls.push(json!({
                     "name": wire_name,
                     "description": desc,
-                    "parametersJsonSchema": params,
+                    "parametersJsonSchema": normalized,
                 }));
             } else {
-                let translated = translate_schema_for_gemini(name, &params)?;
                 decls.push(json!({
                     "name": wire_name,
                     "description": desc,
-                    "parameters": translated,
+                    "parameters": normalized,
                 }));
             }
         }
@@ -330,7 +423,8 @@ pub(crate) fn compile_request_checked(
             }
             ResponseFormat::JsonSchema { name, schema, .. } => {
                 gen_cfg.insert("responseMimeType".to_owned(), json!("application/json"));
-                let translated = translate_schema_for_gemini(name, schema)?;
+                let translated =
+                    normalize_schema_for_api(name, schema, ApiKind::GeminiGenerateContent, false)?;
                 gen_cfg.insert("responseSchema".to_owned(), translated);
             }
         }
@@ -373,10 +467,28 @@ pub(crate) fn compile_request_checked(
         url,
         headers: Vec::new(),
         body,
-        omitted_blocks: Vec::new(),
+        omitted_blocks,
+        tool_result_representations,
         aliases: std::sync::Arc::default(),
         connection_id: None,
     })
+}
+
+fn refusal_omission(
+    message_index: usize,
+    block_index: usize,
+    target: &ProviderTarget,
+) -> OmittedBlock {
+    OmittedBlock {
+        message_index,
+        block_index,
+        provider_id: target.provider_id.clone(),
+        api_kind: ApiKind::GeminiGenerateContent,
+        block_type: "refusal".to_owned(),
+        notice:
+            "refusal block omitted: Gemini generateContent API does not accept refusal replay parts"
+                .to_owned(),
+    }
 }
 
 /// Compiles a canonical conversation into a Gemini `generateContent` request.
@@ -401,6 +513,7 @@ pub fn compile_request(
             headers: Vec::new(),
             body: json!({ "contents": [] }),
             omitted_blocks: Vec::new(),
+            tool_result_representations: Vec::new(),
             aliases: std::sync::Arc::default(),
             connection_id: None,
         }

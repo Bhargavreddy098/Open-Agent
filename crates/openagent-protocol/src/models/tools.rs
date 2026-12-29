@@ -48,13 +48,28 @@ pub struct PermissionResponse {
     /// Decision chosen by the user.
     pub decision: PermissionDecision,
     /// Policy generation carried by the approval request this answers; a
-    /// mismatch against the active generation is rejected as stale.
+    /// mismatch or missing value is rejected as stale.
     #[serde(default)]
     pub policy_generation: Option<PolicyGeneration>,
     /// `true` only for a decision explicitly confirmed by the user in the UI.
     /// `AllowAlways` may persist a permanent rule only when this is set.
     #[serde(default)]
     pub confirmed: bool,
+    /// Identifier of the permission request this reply answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<PermissionId>,
+    /// Session identifier bound to the permission request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// Run identifier bound to the permission request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Tool call identifier bound to the permission request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// SHA-256 hex digest of length-prefixed tool name and canonical JSON args.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_digest: Option<String>,
 }
 
 impl PermissionResponse {
@@ -68,6 +83,11 @@ impl PermissionResponse {
             decision,
             policy_generation,
             confirmed: false,
+            request_id: None,
+            session_id: None,
+            run_id: None,
+            tool_call_id: None,
+            args_digest: None,
         }
     }
 
@@ -81,6 +101,11 @@ impl PermissionResponse {
             decision,
             policy_generation,
             confirmed: true,
+            request_id: None,
+            session_id: None,
+            run_id: None,
+            tool_call_id: None,
+            args_digest: None,
         }
     }
 
@@ -92,6 +117,18 @@ impl PermissionResponse {
         policy_generation: Option<PolicyGeneration>,
     ) -> Self {
         Self::confirmed(decision, policy_generation)
+    }
+
+    /// Attaches the full 6-field approval identity copied from `request`.
+    #[must_use]
+    pub fn with_identity(mut self, request: &PermissionRequest) -> Self {
+        self.request_id = Some(request.id.clone());
+        self.session_id = Some(request.session_id.clone());
+        self.run_id.clone_from(&request.run_id);
+        self.tool_call_id.clone_from(&request.tool_call_id);
+        self.args_digest.clone_from(&request.args_digest);
+        self.policy_generation = request.policy_generation;
+        self
     }
 }
 
@@ -222,6 +259,12 @@ pub struct PermissionRequest {
     /// Identifier of the run requesting approval.
     #[serde(default)]
     pub run_id: Option<String>,
+    /// Identifier of the tool call awaiting approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// SHA-256 hex digest of length-prefixed tool name and canonical JSON args.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_digest: Option<String>,
     /// Ordered subagent run or role identifiers when the request originates inside a subagent.
     #[serde(default)]
     pub subagent_chain: Vec<String>,

@@ -11,12 +11,11 @@ pub fn classify_tool_risk(name: &str, args: &BTreeMap<String, Value>) -> ToolRis
     match name {
         "bash" => {
             let cmd = arg_str(args, "command").unwrap_or("").trim();
-            let first = cmd.split_whitespace().next().unwrap_or("");
             let truncated: String = cmd.chars().take(120).collect();
-            let suggested = if first.is_empty() {
-                "bash".to_owned()
+            let suggested = if cmd.is_empty() {
+                String::new()
             } else {
-                format!("bash:{first}*")
+                format!("bash:{cmd}")
             };
             ToolRiskInfo {
                 reason: format!("Run bash command: {truncated}"),
@@ -90,12 +89,21 @@ pub fn evaluate_mcp_permission(
     }
     if persistent_rules.iter().any(|rule| {
         let trimmed = rule.trim();
-        trimmed == "*"
-            || trimmed == slug_name
+        if trimmed.is_empty()
+            || trimmed == "*"
+            || trimmed == "mcp__*"
+            || trimmed == "*:*"
+            || trimmed.starts_with("*:")
+        {
+            return false;
+        }
+        trimmed == slug_name
             || trimmed == server_exact
             || trimmed == server_wildcard
             || trimmed.strip_suffix('*').is_some_and(|prefix| {
-                server_exact.starts_with(prefix) || slug_name.starts_with(prefix)
+                !prefix.is_empty()
+                    && prefix != "mcp__"
+                    && (server_exact.starts_with(prefix) || slug_name.starts_with(prefix))
             })
     }) {
         return ToolPolicy::Allow;
@@ -194,7 +202,12 @@ pub fn is_safe_auto_bash_command(command: &str) -> bool {
         .chars()
         .any(|c| matches!(c, ';' | '|' | '&' | '>' | '<' | '`' | '\n' | '\r'))
         || cmd.contains("$(");
+    let has_unsafe_git_flag = (cmd.starts_with("git diff") || cmd.starts_with("git log"))
+        && cmd
+            .split_whitespace()
+            .any(|tok| tok == "--output" || tok.starts_with("--output=") || tok == "--no-index");
     !has_shell_chain
+        && !has_unsafe_git_flag
         && [
             "git status",
             "git diff",
@@ -206,17 +219,20 @@ pub fn is_safe_auto_bash_command(command: &str) -> bool {
             "dir",
         ]
         .iter()
-        .any(|prefix| cmd.starts_with(prefix))
+        .any(|prefix| {
+            cmd.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        })
 }
 
 fn match_rule(rule: &str, tool_name: &str, args: &BTreeMap<String, Value>) -> bool {
     let trimmed = rule.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed == "*" {
         return false;
     }
     // Preserve backward compatibility with saved `run_command` rules from earlier versions.
     let matches_tool =
-        |pat: &str| pat == "*" || pat == tool_name || (tool_name == "bash" && pat == "run_command");
+        |pat: &str| pat == tool_name || (tool_name == "bash" && pat == "run_command");
     if matches_tool(trimmed) {
         return true;
     }
@@ -230,6 +246,9 @@ fn match_rule(rule: &str, tool_name: &str, args: &BTreeMap<String, Value>) -> bo
             arg_str(args, "path").unwrap_or("")
         };
         if let Some(prefix) = pat_arg.strip_suffix('*') {
+            if prefix.is_empty() {
+                return tool_name.starts_with("mcp__") && tool_name.len() > 5;
+            }
             return target.trim_start().starts_with(prefix);
         }
         return target == pat_arg;

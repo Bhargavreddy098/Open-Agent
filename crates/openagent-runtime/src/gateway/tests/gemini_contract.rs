@@ -34,6 +34,8 @@ fn gemini_function_response_uses_tool_name_not_tool_call_id() {
                 arguments: json!({ "command": "ls" }),
                 raw_arguments: None,
                 thought_signature: None,
+                connection_id: None,
+                model_id: None,
                 item_id: None,
                 cache_control: None,
                 extra: BTreeMap::default(),
@@ -46,7 +48,7 @@ fn gemini_function_response_uses_tool_name_not_tool_call_id() {
             blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
                 tool_call_id: ToolCallId::new("call_abc"),
                 tool_name: None,
-                content: "Cargo.toml".to_owned(),
+                content: "Cargo.toml".into(),
                 is_error: false,
                 cache_control: None,
                 extra: BTreeMap::default(),
@@ -211,6 +213,7 @@ fn gemini_stream_decoder_m2_m5_malformed_fc_and_empty_thought_sig() {
             &target,
             &json!({}),
             &crate::gateway::limits::DecoderLimits::default(),
+            None,
             None,
             1,
         )

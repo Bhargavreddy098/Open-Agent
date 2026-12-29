@@ -1,12 +1,72 @@
-//! Skill directory discovery, path-contained resource reads, and prompt formatting.
+//! Skill directory discovery, handle-bounded resource reads, and prompt formatting.
 
 use super::frontmatter::{parse_skill_frontmatter, strip_frontmatter, truncate_chars};
 use super::{MAX_PER_SKILL_CHARS, MAX_TOTAL_PINNED_SKILLS_CHARS};
-use crate::tools::resolve_contained_path;
+use crate::workspace_fs::{WorkspaceEntryKind, WorkspaceFs, validate_relative};
+use openagent_protocol::policy::WorkspaceRoot;
 use openagent_protocol::{SkillInfo, SkillMode};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+
+/// Hard byte cap for any single `SKILL.md` or skill resource read (256 KiB).
+const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
+
+fn open_dir_fs(dir: &Path) -> Result<WorkspaceFs, String> {
+    let meta =
+        std::fs::symlink_metadata(dir).map_err(|e| format!("Skill directory unavailable: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Access denied: skill directory must not be a symlink.".to_owned());
+    }
+    let canonical =
+        std::fs::canonicalize(dir).map_err(|e| format!("Skill directory unavailable: {e}"))?;
+    let root =
+        WorkspaceRoot::new(canonical).map_err(|e| format!("Skill directory unavailable: {e}"))?;
+    WorkspaceFs::open(root).map_err(|e| format!("Skill directory unavailable: {e}"))
+}
+
+fn ensure_regular_file(fs: &WorkspaceFs, rel: &str) -> Result<(), String> {
+    let components = validate_relative(rel).map_err(|e| format!("Access denied: {e}"))?;
+    let (file_name, parents) = components
+        .split_last()
+        .ok_or_else(|| "Access denied: empty skill resource path.".to_owned())?;
+    let mut current_rel = String::new();
+    for part in parents {
+        let entries = if current_rel.is_empty() {
+            fs.list_root_entries()
+        } else {
+            fs.list_entries(&current_rel)
+        }
+        .map_err(|e| format!("Skill directory unavailable: {e}"))?;
+        let Some(entry) = entries.iter().find(|e| e.name == *part) else {
+            return Err(format!("Skill resource `{rel}` not found."));
+        };
+        if entry.kind != WorkspaceEntryKind::Directory {
+            return Err(format!(
+                "Access denied: `{rel}` traverses a non-directory or symlink."
+            ));
+        }
+        if !current_rel.is_empty() {
+            current_rel.push('/');
+        }
+        current_rel.push_str(part);
+    }
+    let entries = if current_rel.is_empty() {
+        fs.list_root_entries()
+    } else {
+        fs.list_entries(&current_rel)
+    }
+    .map_err(|e| format!("Skill directory unavailable: {e}"))?;
+    let Some(entry) = entries.iter().find(|e| e.name == *file_name) else {
+        return Err(format!("Skill resource `{rel}` not found."));
+    };
+    if entry.kind != WorkspaceEntryKind::File {
+        return Err(format!(
+            "Access denied: skill resource `{rel}` is not a regular file."
+        ));
+    }
+    Ok(())
+}
 
 /// Scans workspace and user skill directories for `SKILL.md` manifests (no plugin roots).
 pub fn discover_skills(
@@ -86,9 +146,14 @@ pub(super) fn discover_skills_with_global(
     skills
 }
 
-/// Reads the markdown body of a skill file (excluding YAML frontmatter), truncated safely.
+/// Reads the markdown body of a skill file (excluding YAML frontmatter) through
+/// a handle-bounded [`WorkspaceFs`] read capped at [`MAX_SKILL_FILE_BYTES`].
 pub fn read_skill_instructions(path: &Path, max_chars: usize) -> Option<String> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let skill_dir = path.parent()?;
+    let file_name = path.file_name()?.to_str()?;
+    let fs = open_dir_fs(skill_dir).ok()?;
+    ensure_regular_file(&fs, file_name).ok()?;
+    let raw = fs.read_text_bounded(file_name, MAX_SKILL_FILE_BYTES).ok()?;
     let body = strip_frontmatter(&raw);
     let trimmed = body.trim();
     if trimmed.is_empty() {
@@ -97,7 +162,8 @@ pub fn read_skill_instructions(path: &Path, max_chars: usize) -> Option<String> 
     Some(truncate_chars(trimmed, max_chars))
 }
 
-/// Reads a skill's main `SKILL.md` body or a contained relative resource file on demand.
+/// Reads a skill's main `SKILL.md` body or a contained relative resource file
+/// through [`WorkspaceFs`] capped at [`MAX_SKILL_FILE_BYTES`].
 pub fn read_skill_resource(
     skill: &SkillInfo,
     resource: Option<&str>,
@@ -107,36 +173,25 @@ pub fn read_skill_resource(
     let skill_dir = skill_file
         .parent()
         .ok_or_else(|| "Skill path has no parent directory.".to_owned())?;
-    let canon_dir = skill_dir
-        .canonicalize()
-        .map_err(|e| format!("Skill directory unavailable: {e}"))?;
+    let fs = open_dir_fs(skill_dir)?;
 
     let rel = resource.unwrap_or("").trim();
-    let target = if rel.is_empty() || rel.eq_ignore_ascii_case("SKILL.md") {
-        let canon = skill_file
-            .canonicalize()
-            .map_err(|e| format!("Skill file unavailable: {e}"))?;
-        if !canon.starts_with(&canon_dir) {
-            return Err("Access denied: SKILL.md escapes skill directory.".to_owned());
-        }
-        canon
+    let is_main = rel.is_empty() || rel.eq_ignore_ascii_case("SKILL.md");
+    let target_rel = if is_main {
+        skill_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "Skill file name is invalid.".to_owned())?
+            .to_owned()
     } else {
-        let resolved = resolve_contained_path(&canon_dir, rel)?;
-        let canon = resolved
-            .canonicalize()
-            .map_err(|e| format!("Skill resource `{rel}` not found: {e}"))?;
-        if !canon.starts_with(&canon_dir) {
-            return Err("Access denied: skill resource escapes skill directory.".to_owned());
-        }
-        if !canon.is_file() {
-            return Err(format!("Skill resource `{rel}` is not a regular file."));
-        }
-        canon
+        rel.to_owned()
     };
 
-    let raw = std::fs::read_to_string(&target)
+    ensure_regular_file(&fs, &target_rel)?;
+    let raw = fs
+        .read_text_bounded(&target_rel, MAX_SKILL_FILE_BYTES)
         .map_err(|e| format!("Failed reading skill resource: {e}"))?;
-    let text = if rel.is_empty() || rel.eq_ignore_ascii_case("SKILL.md") {
+    let text = if is_main {
         strip_frontmatter(&raw).trim()
     } else {
         raw.trim()
@@ -147,30 +202,37 @@ pub fn read_skill_resource(
     Ok(truncate_chars(text, max_chars))
 }
 
-/// Lists relative resource paths inside `references/`, `scripts/`, and `assets/` (capped at 64).
+/// Lists relative regular-file resource paths inside `references/`, `scripts/`,
+/// and `assets/` via [`WorkspaceFs`] (skipping symlinks, capped at 64).
 pub fn list_skill_resources(skill: &SkillInfo) -> Vec<String> {
     let Some(skill_dir) = Path::new(&skill.path).parent() else {
         return Vec::new();
     };
+    let Ok(fs) = open_dir_fs(skill_dir) else {
+        return Vec::new();
+    };
+    let Ok(root_entries) = fs.list_root_entries() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for subdir in ["references", "scripts", "assets"] {
-        let dir = skill_dir.join(subdir);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        if !root_entries
+            .iter()
+            .any(|e| e.name == subdir && e.kind == WorkspaceEntryKind::Directory)
+        {
+            continue;
+        }
+        let Ok(entries) = fs.list_entries(subdir) else {
             continue;
         };
-        for entry in entries.filter_map(Result::ok) {
-            if out.len() >= 64 {
-                return out;
-            }
-            let path = entry.path();
-            if path.is_file()
-                && let Some(name) = path.file_name().and_then(|n| n.to_str())
-            {
-                out.push(format!("{subdir}/{name}"));
+        for entry in entries {
+            if entry.kind == WorkspaceEntryKind::File {
+                out.push(format!("{subdir}/{}", entry.name));
             }
         }
     }
     out.sort();
+    out.truncate(64);
     out
 }
 
@@ -182,6 +244,13 @@ pub fn build_active_skills_prompt(skills: &[SkillInfo]) -> String {
         .iter()
         .filter(|s| s.enabled && (s.active || matches!(s.mode, SkillMode::Pinned)))
     {
+        if !skill.allowed_tools.is_empty() {
+            tracing::warn!(
+                skill_id = %skill.id,
+                allowed_tools = %skill.allowed_tools.join(", "),
+                "skill declares allowed_tools which are ignored; active permission policy applies"
+            );
+        }
         let remaining = MAX_TOTAL_PINNED_SKILLS_CHARS.saturating_sub(used);
         if remaining < 64 {
             break;
@@ -252,46 +321,44 @@ fn scan_dir(
     seen_ids: &mut BTreeSet<String>,
     out: &mut Vec<SkillInfo>,
 ) {
-    let Ok(canon_root) = dir.canonicalize() else {
+    let Ok(fs) = open_dir_fs(dir) else {
         return;
     };
-    let Ok(entries) = std::fs::read_dir(&canon_root) else {
+    let Ok(entries) = fs.list_root_entries() else {
         return;
     };
-    for entry in entries.filter_map(Result::ok) {
-        let skill_dir = entry.path();
-        if !skill_dir.is_dir() {
+    for entry in entries {
+        // Reject symlinks/reparse points and non-directories inside the skill root.
+        if entry.kind != WorkspaceEntryKind::Directory {
             continue;
         }
-        // Reject symlinks escaping the scanned skill root.
-        let Ok(canon_skill_dir) = skill_dir.canonicalize() else {
-            continue;
-        };
-        if !canon_skill_dir.starts_with(&canon_root) {
-            continue;
-        }
-        let skill_file = canon_skill_dir.join("SKILL.md");
-        if !skill_file.is_file() {
-            continue;
-        }
-        let Ok(canon_skill_file) = skill_file.canonicalize() else {
-            continue;
-        };
-        if !canon_skill_file.starts_with(&canon_skill_dir) {
-            continue;
-        }
-        let folder_id = skill_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .trim()
-            .to_owned();
+        let folder_id = entry.name.trim().to_owned();
         if folder_id.is_empty() || seen_ids.contains(&folder_id) {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&canon_skill_file) else {
+        let Ok(sub_entries) = fs.list_entries(&folder_id) else {
             continue;
         };
+        if !sub_entries
+            .iter()
+            .any(|e| e.name == "SKILL.md" && e.kind == WorkspaceEntryKind::File)
+        {
+            continue;
+        }
+        let rel_manifest = format!("{folder_id}/SKILL.md");
+        let Ok(raw) = fs.read_text_bounded(&rel_manifest, MAX_SKILL_FILE_BYTES) else {
+            continue;
+        };
+        let has_scripts = sub_entries
+            .iter()
+            .any(|e| e.name == "scripts" && e.kind == WorkspaceEntryKind::Directory);
+        let has_references = sub_entries
+            .iter()
+            .any(|e| e.name == "references" && e.kind == WorkspaceEntryKind::Directory);
+        let has_assets = sub_entries
+            .iter()
+            .any(|e| e.name == "assets" && e.kind == WorkspaceEntryKind::Directory);
+        let skill_file = dir.join(&folder_id).join("SKILL.md");
         let fm = parse_skill_frontmatter(&raw);
         let name = fm.name.unwrap_or_else(|| folder_id.clone());
         let is_disabled = disabled_ids.contains(&folder_id);
@@ -309,7 +376,7 @@ fn scan_dir(
             name,
             description: fm.description,
             scope: scope.to_owned(),
-            path: canon_skill_file.display().to_string(),
+            path: skill_file.display().to_string(),
             enabled: !is_disabled,
             active: is_pinned,
             mode,
@@ -318,9 +385,9 @@ fn scan_dir(
             compatibility: fm.compatibility,
             metadata: fm.metadata,
             allowed_tools: fm.allowed_tools,
-            has_scripts: canon_skill_dir.join("scripts").is_dir(),
-            has_references: canon_skill_dir.join("references").is_dir(),
-            has_assets: canon_skill_dir.join("assets").is_dir(),
+            has_scripts,
+            has_references,
+            has_assets,
         });
     }
 }

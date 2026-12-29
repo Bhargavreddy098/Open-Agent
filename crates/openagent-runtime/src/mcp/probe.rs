@@ -5,9 +5,11 @@ use super::config::{
     status_error,
 };
 use super::http::{build_http_client, http_initialize, http_post_jsonrpc};
+use super::limits::McpResponseBudget;
 use super::parse_initialize_capabilities;
 use super::stdio::McpStdioSession;
 use crate::secrets::redact_with_values;
+use openagent_protocol::policy::WorkspaceTrust;
 use openagent_protocol::{
     McpConnectionState, McpServerConfig, McpServerStatus, McpToolInfo, McpTransportKind,
 };
@@ -16,22 +18,27 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 /// Performs an MCP `initialize` + `tools/list` handshake without external vault secrets.
-pub fn probe_mcp_server(config: &McpServerConfig) -> McpServerStatus {
+///
+/// Stdio servers fail closed without spawning when `trust` is [`WorkspaceTrust::Untrusted`].
+pub fn probe_mcp_server(config: &McpServerConfig, trust: WorkspaceTrust) -> McpServerStatus {
     let empty = BTreeMap::new();
-    probe_mcp_server_with_secrets(config, &empty)
+    probe_mcp_server_with_secrets(config, &empty, trust)
 }
 
 /// Performs an MCP `initialize` + `tools/list` handshake using a secret vault snapshot.
+///
+/// Stdio servers fail closed without spawning when `trust` is [`WorkspaceTrust::Untrusted`].
 pub fn probe_mcp_server_with_secrets(
     config: &McpServerConfig,
     secrets: &BTreeMap<String, String>,
+    trust: WorkspaceTrust,
 ) -> McpServerStatus {
     if !config.enabled {
         return status_disconnected(config, "Disabled", None);
     }
 
     match config.transport {
-        McpTransportKind::Stdio => probe_stdio_server(config, secrets),
+        McpTransportKind::Stdio => probe_stdio_server(config, secrets, trust),
         McpTransportKind::Http | _ => probe_http_server(config, secrets),
     }
 }
@@ -39,8 +46,18 @@ pub fn probe_mcp_server_with_secrets(
 fn probe_stdio_server(
     config: &McpServerConfig,
     secrets: &BTreeMap<String, String>,
+    trust: WorkspaceTrust,
 ) -> McpServerStatus {
     let secret_values = collect_secret_values(config, secrets);
+    if !matches!(trust, WorkspaceTrust::Trusted { .. }) {
+        return status_error(
+            config,
+            "Workspace untrusted",
+            None,
+            "MCP stdio server blocked: workspace is untrusted.",
+            &secret_values,
+        );
+    }
     if config.command.trim().is_empty() {
         return status_error(
             config,
@@ -53,10 +70,17 @@ fn probe_stdio_server(
 
     let start = Instant::now();
     let timeout = effective_timeout(config.timeout_ms);
-    let mut session = match McpStdioSession::spawn(config, secrets) {
+    let budget = McpResponseBudget::default();
+    let mut session = match McpStdioSession::spawn(config, secrets, trust, &budget) {
         Ok(s) => s,
         Err(err) => {
-            return status_error(config, "Launch failed", None, &err, &secret_values);
+            return status_error(
+                config,
+                "Launch failed",
+                None,
+                &err.message(),
+                &secret_values,
+            );
         }
     };
     let protocol_version = Some(session.protocol_version.clone());
@@ -141,25 +165,29 @@ fn probe_http_server(
 
     let start = Instant::now();
     let timeout = effective_timeout(config.timeout_ms);
+    let budget = McpResponseBudget::default();
     let client = match build_http_client(timeout) {
         Ok(c) => c,
-        Err(err) => return status_error(config, "HTTP error", None, &err, &secret_values),
+        Err(err) => {
+            return status_error(config, "HTTP error", None, &err.message(), &secret_values);
+        }
     };
     let headers = resolve_http_headers(config, secrets);
 
-    let (init_payload, session_id) = match http_initialize(&client, url, &headers, None) {
-        Ok(res) => res,
-        Err(err) => {
-            let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return status_error(
-                config,
-                "Handshake failed",
-                Some(latency_ms),
-                &err,
-                &secret_values,
-            );
-        }
-    };
+    let (init_payload, session_id) =
+        match http_initialize(&client, url, &headers, None, &budget, None) {
+            Ok(res) => res,
+            Err(err) => {
+                let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                return status_error(
+                    config,
+                    "Handshake failed",
+                    Some(latency_ms),
+                    &err.message(),
+                    &secret_values,
+                );
+            }
+        };
 
     let server_version = init_payload
         .get("result")
@@ -206,6 +234,7 @@ fn probe_http_server(
         session_id.as_deref(),
         &tools_body,
         2,
+        &budget,
     );
     let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -223,7 +252,7 @@ fn probe_http_server(
                 protocol_version,
                 plugin_id: config.plugin_id.clone(),
                 tools: Vec::new(),
-                error: Some(redact_with_values(&err, &refs)),
+                error: Some(redact_with_values(&err.message(), &refs)),
             };
         }
     };

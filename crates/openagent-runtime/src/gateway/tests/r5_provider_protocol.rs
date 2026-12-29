@@ -137,7 +137,7 @@ fn r5_i8_anthropic_block_guards_content_limit_and_compile_conflicts()
         "usage": { "input_tokens": 1, "output_tokens": 1 }
     });
     assert!(
-        crate::gateway::anthropic::decode_completion_json(&target, &two_blocks, &tight, None)
+        crate::gateway::anthropic::decode_completion_json(&target, &two_blocks, &tight, None, None)
             .is_err(),
         "non-streaming Anthropic decoder must enforce max_content_blocks"
     );
@@ -223,7 +223,8 @@ fn r5_i9_gemini_blocked_usage_and_empty_block_reason() -> Result<(), Box<dyn std
         "promptFeedback": { "blockReason": "SAFETY" },
         "usageMetadata": { "promptTokenCount": 12, "candidatesTokenCount": 0, "totalTokenCount": 12 }
     });
-    let evs = crate::gateway::gemini::decode_completion_json(&target, &blocked, &limits, None, 1)?;
+    let evs =
+        crate::gateway::gemini::decode_completion_json(&target, &blocked, &limits, None, None, 1)?;
     assert!(
         evs.iter()
             .any(|e| matches!(e, NormalizedStreamEvent::Usage(u) if u.input_tokens == Some(12))),
@@ -238,8 +239,14 @@ fn r5_i9_gemini_blocked_usage_and_empty_block_reason() -> Result<(), Box<dyn std
             "content": { "role": "model", "parts": [{ "text": "ok" }] }
         }]
     });
-    let evs2 =
-        crate::gateway::gemini::decode_completion_json(&target, &empty_block, &limits, None, 2)?;
+    let evs2 = crate::gateway::gemini::decode_completion_json(
+        &target,
+        &empty_block,
+        &limits,
+        None,
+        None,
+        2,
+    )?;
     assert!(
         evs2.iter()
             .any(|e| matches!(e, NormalizedStreamEvent::Finish(FinishReason::Stop))),

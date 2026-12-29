@@ -262,3 +262,30 @@ fn terminal_command_reports_output_sentinel_and_exit_code() {
     assert!(result.stdout.contains(CWD_SENTINEL));
     assert_eq!(result.stderr.trim(), "");
 }
+
+#[test]
+fn automations_and_shell_exec_enforce_untrusted_workspace_ceiling() {
+    use openagent_protocol::policy::{HostExecution, WorkspaceTrust};
+    let result = super::run_terminal_command_with_trust(
+        "echo should-not-run",
+        &std::env::temp_dir(),
+        &WorkspaceTrust::Untrusted,
+    );
+    assert!(
+        result.exit_code.is_none(),
+        "untrusted workspace must not run terminal command on host"
+    );
+    assert!(
+        !result.stdout.contains("should-not-run"),
+        "command stdout must be empty when denied"
+    );
+    let policy = super::terminal_effective_policy(
+        &std::env::temp_dir(),
+        &WorkspaceTrust::Untrusted,
+        openagent_protocol::policy::PolicyGeneration::initial(),
+    );
+    assert_eq!(
+        policy.map(|p| p.host_execution),
+        Ok(HostExecution::Forbidden)
+    );
+}

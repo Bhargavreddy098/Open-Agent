@@ -9,8 +9,10 @@
 //! [`RetryClass::Idempotent`] when a stable idempotency key is recorded and the
 //! server or configuration supports idempotency keys. Non-idempotent and
 //! unknown calls that reached the target are never replayed automatically.
-//! Failures before dispatch produce [`AttemptState::Failed`] with a zero
-//! dispatch count and may be retried.
+//! Failures before dispatch produce [`AttemptState::FailedPreDispatch`] with a
+//! zero dispatch count and may be retried; confirmed failures from an executed
+//! target produce [`AttemptState::Failed`] with `dispatch_count >= 1` and are
+//! never retried automatically.
 //!
 //! [`AttemptRecord`] is the pure in-memory state machine. Persistence layers
 //! (for example `db.rs`) map its fields onto their own durable row type; this

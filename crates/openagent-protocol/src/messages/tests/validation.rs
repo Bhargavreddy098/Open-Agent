@@ -160,6 +160,8 @@ fn block_validation_reports_typed_errors() {
     let bad_cache_marker = ContentBlock::Text(TextBlock {
         text: "cached".to_owned(),
         thought_signature: None,
+        connection_id: None,
+        model_id: None,
         cache_control: Some(CacheControl::new("  ")),
         extra: BTreeMap::new(),
     });
@@ -346,6 +348,8 @@ fn duplicate_promoted_json_keys_and_alias_conflicts_rejected() {
     let block = TextBlock {
         text: "hi".to_owned(),
         thought_signature: Some("A".to_owned()),
+        connection_id: None,
+        model_id: None,
         cache_control: None,
         extra: bad_extra,
     };
@@ -369,6 +373,8 @@ fn tool_call_raw_arguments_exclusivity_and_tool_name_mismatch_enforced() {
         arguments: serde_json::json!({}),
         raw_arguments: Some("{bad".to_owned()),
         thought_signature: None,
+        connection_id: None,
+        model_id: None,
         item_id: None,
         cache_control: None,
         extra: BTreeMap::new(),
@@ -544,6 +550,8 @@ fn slice1_review_edge_cases_validated() {
     let text_dup_cc = TextBlock {
         text: "hi".to_owned(),
         thought_signature: None,
+        connection_id: None,
+        model_id: None,
         cache_control: None,
         extra: bad_extra,
     };
@@ -592,4 +600,208 @@ fn slice1_review_edge_cases_validated() {
         ToolCallBlock::new("c1", "bash", serde_json::Value::Null).validate(),
         Err(BlockValidationError::InvalidToolCallArgumentsState)
     );
+}
+
+#[test]
+fn p1_none_connection_id_fails_closed_for_sensitive_metadata() {
+    let provider = crate::ids::ProviderId::from("anthropic-primary");
+    let compat = ProviderCompatibility::none();
+    let model = "claude-sonnet-4-20250514";
+
+    let thinking_none = OpaqueBlock::new(
+        provider.clone(),
+        ApiKind::AnthropicMessages,
+        "thinking",
+        serde_json::json!({
+            "type": "thinking",
+            "thinking": "secret",
+            "signature": "sig_1"
+        }),
+    );
+    let thinking_a = thinking_none
+        .clone()
+        .with_provenance(Some("a".to_owned()), Some(model.to_owned()));
+
+    let cases: [(&OpaqueBlock, Option<&str>, bool, &str); 5] = [
+        (&thinking_none, None, false, "(None, None)"),
+        (&thinking_a, None, false, "(Some(a), None)"),
+        (&thinking_none, Some("a"), false, "(None, Some(a))"),
+        (&thinking_a, Some("b"), false, "(Some(a), Some(b))"),
+        (&thinking_a, Some("a"), true, "(Some(a), Some(a))"),
+    ];
+
+    for (block, target_conn, expected_compat, label) in cases {
+        let target = TargetProvenance {
+            provider_id: &provider,
+            api_kind: ApiKind::AnthropicMessages,
+            connection_id: target_conn,
+            model_id: Some(model),
+        };
+        assert_eq!(
+            compat.is_block_compatible_with_provenance(block, &target),
+            expected_compat,
+            "P1 mismatch for {label}"
+        );
+
+        let messages = [CanonicalMessage::new(
+            "m1",
+            CanonicalRole::Assistant,
+            vec![
+                ContentBlock::Opaque(block.clone()),
+                ContentBlock::Text(TextBlock::new("keep text")),
+                ContentBlock::ToolCall(ToolCallBlock::new(
+                    "call_1",
+                    "bash",
+                    serde_json::json!({ "command": "ls" }),
+                )),
+            ],
+        )];
+        let prepared =
+            prepare_conversation_for_provider_with_provenance(&messages, &target, &compat);
+        if expected_compat {
+            assert_eq!(prepared.omitted.len(), 0, "{label} should replay cleanly");
+            assert_eq!(prepared.messages[0].blocks.len(), 3);
+        } else {
+            assert_eq!(
+                prepared.omitted.len(),
+                1,
+                "{label} must omit sensitive opaque block with diagnostic"
+            );
+            assert_eq!(
+                prepared.messages[0].blocks.len(),
+                2,
+                "{label} must keep plain text and tool call intact"
+            );
+        }
+    }
+
+    // Verify thoughtSignature provenance on TextBlock and ToolCallBlock as well.
+    let mut signed_text = TextBlock::new("signed answer");
+    signed_text.thought_signature = Some("sig_txt".to_owned());
+    let mut signed_tc = ToolCallBlock::new("c_sig", "bash", serde_json::json!({}));
+    signed_tc.thought_signature = Some("sig_tc".to_owned());
+
+    let untagged_msgs = [CanonicalMessage::new(
+        "m_sig",
+        CanonicalRole::Assistant,
+        vec![
+            ContentBlock::Text(signed_text.clone()),
+            ContentBlock::ToolCall(signed_tc.clone()),
+        ],
+    )];
+    let target_none = TargetProvenance {
+        provider_id: &provider,
+        api_kind: ApiKind::GeminiGenerateContent,
+        connection_id: None,
+        model_id: Some(model),
+    };
+    let res_none =
+        prepare_conversation_for_provider_with_provenance(&untagged_msgs, &target_none, &compat);
+    assert_eq!(res_none.omitted.len(), 2);
+    assert!(matches!(
+        &res_none.messages[0].blocks[0],
+        ContentBlock::Text(t) if t.text == "signed answer" && t.thought_signature.is_none()
+    ));
+    assert!(matches!(
+        &res_none.messages[0].blocks[1],
+        ContentBlock::ToolCall(tc) if tc.name == "bash" && tc.thought_signature.is_none()
+    ));
+
+    let tagged_msgs = [CanonicalMessage::new(
+        "m_sig_ok",
+        CanonicalRole::Assistant,
+        vec![
+            ContentBlock::Text(
+                signed_text.with_signature_provenance(Some("a".to_owned()), Some(model.to_owned())),
+            ),
+            ContentBlock::ToolCall(
+                signed_tc.with_signature_provenance(Some("a".to_owned()), Some(model.to_owned())),
+            ),
+        ],
+    )];
+    let target_a = TargetProvenance {
+        provider_id: &provider,
+        api_kind: ApiKind::GeminiGenerateContent,
+        connection_id: Some("a"),
+        model_id: Some(model),
+    };
+    let res_a = prepare_conversation_for_provider_with_provenance(&tagged_msgs, &target_a, &compat);
+    assert_eq!(res_a.omitted.len(), 0);
+    assert!(matches!(
+        &res_a.messages[0].blocks[0],
+        ContentBlock::Text(t) if t.thought_signature.as_deref() == Some("sig_txt")
+    ));
+    assert!(matches!(
+        &res_a.messages[0].blocks[1],
+        ContentBlock::ToolCall(tc) if tc.thought_signature.as_deref() == Some("sig_tc")
+    ));
+}
+
+#[test]
+fn imp2_model_id_provenance_fails_closed_for_all_combos() {
+    let provider = crate::ProviderId::new("anthropic-main");
+    let compat = ProviderCompatibility::none();
+    let conn = "conn-1";
+
+    let combos: [(Option<&str>, Option<&str>, bool, &str); 7] = [
+        (None, None, false, "(None, None)"),
+        (None, Some("m1"), false, "(None, Some(m1))"),
+        (Some("m1"), None, false, "(Some(m1), None)"),
+        (Some("m1"), Some("m2"), false, "(Some(m1), Some(m2))"),
+        (Some("   "), Some("   "), false, "(Some(ws), Some(ws))"),
+        (Some(""), Some(""), false, "(Some(empty), Some(empty))"),
+        (Some("m1"), Some("m1"), true, "(Some(m1), Some(m1))"),
+    ];
+
+    for (src_model, dst_model, expected, label) in combos {
+        let block = OpaqueBlock::new(
+            provider.clone(),
+            ApiKind::AnthropicMessages,
+            "thinking",
+            serde_json::json!({ "type": "thinking", "thinking": "t", "signature": "sig" }),
+        )
+        .with_provenance(Some(conn.to_owned()), src_model.map(str::to_owned));
+        let target = TargetProvenance {
+            provider_id: &provider,
+            api_kind: ApiKind::AnthropicMessages,
+            connection_id: Some(conn),
+            model_id: dst_model,
+        };
+        assert_eq!(
+            compat.is_block_compatible_with_provenance(&block, &target),
+            expected,
+            "IMP-2 opaque model_id mismatch for {label}"
+        );
+
+        let mut signed_text = TextBlock::new("answer");
+        signed_text.thought_signature = Some("sig_txt".to_owned());
+        let signed_text = signed_text
+            .with_signature_provenance(Some(conn.to_owned()), src_model.map(str::to_owned));
+        let mut signed_tc = ToolCallBlock::new("tc1", "bash", serde_json::json!({}));
+        signed_tc.thought_signature = Some("sig_tc".to_owned());
+        let signed_tc = signed_tc
+            .with_signature_provenance(Some(conn.to_owned()), src_model.map(str::to_owned));
+        let msgs = [CanonicalMessage::new(
+            "m_sig",
+            CanonicalRole::Assistant,
+            vec![
+                ContentBlock::Text(signed_text),
+                ContentBlock::ToolCall(signed_tc),
+            ],
+        )];
+        let prepared = prepare_conversation_for_provider_with_provenance(&msgs, &target, &compat);
+        if expected {
+            assert_eq!(
+                prepared.omitted.len(),
+                0,
+                "IMP-2 signature should match for {label}"
+            );
+        } else {
+            assert_eq!(
+                prepared.omitted.len(),
+                2,
+                "IMP-2 signature must fail closed for {label}"
+            );
+        }
+    }
 }

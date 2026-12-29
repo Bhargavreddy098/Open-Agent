@@ -33,12 +33,12 @@ pub(in crate::session::freehand::turn) fn read_openai_sse_stream(
     };
     let stall_limit = Duration::from_secs(ctx.config.freehand.stream_stall_timeout_secs.max(1));
     let (chunk_tx, chunk_rx) = std::sync::mpsc::channel::<Result<String, String>>();
-    let reader_cancel = Arc::clone(ctx.cancel);
+    let reader_cancel = ctx.cancel_handle.observer();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(resp);
         let mut line = String::new();
         loop {
-            if reader_cancel.load(Ordering::Relaxed) {
+            if reader_cancel.is_cancelled() {
                 break;
             }
             line.clear();

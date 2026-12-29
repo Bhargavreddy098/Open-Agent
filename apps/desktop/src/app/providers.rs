@@ -81,6 +81,7 @@ pub(super) fn compose_provider_status(key_warning: Option<&str>, status: &str) -
 pub(super) fn managed_provider_connection(base_url: &str) -> ProviderConnection {
     ProviderConnection {
         id: ProviderId::new(MANAGED_PROVIDER_ID),
+        connection_id: Some(MANAGED_PROVIDER_ID.to_owned()),
         name: MANAGED_PROVIDER_NAME.to_owned(),
         base_url: base_url.to_owned(),
         api_kind: ApiKind::OpenAiChatCompletions,
@@ -164,15 +165,39 @@ impl OpenAgentShell {
         });
         let device_id = new_id("device");
         let client_base = base_url.clone();
+        let (sync_cancel, done_tx) = self.register_background_job();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
+            let cancel_bg = sync_cancel.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    struct DoneGuard(Option<std::sync::mpsc::Sender<()>>);
+                    impl Drop for DoneGuard {
+                        fn drop(&mut self) {
+                            if let Some(tx) = self.0.take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                    }
+                    let _done_guard = DoneGuard(Some(done_tx));
+                    if cancel_bg.is_cancelled() {
+                        return Err(openagent_runtime::gateway::managed::ManagedGatewayError {
+                            kind: ManagedGatewayErrorKind::Unavailable,
+                            message: "Managed catalog sync cancelled.".to_owned(),
+                        });
+                    }
                     let client = ManagedGatewayClient::new(&client_base);
-                    client.sync_with_enrollment(&device_id, existing_token.as_deref())
+                    client.sync_with_enrollment_cancellable(
+                        &device_id,
+                        existing_token.as_deref(),
+                        &cancel_bg,
+                    )
                 })
                 .await;
+            if sync_cancel.is_cancelled() {
+                return;
+            }
             let _ = weak.update(cx, |this, cx| {
                 this.apply_managed_sync_result(&base_url, result, cx);
             });
@@ -278,7 +303,11 @@ impl OpenAgentShell {
                 .timer(Duration::from_secs(delay_secs))
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if !this.streaming {
+                if !this
+                    .shutting_down
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && !this.run_coord.streaming
+                {
                     this.sync_managed_catalog(cx);
                 }
             });
@@ -317,10 +346,10 @@ impl OpenAgentShell {
                     && p.base_url.trim_end_matches('/') == base_url.trim_end_matches('/')
                     && p.api_kind == api_kind
             })
-            .map(|p| (p.id.clone(), p.name.clone()));
-        let (pid, previous_name) = match existing {
-            Some((id, prev_name)) => (id, Some(prev_name)),
-            None => (ProviderId::new(new_id("prov")), None),
+            .map(|p| (p.id.clone(), p.name.clone(), p.connection_id.clone()));
+        let (pid, previous_name, connection_id) = match existing {
+            Some((id, prev_name, existing_conn_id)) => (id, Some(prev_name), existing_conn_id),
+            None => (ProviderId::new(new_id("prov")), None, Some(new_id("conn"))),
         };
 
         let mut key_warning: Option<String> = None;
@@ -358,6 +387,7 @@ impl OpenAgentShell {
         );
         let conn = ProviderConnection {
             id: pid.clone(),
+            connection_id,
             name: name.to_owned(),
             base_url: base_url.to_owned(),
             api_kind,

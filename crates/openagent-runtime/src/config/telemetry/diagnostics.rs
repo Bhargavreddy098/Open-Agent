@@ -3,6 +3,9 @@
 use super::crash::{
     REPORT_COUNTER, active_recovery_transactions, crash_schema_version, newest_log_file,
 };
+use super::logging::{
+    is_safe_rolling_log_file, set_private_log_dir_mode, set_private_log_file_mode,
+};
 use super::redact::redact_for_log;
 use super::{
     CURRENT_SCHEMA_VERSION, DIAGNOSTICS_DIR_NAME, LOG_DIR_NAME, MAX_DIAGNOSTICS_LOG_FILE_BYTES,
@@ -136,11 +139,12 @@ pub struct DiagnosticsReport {
 pub fn export_diagnostics(data_dir: &Path, input: &DiagnosticsInput) -> Result<PathBuf, String> {
     let root = data_dir.join(DIAGNOSTICS_DIR_NAME);
     std::fs::create_dir_all(&root).map_err(|err| {
-        format!(
+        redact_for_log(&format!(
             "failed to create diagnostics directory {}: {err}",
             root.display()
-        )
+        ))
     })?;
+    set_private_log_dir_mode(&root);
     let sequence = REPORT_COUNTER.fetch_add(1, Ordering::Relaxed);
     let bundle = root.join(format!(
         "diagnostics-{}-{}-{sequence}",
@@ -148,11 +152,12 @@ pub fn export_diagnostics(data_dir: &Path, input: &DiagnosticsInput) -> Result<P
         std::process::id()
     ));
     std::fs::create_dir_all(&bundle).map_err(|err| {
-        format!(
+        redact_for_log(&format!(
             "failed to create diagnostics bundle {}: {err}",
             bundle.display()
-        )
+        ))
     })?;
+    set_private_log_dir_mode(&bundle);
 
     let log_dir = input
         .log_dir
@@ -197,9 +202,28 @@ pub fn export_diagnostics(data_dir: &Path, input: &DiagnosticsInput) -> Result<P
         copied_logs,
         skipped_logs,
     };
-    let json = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
-    atomic_write_file(&bundle.join("report.json"), json.as_bytes())?;
+    let report_path = bundle.join("report.json");
+    let json =
+        serde_json::to_string_pretty(&report).map_err(|err| redact_for_log(&err.to_string()))?;
+    atomic_write_file(&report_path, json.as_bytes()).map_err(|err| redact_for_log(&err))?;
+    set_private_log_file_mode(&report_path);
     Ok(bundle)
+}
+
+fn cap_utf8_at_budget(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // Prefer trimming at the last newline so a `[REDACTED]` marker or line is not split.
+    if let Some(nl) = text[..end].rfind('\n') {
+        &text[..=nl]
+    } else {
+        &text[..end]
+    }
 }
 
 fn copy_redacted_logs(
@@ -212,32 +236,38 @@ fn copy_redacted_logs(
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((copied, skipped)),
         Err(err) => {
-            return Err(format!(
+            return Err(redact_for_log(&format!(
                 "failed to read log directory {}: {err}",
                 source_dir.display()
-            ));
+            )));
         }
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_file())
+        .filter(|path| is_safe_rolling_log_file(path))
         .collect();
     paths.sort();
     std::fs::create_dir_all(dest_dir).map_err(|err| {
-        format!(
+        redact_for_log(&format!(
             "failed to create diagnostics log directory {}: {err}",
             dest_dir.display()
-        )
+        ))
     })?;
+    set_private_log_dir_mode(dest_dir);
 
     let mut remaining = MAX_DIAGNOSTICS_LOG_TOTAL_BYTES;
     for path in paths {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let size = std::fs::metadata(&path)
-            .map_err(|err| format!("failed to stat log file {}: {err}", path.display()))?
+        let size = std::fs::symlink_metadata(&path)
+            .map_err(|err| {
+                redact_for_log(&format!(
+                    "failed to stat log file {}: {err}",
+                    path.display()
+                ))
+            })?
             .len();
         let budget = size.min(MAX_DIAGNOSTICS_LOG_FILE_BYTES).min(remaining);
         if budget == 0 {
@@ -248,16 +278,30 @@ fn copy_redacted_logs(
             });
             continue;
         }
-        let (bytes, truncated) = read_log_tail(&path, budget)?;
-        let text = String::from_utf8_lossy(&bytes);
-        let redacted = redact_for_log(&text);
-        std::fs::write(dest_dir.join(name), redacted.as_bytes()).map_err(|err| {
-            format!(
+        let (raw_bytes, truncated) = read_log_tail(&path, budget)?;
+        let safe_text: std::borrow::Cow<'_, str> = if truncated {
+            if let Some(idx) = raw_bytes.iter().position(|&b| b == b'\n') {
+                String::from_utf8_lossy(&raw_bytes[idx + 1..])
+            } else {
+                std::borrow::Cow::Borrowed(
+                    "[partial leading log line omitted: no newline boundary within tail budget]\n",
+                )
+            }
+        } else {
+            String::from_utf8_lossy(&raw_bytes)
+        };
+        let redacted = redact_for_log(&safe_text);
+        let budget_usize = usize::try_from(budget).unwrap_or(usize::MAX);
+        let final_text = cap_utf8_at_budget(&redacted, budget_usize);
+        let dest_path = dest_dir.join(name);
+        std::fs::write(&dest_path, final_text.as_bytes()).map_err(|err| {
+            redact_for_log(&format!(
                 "failed to write diagnostics log {}: {err}",
-                dest_dir.join(name).display()
-            )
+                dest_path.display()
+            ))
         })?;
-        let copied_bytes = u64::try_from(redacted.len()).unwrap_or(u64::MAX);
+        set_private_log_file_mode(&dest_path);
+        let copied_bytes = u64::try_from(final_text.len()).unwrap_or(u64::MAX);
         remaining = remaining.saturating_sub(copied_bytes);
         copied.push(CopiedLog {
             name: name.to_owned(),
@@ -271,19 +315,19 @@ fn copy_redacted_logs(
 
 fn read_log_tail(path: &Path, limit: u64) -> Result<(Vec<u8>, bool), String> {
     let mut file = std::fs::File::open(path)
-        .map_err(|err| format!("failed to open {}: {err}", path.display()))?;
+        .map_err(|err| redact_for_log(&format!("failed to open {}: {err}", path.display())))?;
     let size = file
         .metadata()
-        .map_err(|err| format!("failed to stat {}: {err}", path.display()))?
+        .map_err(|err| redact_for_log(&format!("failed to stat {}: {err}", path.display())))?
         .len();
     let truncated = size > limit;
     if truncated {
         file.seek(std::io::SeekFrom::Start(size - limit))
-            .map_err(|err| format!("failed to seek {}: {err}", path.display()))?;
+            .map_err(|err| redact_for_log(&format!("failed to seek {}: {err}", path.display())))?;
     }
     let mut bytes = Vec::new();
     file.take(limit)
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        .map_err(|err| redact_for_log(&format!("failed to read {}: {err}", path.display())))?;
     Ok((bytes, truncated))
 }

@@ -124,7 +124,9 @@ impl Render for SettingsView {
                                                 .copied()
                                                 .filter(|s| {
                                                     needle.is_empty()
-                                                        || s.label().to_lowercase().contains(&needle)
+                                                        || s.label()
+                                                            .to_lowercase()
+                                                            .contains(&needle)
                                                 })
                                                 .collect();
                                             if visible.is_empty() {
@@ -160,9 +162,8 @@ impl Render for SettingsView {
                                                                 el.bg(active_bg).text_color(fg)
                                                             })
                                                             .when(!active, |el| {
-                                                                el.text_color(fg).hover(move |s| {
-                                                                    s.bg(active_bg)
-                                                                })
+                                                                el.text_color(fg)
+                                                                    .hover(move |s| s.bg(active_bg))
                                                             })
                                                             .child(
                                                                 Icon::new(section_icon(section))
@@ -175,7 +176,9 @@ impl Render for SettingsView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .typography(TypeRole::ChatMessage)
+                                                                    .typography(
+                                                                        TypeRole::ChatMessage,
+                                                                    )
                                                                     .font_weight(if active {
                                                                         FontWeight::MEDIUM
                                                                     } else {
@@ -275,7 +278,12 @@ impl Render for SettingsView {
                                                 }
                                             }),
                                     )
-                                    .child(div().typography(TypeRole::ChatMessage).text_color(muted_fg).child("/"))
+                                    .child(
+                                        div()
+                                            .typography(TypeRole::ChatMessage)
+                                            .text_color(muted_fg)
+                                            .child("/"),
+                                    )
                                     .child(
                                         div()
                                             .typography(TypeRole::ChatMessage)
@@ -383,16 +391,11 @@ impl Render for SettingsView {
                             .items_center()
                             .px_6()
                             .py_8()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(600.))
-                                    .child(motion_fade_up(
-                                        format!("settings-section-{:?}", self.active_section),
-                                        0,
-                                        self.render_section_content(cx),
-                                    )),
-                            ),
+                            .child(div().w_full().max_w(px(600.)).child(motion_fade_up(
+                                format!("settings-section-{:?}", self.active_section),
+                                0,
+                                self.render_section_content(cx),
+                            ))),
                     ),
             )
     }

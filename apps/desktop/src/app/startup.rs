@@ -6,13 +6,277 @@ use openagent_protocol::{
     AutomationId, AutomationKind, AutomationTask, ChatMessage, MAX_SESSION_SUBAGENTS, SessionId,
     SessionUsage, SubagentRecord, ToolStatus,
 };
-use openagent_runtime::db::{BilledTotals, RecoveryTxnState, SqliteStore};
+use openagent_runtime::artifacts::ArtifactStore;
+use openagent_runtime::db::{
+    ArtifactExists, BilledTotals, ReconcileDiagnostic, RecoveryTxnState, SqliteStore, SqliteWriter,
+    SqliteWriterHandle,
+};
 use openagent_runtime::process_service::{ProcessError, ProcessOutcome};
 use openagent_runtime::{
     LocalStore, instructions, now_ms, redact_with_values, telemetry, validate_transcript,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
+
+struct NoopArtifacts;
+
+impl ArtifactExists for NoopArtifacts {
+    fn exists(&self, _artifact_id: &str) -> bool {
+        false
+    }
+}
+
+fn format_reconcile_diagnostic(diag: &ReconcileDiagnostic) -> String {
+    match diag {
+        ReconcileDiagnostic::StrandedPrepared { attempt_id } => format!(
+            "Startup reconciliation moved stranded prepared attempt '{attempt_id}' to failed_pre_dispatch."
+        ),
+        ReconcileDiagnostic::UnconfirmedDispatched { attempt_id } => format!(
+            "Startup reconciliation marked unconfirmed dispatched attempt '{attempt_id}' as outcome_unknown."
+        ),
+        ReconcileDiagnostic::ArtifactMissing {
+            attempt_id,
+            artifact_id,
+        } => format!(
+            "Startup reconciliation detected missing artifact '{artifact_id}' for attempt '{attempt_id}'."
+        ),
+    }
+}
+
+const MAX_RECONCILE_TRANSCRIPTS: usize = 256;
+const MAX_RECONCILE_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_RECONCILE_ARTIFACT_REFS: usize = 4096;
+
+fn is_non_symlink_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+}
+
+fn is_non_symlink_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
+}
+
+fn is_sha256_hex(candidate: &str) -> bool {
+    candidate.len() == 64
+        && candidate
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn extract_artifact_ids_from_text(text: &str, out: &mut Vec<String>) {
+    let mut rest = text;
+    while let Some(pos) = rest.find("artifact_id") {
+        rest = &rest[pos + "artifact_id".len()..];
+        let trimmed = rest.trim_start_matches(['"', '\'', ' ', '=', ':']);
+        if trimmed.len() >= 64 {
+            let candidate = &trimmed[..64];
+            let boundary_ok = trimmed
+                .as_bytes()
+                .get(64)
+                .is_none_or(|b| !b.is_ascii_hexdigit());
+            if boundary_ok && is_sha256_hex(candidate) {
+                out.push(candidate.to_owned());
+                rest = &trimmed[64..];
+            }
+        }
+    }
+}
+
+fn collect_refs_from_transcript(path: &Path, out: &mut Vec<(String, String)>) {
+    if out.len() >= MAX_RECONCILE_ARTIFACT_REFS || !is_non_symlink_file(path) {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.len() > MAX_RECONCILE_TRANSCRIPT_BYTES {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return;
+    };
+    let messages = instructions::transcript_messages(&parsed).unwrap_or(&[]);
+    for msg in messages {
+        if out.len() >= MAX_RECONCILE_ARTIFACT_REFS {
+            return;
+        }
+        let Some(attempt_id) = msg
+            .get("attempt_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let mut ids = Vec::new();
+        if let Some(direct) = msg.get("artifact_id").and_then(serde_json::Value::as_str)
+            && is_sha256_hex(direct)
+        {
+            ids.push(direct.to_owned());
+        }
+        if let Some(content) = msg.get("content").and_then(serde_json::Value::as_str) {
+            extract_artifact_ids_from_text(content, &mut ids);
+        } else if let Some(parts) = msg.get("content").and_then(serde_json::Value::as_array) {
+            for part in parts {
+                if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                    extract_artifact_ids_from_text(text, &mut ids);
+                }
+            }
+        }
+        for artifact_id in ids {
+            if out.len() >= MAX_RECONCILE_ARTIFACT_REFS {
+                return;
+            }
+            out.push((attempt_id.to_owned(), artifact_id));
+        }
+    }
+}
+
+fn collect_referenced_artifacts(data_dir: &Path) -> Vec<(String, String)> {
+    let freehand_dir = data_dir.join("freehand");
+    if !is_non_symlink_dir(&freehand_dir) {
+        return Vec::new();
+    }
+    let Ok(sessions) = std::fs::read_dir(&freehand_dir) else {
+        return Vec::new();
+    };
+    let mut refs = Vec::new();
+    let mut scanned = 0_usize;
+    for session_entry in sessions.flatten() {
+        if scanned >= MAX_RECONCILE_TRANSCRIPTS || refs.len() >= MAX_RECONCILE_ARTIFACT_REFS {
+            break;
+        }
+        let session_path = session_entry.path();
+        if !is_non_symlink_dir(&session_path) {
+            continue;
+        }
+        let tx_path = session_path.join("transcript.json");
+        if tx_path.exists() {
+            collect_refs_from_transcript(&tx_path, &mut refs);
+            scanned = scanned.saturating_add(1);
+        }
+        let subagents_dir = session_path.join("subagents");
+        if !is_non_symlink_dir(&subagents_dir) {
+            continue;
+        }
+        let Ok(subagents) = std::fs::read_dir(&subagents_dir) else {
+            continue;
+        };
+        for sub_entry in subagents.flatten() {
+            if scanned >= MAX_RECONCILE_TRANSCRIPTS || refs.len() >= MAX_RECONCILE_ARTIFACT_REFS {
+                break;
+            }
+            let sub_path = sub_entry.path();
+            if !is_non_symlink_dir(&sub_path) {
+                continue;
+            }
+            let sub_tx = sub_path.join("transcript.json");
+            if sub_tx.exists() {
+                collect_refs_from_transcript(&sub_tx, &mut refs);
+                scanned = scanned.saturating_add(1);
+            }
+        }
+    }
+    refs
+}
+
+fn reconcile_startup_attempts_on_boot(
+    db: &mut SqliteStore,
+    sqlite_path: &Path,
+    startup_warnings: &mut Vec<String>,
+) {
+    let data_dir = sqlite_path.parent().unwrap_or_else(|| Path::new("."));
+    let artifacts_storage = match ArtifactStore::open(data_dir) {
+        Ok(store) => Some(store),
+        Err(err) => {
+            startup_warnings.push(format!(
+                "Failed to open artifact store for startup reconciliation: {err}"
+            ));
+            None
+        }
+    };
+    let noop = NoopArtifacts;
+    let artifacts: &dyn ArtifactExists = match artifacts_storage.as_ref() {
+        Some(store) => store,
+        None => &noop,
+    };
+    let artifact_refs = collect_referenced_artifacts(data_dir);
+    match db.reconcile_startup_attempts(&artifact_refs, artifacts, now_unix_secs()) {
+        Ok(report) => {
+            for diag in &report.diagnostics {
+                startup_warnings.push(format_reconcile_diagnostic(diag));
+            }
+        }
+        Err(err) => {
+            startup_warnings.push(format!(
+                "Startup attempt reconciliation failed for openagent.sqlite: {err}"
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn open_sqlite_authority(
+    path: &Path,
+    startup_warnings: &mut Vec<String>,
+) -> (Option<SqliteWriterHandle>, Option<String>, bool) {
+    let (_writer, handle, blocked, failed) =
+        open_sqlite_authority_with_writer(path, startup_warnings);
+    (handle, blocked, failed)
+}
+
+pub(super) fn open_sqlite_authority_with_writer(
+    path: &Path,
+    startup_warnings: &mut Vec<String>,
+) -> (
+    Option<SqliteWriter>,
+    Option<SqliteWriterHandle>,
+    Option<String>,
+    bool,
+) {
+    match SqliteStore::open(path) {
+        Ok(mut db) => {
+            let mut integrity_failed = false;
+            let mut mutating_blocked = None;
+            if inspect_sqlite_on_startup(&db, startup_warnings) {
+                integrity_failed = true;
+                mutating_blocked = Some(
+                    "SQLite integrity check failed for openagent.sqlite; mutating runs are blocked to protect durable history."
+                        .to_owned(),
+                );
+            } else {
+                reconcile_startup_attempts_on_boot(&mut db, path, startup_warnings);
+            }
+            match SqliteWriter::start(db) {
+                Ok(writer) => {
+                    let handle = writer.handle();
+                    (
+                        Some(writer),
+                        Some(handle),
+                        mutating_blocked,
+                        integrity_failed,
+                    )
+                }
+                Err(err) => {
+                    let msg = format!(
+                        "SQLite writer actor failed to start; mutating runs are blocked: {err}"
+                    );
+                    startup_warnings.push(msg.clone());
+                    (None, None, Some(msg), true)
+                }
+            }
+        }
+        Err(err) => {
+            let msg =
+                format!("SQLite authority store failed to open; mutating runs are blocked: {err}");
+            startup_warnings.push(msg.clone());
+            (None, None, Some(msg), true)
+        }
+    }
+}
 
 pub(super) fn inspect_sqlite_on_startup(
     db: &SqliteStore,

@@ -224,7 +224,8 @@ impl ResponsesStreamDecoder {
                 self.terminal = Some(FinishReason::Other);
                 events.push(err_ev);
             }
-            other if !other.is_empty() && self.accounting.charge_extension(&self.limits) => {
+            other if !other.is_empty() => {
+                self.accounting.charge_extension(&self.limits)?;
                 events.push(NormalizedStreamEvent::ExtensionEvent {
                     name: other.to_owned(),
                 });
@@ -369,27 +370,36 @@ impl ResponsesStreamDecoder {
             Some("reasoning") => {
                 require_reasoning_id(item)?;
                 let rid = item.get("id").and_then(Value::as_str).unwrap_or("");
-                if !self.seen_reasoning_ids.insert(rid.to_owned()) {
+                if self.seen_reasoning_ids.contains(rid) {
                     return Ok(());
                 }
-                if let Some(out_idx) = payload
+                if self.seen_reasoning_ids.len() >= self.limits.max_opaque_blocks {
+                    return Err(DecodeError::LimitExceeded {
+                        limit: "max_opaque_blocks",
+                        max: self.limits.max_opaque_blocks,
+                    });
+                }
+                let out_idx = payload
                     .get("output_index")
                     .and_then(Value::as_u64)
-                    .and_then(|v| usize::try_from(v).ok())
-                {
+                    .and_then(|v| usize::try_from(v).ok());
+                if let Some(out_idx) = out_idx {
                     self.ensure_item_slot(out_idx)?;
-                    let slot = self.items.entry(out_idx).or_default();
-                    if slot.is_function_call {
+                    if self.items.get(&out_idx).is_some_and(|s| s.is_function_call) {
                         return Err(DecodeError::Protocol(format!(
                             "Responses reasoning item collides with function_call slot {out_idx}"
                         )));
                     }
-                    slot.is_reasoning = true;
-                    slot.completed = true;
                 }
                 let raw_len = serde_json::to_string(item).map_or(0, |s| s.len());
                 self.accounting.charge_metadata(raw_len, &self.limits)?;
                 self.accounting.charge_opaque(&self.limits)?;
+                self.seen_reasoning_ids.insert(rid.to_owned());
+                if let Some(out_idx) = out_idx {
+                    let slot = self.items.entry(out_idx).or_default();
+                    slot.is_reasoning = true;
+                    slot.completed = true;
+                }
                 events.push(NormalizedStreamEvent::OpaqueBlockComplete(
                     OpaqueBlock::new(
                         self.target.provider_id.clone(),

@@ -220,47 +220,53 @@ impl ChatWorkspaceView {
                                                         }),
                                                 )
                                             })
-                                                    .child(
-            AgentModeToolbar::new(
-                permission_mode,
-                effort,
-                reasoning_supported,
-                session_width,
-                model_label_clone.clone(),
-            )
-            .auto_model(is_auto_model)
-            .on_permission_mode_change(move |mode, window, cx| {
-                cx.notify(entity_id);
-                if let Some(callback) = on_permission_mode_change.clone() {
-                    callback(mode, window, cx);
-                }
-            })
-            .on_effort_change(move |level, window, cx| {
-                cx.notify(entity_id);
-                if let Some(callback) = on_effort_change.clone() {
-                    callback(level, window, cx);
-                }
-            })
-            .on_session_width_change({
-                let weak_self = weak_model_picker.clone();
-                move |width, _, cx| {
-                    if let Some(view) = weak_self.upgrade() {
-                        view.update(cx, |this, cx| {
-                            this.session_width = width;
-                            cx.notify();
-                        });
-                    }
-                }
-            })
-            .on_model_toggle(move |_, cx| {
-                if let Some(view) = weak_model_picker.upgrade() {
-                    view.update(cx, |this, cx| {
-                        this.model_picker.toggle();
-                        cx.notify();
-                    });
-                }
-            }),
-        )
+                                            .child(
+                                                AgentModeToolbar::new(
+                                                    permission_mode,
+                                                    effort,
+                                                    reasoning_supported,
+                                                    session_width,
+                                                    model_label_clone.clone(),
+                                                )
+                                                .auto_model(is_auto_model)
+                                                .on_permission_mode_change(
+                                                    move |mode, window, cx| {
+                                                        cx.notify(entity_id);
+                                                        if let Some(callback) =
+                                                            on_permission_mode_change.clone()
+                                                        {
+                                                            callback(mode, window, cx);
+                                                        }
+                                                    },
+                                                )
+                                                .on_effort_change(move |level, window, cx| {
+                                                    cx.notify(entity_id);
+                                                    if let Some(callback) = on_effort_change.clone()
+                                                    {
+                                                        callback(level, window, cx);
+                                                    }
+                                                })
+                                                .on_session_width_change({
+                                                    let weak_self = weak_model_picker.clone();
+                                                    move |width, _, cx| {
+                                                        if let Some(view) = weak_self.upgrade() {
+                                                            view.update(cx, |this, cx| {
+                                                                this.session_width = width;
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }
+                                                })
+                                                .on_model_toggle(move |_, cx| {
+                                                    if let Some(view) = weak_model_picker.upgrade()
+                                                    {
+                                                        view.update(cx, |this, cx| {
+                                                            this.model_picker.toggle();
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                            )
                                             .child(
                                                 div()
                                                     .id("composer-send")
@@ -375,7 +381,9 @@ impl ChatWorkspaceView {
                                         .rounded(px(6.))
                                         .text_color(muted_fg)
                                         .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                        .child(div().typography(TypeRole::Compact).child("Link apps"))
+                                        .child(
+                                            div().typography(TypeRole::Compact).child("Link apps"),
+                                        )
                                         .child(connect_app_badges())
                                         .on_click(move |_, window, cx| {
                                             if let Some(cb) = &on_integrations {

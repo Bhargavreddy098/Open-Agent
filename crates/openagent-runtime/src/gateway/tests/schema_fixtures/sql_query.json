@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "dialect": { "const": "sqlite" },
+    "query": { "type": "string", "minLength": 1 },
+    "params": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          { "type": "string" },
+          { "type": "number" },
+          { "type": "boolean" },
+          { "type": "null" }
+        ]
+      }
+    },
+    "limit": { "type": "integer", "exclusiveMinimum": 0, "maximum": 1000 },
+    "read_only": { "type": "boolean" }
+  },
+  "required": ["dialect", "query"],
+  "additionalProperties": false
+}

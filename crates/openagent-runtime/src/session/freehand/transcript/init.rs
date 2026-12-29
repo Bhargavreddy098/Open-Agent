@@ -2,18 +2,25 @@
 
 use super::super::config::FreehandTurnConfig;
 use super::super::instructions::expected_trusted_inputs;
+use super::super::persistence::ToolMessageMetadata;
 use super::{
     TRANSCRIPT_V1_BACKUP_FILE, atomic_write_bytes, atomic_write_json, backup_corrupt_transcript,
-    decode_transcript_storage, repair_dangling_tool_calls, validate_transcript,
+    decode_transcript_storage, repair_transcript_with_store, validate_transcript,
 };
 use serde_json::{Value, json};
 use std::path::Path;
 
 fn backup_corrupt_notice(path: &Path, reason: &str, notices: &mut Vec<String>) {
-    let backup_label = backup_corrupt_transcript(path)
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "transcript.corrupt.json".to_owned());
+    let backup_label = match backup_corrupt_transcript(path) {
+        Ok(p) => p.file_name().map_or_else(
+            || "transcript.corrupt.json".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, path = %path.display(), "failed to back up corrupt transcript");
+            "transcript.corrupt.json".to_owned()
+        }
+    };
     notices.push(format!(
         "[harness] Invalid transcript.json ({reason}) backed up to {backup_label}. Starting fresh transcript."
     ));
@@ -26,12 +33,28 @@ fn resume_loaded_transcript(
     force_write: bool,
     notices: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
-    let repaired = repair_dangling_tool_calls(&mut value);
-    if repaired > 0 {
+    let session_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let report =
+        repair_transcript_with_store(&mut value, session_dir, config.sqlite_store.as_ref())?;
+    if report.repaired_dangling_count > 0 {
         notices.push(format!(
-            "[harness] Repaired {repaired} dangling tool call(s) from an interrupted run."
+            "[harness] Repaired {} dangling tool call(s) from an interrupted run.",
+            report.repaired_dangling_count
         ));
     }
+    if report.quarantined_count > 0 {
+        notices.push(format!(
+            "[harness] Quarantined {} orphan/duplicate transcript message(s) non-destructively.",
+            report.quarantined_count
+        ));
+    }
+    if report.mismatch_count > 0 {
+        notices.push(format!(
+            "[harness] {} transcript/attempt reconciliation mismatch(es) detected; marked outcome_unknown.",
+            report.mismatch_count
+        ));
+    }
+    let repaired = report.repaired_dangling_count + report.quarantined_count;
     match validate_transcript(&value, None) {
         Ok(()) => {
             let prompt_added = if !config.user_prompt.trim().is_empty()
@@ -107,7 +130,10 @@ pub(crate) fn initial_transcript(
             .cloned()
             .collect();
         let mut value = Value::Array(conversation);
-        let repaired = repair_dangling_tool_calls(&mut value);
+        let session_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let report =
+            repair_transcript_with_store(&mut value, session_dir, config.sqlite_store.as_ref())?;
+        let repaired = report.repaired_dangling_count;
         if repaired > 0 {
             notices.push(format!(
                 "[harness] Repaired {repaired} dangling tool call(s) from an interrupted run."
@@ -165,18 +191,45 @@ pub(crate) fn initial_transcript(
     Ok((value, notices))
 }
 
-pub(crate) fn append_tool_message(
+pub(crate) fn append_tool_message_with_outcome(
     transcript: &mut Value,
     call_id: &str,
     content: &str,
+    meta: ToolMessageMetadata<'_>,
 ) -> Result<(), String> {
     let Some(messages) = transcript.as_array_mut() else {
         return Err("transcript is not an array".to_owned());
     };
-    messages.push(json!({
-        "role": "tool",
-        "tool_call_id": call_id,
-        "content": content,
-    }));
+    let mut obj = serde_json::Map::new();
+    obj.insert("role".to_owned(), Value::String("tool".to_owned()));
+    obj.insert("tool_call_id".to_owned(), Value::String(call_id.to_owned()));
+    obj.insert("content".to_owned(), Value::String(content.to_owned()));
+    if !meta.name.is_empty() {
+        obj.insert("name".to_owned(), Value::String(meta.name.to_owned()));
+    }
+    obj.insert("is_error".to_owned(), Value::Bool(meta.is_error));
+    obj.insert(
+        "outcome".to_owned(),
+        Value::String(meta.outcome.as_str().to_owned()),
+    );
+    if let Some(attempt_id) = meta.attempt_id.filter(|s| !s.is_empty()) {
+        obj.insert(
+            "attempt_id".to_owned(),
+            Value::String(attempt_id.to_owned()),
+        );
+    }
+    if let Some(run_id) = meta.run_id.filter(|s| !s.is_empty()) {
+        obj.insert("run_id".to_owned(), Value::String(run_id.to_owned()));
+    }
+    if let Some(agent_scope) = meta.agent_scope.filter(|s| !s.is_empty()) {
+        obj.insert(
+            "agent_scope".to_owned(),
+            Value::String(agent_scope.to_owned()),
+        );
+    }
+    if let Some(turn_id) = meta.logical_turn_id.filter(|id| *id >= 1) {
+        obj.insert("logical_turn_id".to_owned(), json!(turn_id));
+    }
+    messages.push(Value::Object(obj));
     Ok(())
 }

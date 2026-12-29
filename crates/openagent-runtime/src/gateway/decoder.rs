@@ -182,12 +182,15 @@ impl DecoderAccounting {
         Ok(())
     }
 
-    pub(crate) fn charge_extension(&mut self, limits: &DecoderLimits) -> bool {
+    pub(crate) fn charge_extension(&mut self, limits: &DecoderLimits) -> Result<(), DecodeError> {
         if self.extension_events >= limits.max_extension_events {
-            return false;
+            return Err(DecodeError::LimitExceeded {
+                limit: "max_extension_events",
+                max: limits.max_extension_events,
+            });
         }
         self.extension_events += 1;
-        true
+        Ok(())
     }
 
     pub(crate) fn check_event_vec_len(

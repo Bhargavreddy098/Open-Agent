@@ -1,330 +1,155 @@
-//! Streaming agent event application, cancellation, and permission responses.
+//! Streaming bridge batch application, off-thread reconciliation, cancellation, and permissions.
 
 use super::OpenAgentShell;
-use super::startup::{finalize_lingering_tools, upsert_subagent_capped};
+use super::run_state::{PermissionUiUpdate, SessionViewState};
 use gpui_kit::Context;
-use openagent_protocol::{
-    AgentExecutionState, ChatMessage, MAX_SESSION_SUBAGENTS, MessageId, MessageRole,
-    PermissionDecision, PermissionResponse, SessionId,
-};
-use openagent_runtime::{AgentEvent, new_id, now_ms, read_git_status_full};
-use std::sync::atomic::Ordering;
+use openagent_protocol::{PermissionDecision, SessionId};
+use openagent_runtime::{DrainedBridgeBatch, read_git_status_full};
 
 impl OpenAgentShell {
-    pub(super) fn apply_agent_event(
+    pub(super) fn apply_bridge_batch(
         &mut self,
         session_id: &SessionId,
-        event: AgentEvent,
+        run_id: &str,
+        batch: DrainedBridgeBatch,
         cx: &mut Context<Self>,
     ) -> bool {
-        let is_active = self.active_session_id.as_ref() == Some(session_id);
-        match event {
-            AgentEvent::StateChange(state) => {
-                if let Some(sess) = self
-                    .store
-                    .data_mut()
-                    .sessions
-                    .iter_mut()
-                    .find(|s| &s.id == session_id)
-                {
-                    sess.last_state = state;
-                }
-                if is_active {
-                    self.execution_state = state;
-                }
-                false
-            }
-            AgentEvent::SubagentUpdate(sub) => {
-                let target_sid = sub.session_id.clone();
-                if let Some(sess) = self
-                    .store
-                    .data_mut()
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.id == target_sid)
-                {
-                    upsert_subagent_capped(&mut sess.subagents, sub.clone());
-                }
-                if self.active_session_id.as_ref() == Some(&target_sid) {
-                    upsert_subagent_capped(&mut self.active_subagents, sub);
-                }
-                false
-            }
-            AgentEvent::HookExecuted(rec) => {
-                self.recent_hooks.insert(0, rec);
-                self.recent_hooks.truncate(30);
-                false
-            }
-            AgentEvent::MessageStart(msg) => {
-                if is_active {
-                    self.active_messages.push(msg);
-                } else if self
-                    .store
-                    .data()
-                    .sessions
-                    .iter()
-                    .any(|s| &s.id == session_id)
-                {
-                    self.store
-                        .data_mut()
-                        .messages
-                        .entry(session_id.as_str().to_owned())
-                        .or_default()
-                        .push(msg);
-                }
-                false
-            }
-            AgentEvent::Token { message_id, delta } => {
-                let target = if is_active {
-                    Some(self.active_messages.as_mut_slice())
-                } else {
-                    self.store
-                        .data_mut()
-                        .messages
-                        .get_mut(session_id.as_str())
-                        .map(Vec::as_mut_slice)
-                };
-                if let Some(msgs) = target
-                    && let Some(msg) = msgs.iter_mut().find(|m| m.id == message_id)
-                {
-                    msg.content.push_str(&delta);
-                }
-                false
-            }
-            AgentEvent::Reasoning { message_id, delta } => {
-                let target = if is_active {
-                    Some(self.active_messages.as_mut_slice())
-                } else {
-                    self.store
-                        .data_mut()
-                        .messages
-                        .get_mut(session_id.as_str())
-                        .map(Vec::as_mut_slice)
-                };
-                if let Some(msgs) = target
-                    && let Some(msg) = msgs.iter_mut().find(|m| m.id == message_id)
-                {
-                    msg.reasoning
-                        .get_or_insert_with(String::new)
-                        .push_str(&delta);
-                }
-                false
-            }
-            AgentEvent::ToolUpdate { message_id, record } => {
-                let target = if is_active {
-                    Some(self.active_messages.as_mut_slice())
-                } else {
-                    self.store
-                        .data_mut()
-                        .messages
-                        .get_mut(session_id.as_str())
-                        .map(Vec::as_mut_slice)
-                };
-                if let Some(msgs) = target
-                    && let Some(msg) = msgs.iter_mut().find(|m| m.id == message_id)
-                {
-                    if let Some(existing) = msg.tool_calls.iter_mut().find(|tc| tc.id == record.id)
-                    {
-                        *existing = record;
-                    } else {
-                        msg.tool_calls.push(record);
-                    }
-                }
-                false
-            }
-            AgentEvent::PlanUpdate(plan) => {
-                if is_active {
-                    self.active_plan.clone_from(&plan);
-                }
-                let mut found = false;
-                if let Some(sess) = self
-                    .store
-                    .data_mut()
-                    .sessions
-                    .iter_mut()
-                    .find(|s| &s.id == session_id)
-                {
-                    sess.plan = plan;
-                    found = true;
-                }
-                if found {
-                    self.save_store(cx);
-                }
-                false
-            }
-            AgentEvent::PermissionNeeded { request } => {
-                if is_active {
-                    self.pending_permission_generation = request.policy_generation;
-                    self.chat.update(cx, |chat, cx| {
-                        chat.set_pending_permission(Some(request), cx);
-                    });
-                }
-                false
-            }
-            AgentEvent::WorkspaceMutated => {
-                if is_active && let Some(ws_path) = self.active_workspace_dir() {
-                    let git_status = read_git_status_full(&ws_path);
-                    if git_status.is_repo && !git_status.branch.is_empty() {
-                        self.active_branch = Some(git_status.branch);
-                    }
-                    self.changed_files = git_status.files.len();
-                    self.inspector.update(cx, |panel, cx| {
-                        panel.set_workspace_path(Some(ws_path), cx);
-                    });
-                }
-                false
-            }
-            AgentEvent::HarnessNotice(notice) => {
-                if is_active {
-                    let is_error = matches!(
-                        notice.kind,
-                        openagent_runtime::HarnessNoticeKind::SecretBlocked
-                            | openagent_runtime::HarnessNoticeKind::CrossStoreReconciliationPending
-                    );
-                    self.store_notice = Some((notice.message, is_error));
-                    cx.notify();
-                }
-                false
-            }
-            AgentEvent::MessageEnd { message_id, error } => {
-                if is_active {
-                    if let Some(msg) = self.active_messages.iter_mut().find(|m| m.id == message_id)
-                    {
-                        msg.is_streaming = false;
-                        if error.is_some() {
-                            msg.error = error;
-                        }
-                    }
-                    self.persist_messages(session_id, self.active_messages.clone(), cx);
-                } else if self
-                    .store
-                    .data()
-                    .sessions
-                    .iter()
-                    .any(|s| &s.id == session_id)
-                {
-                    let mut updated = false;
-                    if let Some(msgs) = self.store.data_mut().messages.get_mut(session_id.as_str())
-                        && let Some(msg) = msgs.iter_mut().find(|m| m.id == message_id)
-                    {
-                        msg.is_streaming = false;
-                        if error.is_some() {
-                            msg.error = error;
-                        }
-                        updated = true;
-                    }
-                    if updated {
-                        self.save_store(cx);
-                    }
-                }
-                false
-            }
-            AgentEvent::Finished {
-                ok,
-                error,
-                session_allowed,
-                new_permanent_rules,
-                run_usage,
-            } => {
-                let final_state = if ok {
-                    AgentExecutionState::Completed
-                } else if error.as_deref() == Some("Generation stopped by user.") {
-                    AgentExecutionState::Interrupted
-                } else if error.is_some() {
-                    AgentExecutionState::Error
-                } else {
-                    AgentExecutionState::Idle
-                };
+        let active_model = self.active_session_model();
+        let active_model_opt = (!active_model.is_empty()).then_some(active_model.as_str());
+        let effects = self.run_coord.apply_bridge_batch(
+            session_id,
+            run_id,
+            batch,
+            &mut self.store,
+            SessionViewState {
+                session_id: &mut self.active_session_id,
+                messages: &mut self.active_messages,
+                plan: &mut self.active_plan,
+                subagents: &mut self.active_subagents,
+                model: active_model_opt,
+            },
+        );
 
-                let mut added_rules = false;
-                {
-                    let data = self.store.data_mut();
-                    for rule in new_permanent_rules {
-                        if !data.allow_rules.contains(&rule) {
-                            data.allow_rules.push(rule);
-                            added_rules = true;
-                        }
-                    }
-                    if let Some(sess) = data.sessions.iter_mut().find(|s| &s.id == session_id) {
-                        sess.apply_run_usage(run_usage, &mut data.usage);
-                        sess.updated_at = now_ms();
-                        sess.last_state = final_state;
-                        if is_active {
-                            let mut synced = self.active_subagents.clone();
-                            synced.truncate(MAX_SESSION_SUBAGENTS);
-                            sess.subagents = synced;
-                        }
-                    }
-                }
-
-                if is_active {
-                    if !ok
-                        && let Some(err) = error.as_deref()
-                        && err != "Generation stopped by user."
-                        && self
-                            .active_messages
-                            .last()
-                            .is_none_or(|m| m.error.as_deref() != Some(err))
-                    {
-                        self.active_messages.push(ChatMessage {
-                            id: MessageId::new(new_id("msg")),
-                            session_id: session_id.clone(),
-                            role: MessageRole::Assistant,
-                            content: String::new(),
-                            reasoning: None,
-                            tool_calls: Vec::new(),
-                            plan: Vec::new(),
-                            created_at: now_ms(),
-                            model: None,
-                            error: Some(err.to_owned()),
-                            is_streaming: false,
-                        });
-                    }
-                    finalize_lingering_tools(&mut self.active_messages, ok, error.as_deref());
-                    self.streaming = false;
-                    self.execution_state = final_state;
-                    self.cancel_flag = None;
-                    self.permission_tx = None;
-                    self.pending_permission_generation = None;
-                    self.session_allowed_tools = session_allowed;
-                    self.persist_messages(session_id, self.active_messages.clone(), cx);
-                    self.chat.update(cx, |chat, cx| {
-                        chat.set_pending_permission(None, cx);
-                    });
-                } else {
-                    let exists = self
-                        .store
-                        .data()
-                        .sessions
-                        .iter()
-                        .any(|s| &s.id == session_id);
-                    if exists {
-                        if let Some(msgs) =
-                            self.store.data_mut().messages.get_mut(session_id.as_str())
-                        {
-                            finalize_lingering_tools(msgs, ok, error.as_deref());
-                        }
-                        self.save_store(cx);
-                    }
-                }
-                if added_rules {
-                    self.bump_policy_generation(cx);
-                }
-                true
+        match effects.permission_update {
+            PermissionUiUpdate::NoChange => {}
+            PermissionUiUpdate::Clear => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.set_pending_permission(None, cx);
+                });
+            }
+            PermissionUiUpdate::Set(req) => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.set_pending_permission(Some(*req), cx);
+                });
             }
         }
+        if effects.workspace_mutated {
+            self.refresh_workspace_git_async(cx);
+        }
+        if let Some((sid, _msg_id)) = effects.reconcile_truncated {
+            self.reconcile_truncated_preview_async(&sid, cx);
+        }
+        if let Some((msg, is_error)) = effects.notice {
+            if is_error {
+                self.report_store_error(msg, cx);
+            } else {
+                self.report_notice(msg, cx);
+            }
+        }
+        if effects.persist_active_messages {
+            self.persist_messages(session_id, self.active_messages.clone(), cx);
+        } else if effects.save_store {
+            self.save_store(cx);
+        }
+        if effects.done {
+            self.schedule_write_lease_refresh(cx);
+            self.schedule_transcript_refresh(session_id, cx);
+        }
+        if effects.sync_views {
+            self.sync_views(cx);
+        }
+        effects.done
+    }
+
+    fn refresh_workspace_git_async(&self, cx: &mut Context<Self>) {
+        let Some(ws_path) = self.active_workspace_dir() else {
+            return;
+        };
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let path_bg = ws_path.clone();
+            let git_status = cx
+                .background_executor()
+                .spawn(async move { read_git_status_full(&path_bg) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.active_workspace_dir().as_ref() != Some(&ws_path) {
+                    return;
+                }
+                if git_status.is_repo && !git_status.branch.is_empty() {
+                    this.active_branch = Some(git_status.branch);
+                }
+                this.changed_files = git_status.files.len();
+                this.inspector.update(cx, |panel, cx| {
+                    panel.set_workspace_path(Some(ws_path), cx);
+                });
+                this.sync_views(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn reconcile_truncated_preview_async(&self, sid: &SessionId, cx: &mut Context<Self>) {
+        let Ok(dir) = self.store.freehand_session_dir(sid.as_str()) else {
+            return;
+        };
+        let transcript_path = dir.join("transcript.json");
+        let sid_owned = sid.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let raw = cx
+                .background_executor()
+                .spawn(async move { std::fs::read_to_string(&transcript_path).ok() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let bytes = raw.as_ref().map_or(0, String::len);
+                if this.active_session_id.as_ref() == Some(&sid_owned) {
+                    this.cached_transcript_raw = Some((sid_owned.clone(), raw));
+                    if bytes > 0 {
+                        this.report_notice(
+                            "Large display preview was truncated; authoritative transcript saved on disk."
+                                .to_owned(),
+                            cx,
+                        );
+                    }
+                    this.sync_views(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Advances the live policy generation and cancels any active run at its
     /// next boundary.
     ///
     /// Called whenever workspace trust or a policy-affecting setting changes.
-    /// An active run has its cancel flag set and any pending approval denied so
+    /// An active run is cancelled via its cancel handle and any pending approval denied so
     /// work bound to the superseded policy cannot continue.
     pub(crate) fn bump_policy_generation(&mut self, cx: &mut Context<Self>) {
-        self.live_policy_generation.fetch_add(1, Ordering::Relaxed);
-        if self.streaming {
-            self.stop_streaming(cx);
+        let cancelled = self.run_coord.bump_policy_generation(
+            &mut self.store,
+            self.active_session_id.as_ref(),
+            &mut self.active_messages,
+        );
+        if cancelled {
+            self.chat.update(cx, |chat, cx| {
+                chat.set_pending_permission(None, cx);
+            });
+            if let Some(sid) = self.active_session_id.clone() {
+                self.persist_messages(&sid, self.active_messages.clone(), cx);
+            } else {
+                self.save_store(cx);
+            }
             self.report_notice(
                 "Workspace policy changed (trust or permissions); the active run was cancelled."
                     .to_owned(),
@@ -335,21 +160,18 @@ impl OpenAgentShell {
     }
 
     pub(super) fn stop_streaming(&mut self, cx: &mut Context<Self>) {
-        if let Some(flag) = &self.cancel_flag {
-            flag.store(true, Ordering::Relaxed);
-        }
-        let generation = self.pending_permission_generation.take();
-        if let Some(tx) = self.permission_tx.take() {
-            let _ = tx.send(PermissionResponse::new(
-                PermissionDecision::Deny,
-                generation,
-            ));
-        }
-        self.streaming = false;
+        self.run_coord.stop_streaming(
+            &mut self.store,
+            self.active_session_id.as_ref(),
+            &mut self.active_messages,
+        );
         self.chat.update(cx, |chat, cx| {
             chat.set_pending_permission(None, cx);
         });
-        cx.notify();
+        if let Some(sid) = self.active_session_id.clone() {
+            self.persist_messages(&sid, self.active_messages.clone(), cx);
+        }
+        self.sync_views(cx);
     }
 
     pub(super) fn resolve_permission(
@@ -357,10 +179,7 @@ impl OpenAgentShell {
         decision: PermissionDecision,
         cx: &mut Context<Self>,
     ) {
-        let generation = self.pending_permission_generation.take();
-        if let Some(tx) = &self.permission_tx {
-            let _ = tx.send(PermissionResponse::user_confirmed(decision, generation));
-        }
+        self.run_coord.resolve_permission(decision);
         self.chat.update(cx, |chat, cx| {
             chat.set_pending_permission(None, cx);
         });

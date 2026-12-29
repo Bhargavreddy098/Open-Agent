@@ -183,9 +183,9 @@ pub(super) fn newest_log_file(log_dir: &Path) -> Option<PathBuf> {
     entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_file())
+        .filter(|path| super::logging::is_safe_rolling_log_file(path))
         .max_by_key(|path| {
-            std::fs::metadata(path)
+            std::fs::symlink_metadata(path)
                 .and_then(|meta| meta.modified())
                 .ok()
         })

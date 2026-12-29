@@ -154,16 +154,9 @@ pub fn classify_provider_retry(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn is_context_overflow_error(status: u16, body: &str) -> bool {
-    if !matches!(status, 400 | 422) {
-        return false;
-    }
-    let lower = body.to_lowercase();
-    lower.contains("context length")
-        || lower.contains("token limit")
-        || lower.contains("maximum context")
-        || lower.contains("prompt is too long")
-        || lower.contains("exceeds context")
+    crate::session::freehand::recovery::is_context_overflow_error(status, body)
 }
 
 pub(crate) fn is_stream_options_error(status: u16, body: &str) -> bool {
@@ -188,20 +181,54 @@ pub(crate) fn sleep_with_cancel(duration: Duration, cancel: &AtomicBool) -> bool
     cancel.load(Ordering::Relaxed)
 }
 
-/// Returns the authentication header name and value for `mode` and `key`, or
-/// `None` when `mode` is [`AuthHeaderMode::None`].
-///
-/// Note: [`AuthHeaderMode`] is `#[non_exhaustive]`; Phase 3/4 must audit the
-/// `_` wildcard arm whenever a new variant is added so it does not silently
-/// downgrade to `Authorization: Bearer`.
-pub(crate) fn auth_header(mode: AuthHeaderMode, key: &str) -> Option<(&'static str, String)> {
-    match mode {
-        AuthHeaderMode::BifrostVirtualKey => Some(("x-bf-vk", key.to_owned())),
-        AuthHeaderMode::ApiKeyHeader => Some(("x-api-key", key.to_owned())),
-        AuthHeaderMode::GoogleApiKeyHeader => Some(("x-goog-api-key", key.to_owned())),
-        AuthHeaderMode::None => None,
-        AuthHeaderMode::Bearer | _ => Some(("authorization", format!("Bearer {key}"))),
+/// Error returned when an authentication header mode is unsupported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnsupportedAuthMode {
+    /// Debug or wire representation of the rejected authentication mode.
+    pub(crate) mode: String,
+}
+
+impl std::fmt::Display for UnsupportedAuthMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unsupported authentication header mode: {}", self.mode)
     }
+}
+
+impl std::error::Error for UnsupportedAuthMode {}
+
+/// Returns the authentication header name and value for `mode` and `key`,
+/// `Ok(None)` when `mode` is [`AuthHeaderMode::None`], or
+/// `Err(UnsupportedAuthMode)` for unknown `#[non_exhaustive]` variants.
+///
+/// Never silently downgrades unknown modes to `Authorization: Bearer`.
+pub(crate) fn auth_header(
+    mode: AuthHeaderMode,
+    key: &str,
+) -> Result<Option<(&'static str, String)>, UnsupportedAuthMode> {
+    match mode {
+        AuthHeaderMode::Bearer => Ok(Some(("authorization", format!("Bearer {key}")))),
+        AuthHeaderMode::BifrostVirtualKey => Ok(Some(("x-bf-vk", key.to_owned()))),
+        AuthHeaderMode::ApiKeyHeader => Ok(Some(("x-api-key", key.to_owned()))),
+        AuthHeaderMode::GoogleApiKeyHeader => Ok(Some(("x-goog-api-key", key.to_owned()))),
+        AuthHeaderMode::None => Ok(None),
+        unknown => Err(UnsupportedAuthMode {
+            mode: format!("{unknown:?}"),
+        }),
+    }
+}
+
+/// Parses a wire authentication mode string and computes the header fail-closed.
+pub(crate) fn auth_header_for_mode_str(
+    raw_mode: &str,
+    key: &str,
+) -> Result<Option<(&'static str, String)>, UnsupportedAuthMode> {
+    let mode: AuthHeaderMode =
+        serde_json::from_value(serde_json::Value::String(raw_mode.to_owned())).map_err(|_| {
+            UnsupportedAuthMode {
+                mode: raw_mode.to_owned(),
+            }
+        })?;
+    auth_header(mode, key)
 }
 
 /// Returns extra attribution headers required for HTTPS `openrouter.ai` endpoints.
@@ -218,26 +245,49 @@ pub(crate) fn openrouter_extra_headers(base_url: &str) -> Vec<(&'static str, &'s
     }
 }
 
-pub(crate) fn apply_auth(
+/// Applies provider attribution and authentication headers to a blocking
+/// [`reqwest::blocking::RequestBuilder`], failing closed on unknown auth modes.
+pub(crate) fn try_apply_auth(
     req: reqwest::blocking::RequestBuilder,
     api_key: Option<&str>,
     auth_mode: AuthHeaderMode,
     base_url: &str,
-) -> reqwest::blocking::RequestBuilder {
+) -> Result<reqwest::blocking::RequestBuilder, UnsupportedAuthMode> {
     let mut builder = req;
     for (name, value) in openrouter_extra_headers(base_url) {
         builder = builder.header(name, value);
     }
     let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) else {
-        return builder;
+        return Ok(builder);
     };
-    let Some((name, value)) = auth_header(auth_mode, key) else {
-        return builder;
+    let Some((name, value)) = auth_header(auth_mode, key)? else {
+        return Ok(builder);
     };
-    if let Ok(mut header_value) = reqwest::header::HeaderValue::from_str(&value) {
-        header_value.set_sensitive(true);
-        builder.header(name, header_value)
-    } else {
-        builder.header(name, value)
+    let mut header_value =
+        reqwest::header::HeaderValue::from_str(&value).map_err(|_| UnsupportedAuthMode {
+            mode: format!("{auth_mode:?} (invalid header value)"),
+        })?;
+    header_value.set_sensitive(true);
+    Ok(builder.header(name, header_value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn min18_try_apply_auth_fails_closed_on_invalid_header_value() {
+        let client = Client::new();
+        let req = client.get("http://127.0.0.1:1/v1/models");
+        let res = try_apply_auth(
+            req,
+            Some("bad\r\nheader-value"),
+            AuthHeaderMode::Bearer,
+            "http://127.0.0.1:1/v1",
+        );
+        assert!(
+            res.is_err(),
+            "try_apply_auth must fail closed instead of attaching a non-sensitive fallback header"
+        );
     }
 }

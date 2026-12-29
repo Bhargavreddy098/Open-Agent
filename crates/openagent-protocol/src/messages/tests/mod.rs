@@ -1,5 +1,6 @@
 mod continuation;
 mod round_trip;
+mod tool_result;
 mod validation;
 
 use crate::ids::ToolCallId;

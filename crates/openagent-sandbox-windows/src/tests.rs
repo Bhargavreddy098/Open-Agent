@@ -453,4 +453,244 @@ mod win_tests {
         assert!(!err.contains("CORRUPT_PAYLOAD"));
         assert!(!err.contains("CANARY_XYZ"));
     }
+
+    #[test]
+    fn cwd_with_embedded_nul_rejected_in_run_and_spawn_piped() {
+        let dirs = TestDirs::new("nul-cwd");
+        let nul_cwd = PathBuf::from(format!("{}\0evil", dirs.write_root.display()));
+
+        let mut scoped = dirs.base_cmd("run.cmd");
+        scoped.cwd = nul_cwd.clone();
+        let scoped_err = run_scoped(&scoped).err().unwrap_or_default();
+        assert!(
+            scoped_err.to_ascii_lowercase().contains("nul"),
+            "expected NUL error from run_scoped, got: {scoped_err:?}"
+        );
+
+        let host_cmd = crate::HostProcessCommand {
+            program: dirs.cmd_exe.clone(),
+            args: vec!["/C".to_string(), "echo ok".to_string()],
+            cwd: nul_cwd.clone(),
+            env: dirs.minimal_env(),
+            timeout: Duration::from_secs(5),
+            cancel: None,
+            output_cap_bytes: 1024,
+        };
+        let host_err = crate::run_host_in_job(&host_cmd).err().unwrap_or_default();
+        assert!(
+            host_err.to_ascii_lowercase().contains("nul"),
+            "expected NUL error from run_host_in_job, got: {host_err:?}"
+        );
+
+        let piped_cmd = crate::HostPipedCommand {
+            program: dirs.cmd_exe.clone(),
+            args: vec!["/C".to_string(), "echo ok".to_string()],
+            cwd: nul_cwd,
+            env: dirs.minimal_env(),
+        };
+        let piped_err = crate::spawn_host_in_job(&piped_cmd).err();
+        assert!(
+            matches!(piped_err, Some(crate::HostSpawnError::InvalidInput { .. })),
+            "expected InvalidInput from spawn_host_in_job, got: {piped_err:?}"
+        );
+    }
+
+    #[test]
+    fn spawn_host_in_job_kills_grandchild_holding_stdout_on_drop() -> Result<(), String> {
+        use std::io::Read;
+
+        let dirs = TestDirs::new("piped-drop");
+        let spawn_scenario = |tag: &str| -> Result<_, String> {
+            let parent_bat = dirs.write_root.join(format!("parent_{tag}.cmd"));
+            let grand_bat = dirs.write_root.join(format!("grand_{tag}.cmd"));
+            let started = dirs.write_root.join(format!("started_{tag}.txt"));
+            let marker = dirs.write_root.join(format!("marker_{tag}.txt"));
+
+            let grand_src = format!(
+                "@echo off\r\necho GRAND_STARTED\r\necho STARTED> \"{}\"\r\nping -n 4 127.0.0.1 >nul\r\necho SURVIVED> \"{}\"\r\n",
+                started.display(),
+                marker.display()
+            );
+            let parent_src = format!(
+                "@echo off\r\nstart \"\" /b \"{}\" /C \"{}\"\r\nexit /b 0\r\n",
+                dirs.cmd_exe,
+                grand_bat.display()
+            );
+            std::fs::write(&grand_bat, grand_src).map_err(|e| e.to_string())?;
+            std::fs::write(&parent_bat, parent_src).map_err(|e| e.to_string())?;
+
+            let cmd = crate::HostPipedCommand {
+                program: dirs.cmd_exe.clone(),
+                args: vec!["/C".to_string(), parent_bat.to_string_lossy().into_owned()],
+                cwd: dirs.write_root.clone(),
+                env: dirs.minimal_env(),
+            };
+            let mut child = crate::spawn_host_in_job(&cmd)
+                .map_err(|e| format!("spawn_host_in_job({tag}) failed: {e}"))?;
+            let mut stdout = child
+                .take_stdout()
+                .ok_or_else(|| format!("expected stdout pipe for {tag}"))?;
+            let reader = thread::spawn(move || {
+                let mut buf = Vec::new();
+                let res = stdout.read_to_end(&mut buf);
+                (res, buf)
+            });
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if started.exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if !started.exists() {
+                return Err(format!("grandchild ({tag}) never started"));
+            }
+            Ok((child, reader, marker))
+        };
+
+        // Case A: Drop kills detached grandchild holding stdout open.
+        let (child_drop, reader_drop, marker_drop) = spawn_scenario("drop")?;
+        let drop_start = Instant::now();
+        drop(child_drop);
+        let drop_eof = reader_drop
+            .join()
+            .map_err(|_| "drop reader thread panicked".to_string())?;
+        assert!(
+            drop_eof.0.is_ok(),
+            "drop stdout read error: {:?}",
+            drop_eof.0
+        );
+        let drop_elapsed = drop_start.elapsed();
+        assert!(
+            drop_elapsed < Duration::from_secs(2),
+            "stdout did not hit EOF promptly after drop: {drop_elapsed:?}"
+        );
+
+        // Case B: kill_tree() kills detached grandchild holding stdout open.
+        let (mut child_kill, reader_kill, marker_kill) = spawn_scenario("kill")?;
+        let kill_start = Instant::now();
+        child_kill.kill_tree();
+        let kill_eof = reader_kill
+            .join()
+            .map_err(|_| "kill reader thread panicked".to_string())?;
+        assert!(
+            kill_eof.0.is_ok(),
+            "kill stdout read error: {:?}",
+            kill_eof.0
+        );
+        let kill_elapsed = kill_start.elapsed();
+        assert!(
+            kill_elapsed < Duration::from_secs(2),
+            "stdout did not hit EOF promptly after kill_tree: {kill_elapsed:?}"
+        );
+        let _ = child_kill.wait_millis(1000);
+        drop(child_kill);
+
+        thread::sleep(Duration::from_millis(3500));
+        assert!(
+            !marker_drop.exists(),
+            "grandchild survived HostPipedChild drop and wrote marker"
+        );
+        assert!(
+            !marker_kill.exists(),
+            "grandchild survived kill_tree() and wrote marker"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn child_process_armed_drop_terminates_suspended_child() -> Result<(), String> {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::{
+            DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0,
+        };
+        use windows::Win32::System::Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcess,
+            GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+        };
+        use windows::core::{PCWSTR, PWSTR};
+
+        let dirs = TestDirs::new("armed-drop");
+        let mut cmd_line = crate::handles::to_wide(&format!(
+            "\"{}\" /C ping -n 20 127.0.0.1 >nul",
+            dirs.cmd_exe
+        ));
+        let app_w = crate::handles::to_wide(&dirs.cmd_exe);
+        let cwd_w = crate::handles::to_wide(&dirs.write_root.to_string_lossy());
+        let si = STARTUPINFOW {
+            cb: u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(0),
+            ..STARTUPINFOW::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        // SAFETY: All wide strings, `si`, and `pi` are valid for the synchronous call.
+        let created = unsafe {
+            CreateProcessW(
+                PCWSTR(app_w.as_ptr()),
+                Some(PWSTR(cmd_line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                Some(std::ptr::null::<c_void>()),
+                PCWSTR(cwd_w.as_ptr()),
+                &raw const si,
+                &raw mut pi,
+            )
+        };
+        created.map_err(|e| format!("CreateProcessW failed: {e:?}"))?;
+
+        let child = crate::handles::ChildProcess::from_pi(pi)?;
+
+        let mut dup_raw = HANDLE::default();
+        // SAFETY: Current process pseudo-handle and `child` process handle are valid.
+        let dup_res = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                child.process_raw(),
+                GetCurrentProcess(),
+                &raw mut dup_raw,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        dup_res.map_err(|e| format!("DuplicateHandle failed: {e:?}"))?;
+        let dup = crate::handles::OwnedHandle::from_raw(dup_raw, "DuplicateHandle")?;
+
+        // Drop armed ChildProcess without disarming or resuming it.
+        drop(child);
+
+        // SAFETY: `dup` is a valid duplicated process handle.
+        let wait = unsafe { WaitForSingleObject(dup.raw(), 2_000) };
+        assert_eq!(
+            wait, WAIT_OBJECT_0,
+            "armed ChildProcess drop did not terminate suspended child"
+        );
+        let mut exit_code: u32 = 0;
+        // SAFETY: Process has signaled and `exit_code` is writable stack storage.
+        let got_code = unsafe { GetExitCodeProcess(dup.raw(), &raw mut exit_code) };
+        got_code.map_err(|e| format!("GetExitCodeProcess failed: {e:?}"))?;
+        assert_eq!(exit_code, 1, "expected terminated exit code 1");
+        Ok(())
+    }
+
+    #[test]
+    fn spawn_host_in_job_reports_spawn_error_distinct_from_io() {
+        let dirs = TestDirs::new("spawn-err");
+        let missing = dirs
+            .base
+            .join("openagent-definitely-missing-executable-12345.exe");
+        let cmd = crate::HostPipedCommand {
+            program: missing.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            cwd: dirs.write_root.clone(),
+            env: dirs.minimal_env(),
+        };
+        let res = crate::spawn_host_in_job(&cmd);
+        assert!(
+            matches!(res, Err(crate::HostSpawnError::Spawn { .. })),
+            "expected HostSpawnError::Spawn, got: {res:?}"
+        );
+    }
 }

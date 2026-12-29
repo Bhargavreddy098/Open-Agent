@@ -122,7 +122,9 @@ fn grants_win_over_allow_rules_and_mode_defaults_when_active() {
         (
             "tool call grant matches scoped call",
             PolicyRequest {
-                session_grants: vec![tool_call_grant("bash:cargo*", "run-1", "call-1")],
+                // Phase 4 HPC-1: bash session grants match literally without `*`-stripping;
+                // persistent prefix rules (`bash:cargo*`) remain tested directly below.
+                session_grants: vec![tool_call_grant("bash:cargo test", "run-1", "call-1")],
                 ..request(WorkspaceTrust::trusted(1), PermissionMode::Ask, sandboxed())
             },
             action.clone(),
@@ -289,7 +291,7 @@ fn rule_matching_grammar_and_legacy_alias() {
     let action = bash("cargo test");
     let cases = [
         ("bash", true),
-        ("*", true),
+        ("*", false),
         ("bash:cargo test", true),
         ("bash:cargo*", true),
         ("bash:cargo", false),
@@ -332,4 +334,64 @@ fn rule_matching_grammar_and_legacy_alias() {
         resolve_tool_permission(&req, &mcp_action),
         decision(DecisionOutcome::Deny, PolicySource::ExplicitDeny)
     );
+}
+
+#[test]
+fn mcp_server_deny_default_still_blocks_with_scoped_wildcard() {
+    let mcp_action = PolicyAction::new(
+        "mcp__github",
+        "create_issue",
+        ActionKind::Network,
+        SandboxDemand::HostOrSandbox,
+    );
+    let deny_req = PolicyRequest {
+        user_settings: UserPolicySettings {
+            deny_rules: vec!["mcp__github:*".to_owned()],
+            allow_rules: vec!["*".to_owned(), "bash:*".to_owned()],
+            ..UserPolicySettings::default()
+        },
+        ..request(
+            WorkspaceTrust::trusted(1),
+            PermissionMode::Bypass,
+            sandboxed(),
+        )
+    };
+    assert_eq!(
+        resolve_tool_permission(&deny_req, &mcp_action),
+        decision(DecisionOutcome::Deny, PolicySource::ExplicitDeny),
+        "scoped mcp__<id>:* deny default must still block"
+    );
+
+    // Bare `*` and `bash:*` allow rules must NEVER grant execution.
+    let bash_action = bash("rm -rf /");
+    for bad_rule in ["*", "bash:*", "run_command:*"] {
+        let req = PolicyRequest {
+            user_settings: UserPolicySettings {
+                allow_rules: vec![bad_rule.to_owned()],
+                ..UserPolicySettings::default()
+            },
+            ..request(WorkspaceTrust::trusted(1), PermissionMode::Ask, sandboxed())
+        };
+        assert_eq!(
+            resolve_tool_permission(&req, &bash_action),
+            decision(DecisionOutcome::Ask, PolicySource::DefaultAsk),
+            "broad wildcard allow rule {bad_rule:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn bash_ls_and_dir_word_boundary_no_false_allow() {
+    use crate::tools::is_safe_auto_bash_command;
+
+    assert!(is_safe_auto_bash_command("ls"));
+    assert!(is_safe_auto_bash_command("ls -la"));
+    assert!(is_safe_auto_bash_command("dir"));
+    assert!(is_safe_auto_bash_command("dir /b"));
+    assert!(is_safe_auto_bash_command("git status"));
+    assert!(!is_safe_auto_bash_command("lsof -i"));
+    assert!(!is_safe_auto_bash_command("lsblk"));
+    assert!(!is_safe_auto_bash_command("dirname /tmp/a"));
+    assert!(!is_safe_auto_bash_command("dircolors -b"));
+    assert!(!is_safe_auto_bash_command("git statusbar"));
 }

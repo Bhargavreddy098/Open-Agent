@@ -1,14 +1,46 @@
-use super::super::{
-    BTreeMap, BilledRequestUsage, Duration, Instant, Ordering, Path, PathBuf,
-    ProviderRetryDecision, RunUsage, SUBAGENT_MAX_CONSECUTIVE_FAILURES,
-    SUBAGENT_MAX_REPEATED_CALLS, SUBAGENT_MAX_RETRIES, SUBAGENT_MAX_TOKENS, SUBAGENT_MAX_TURNS,
-    SUBAGENT_TIMEOUT_SECS, SubagentExecCtx, SubagentId, SubagentMode, SubagentRecord,
-    SubagentRunResult, SubagentStatus, UsageSource, Value, apply_auth, atomic_write_json,
-    build_client, check_host_budget, classify_provider_retry, compute_cost_usd, estimate_tokens,
-    finish_subagent, json, new_id, normalize_api_base, now_ms, parse_subagent_message,
-    record_subagent_billed_usage, redact_secrets, retry_delay, run_subagent_bash,
-    sleep_with_cancel, subagent_tool_call_signature, update_active_subagent,
+use super::super::POLICY_CHANGED_TOOL_MESSAGE;
+use super::super::persistence::{
+    IncrementalToolCommitter, ToolMessageMetadata, ToolOutcomeKind, make_execution_key,
 };
+use super::super::policy::policy_generation_is_current;
+use super::super::recovery::budgets::{RunBudgetLedger, RunRecoveryBudget};
+use super::super::{
+    Duration, Instant, Mutex, Ordering, Path, PathBuf, RunUsage, SUBAGENT_MAX_CONSECUTIVE_FAILURES,
+    SUBAGENT_MAX_REPEATED_CALLS, SUBAGENT_MAX_TOKENS, SUBAGENT_MAX_TURNS, SUBAGENT_TIMEOUT_SECS,
+    SubagentExecCtx, SubagentId, SubagentMode, SubagentRecord, SubagentRunResult, SubagentStatus,
+    Value, append_tool_message_with_outcome, atomic_write_json, build_client, check_host_budget,
+    finish_subagent, json, normalize_api_base, now_ms, run_subagent_bash,
+    subagent_tool_call_signature, update_active_subagent,
+};
+use super::bash::SubagentBashOutcome;
+use super::legacy_call::execute_legacy_subagent_turn;
+use super::request::{
+    SubagentBatchOutcome, build_subagent_assistant_message, prepare_subagent_tool_batch,
+};
+use super::unified_call::execute_unified_subagent_turn;
+use crate::db::AttemptState;
+use crate::gateway::handle::ExecutionMode;
+
+pub(super) struct SubagentModelTurn {
+    pub(super) content: String,
+    pub(super) refusal: Option<String>,
+    pub(super) tool_calls: Vec<Value>,
+    pub(super) finish_reason: Option<crate::gateway::FinishReason>,
+    pub(super) output_blocks: Vec<crate::gateway::accumulate::OutputBlock>,
+    pub(super) opaque_blocks: Vec<openagent_protocol::messages::OpaqueBlock>,
+    pub(super) served_connection_id: Option<String>,
+    pub(super) served_model_id: Option<String>,
+}
+
+pub(super) enum SubagentModelOutcome {
+    Turn(SubagentModelTurn),
+    Cancelled,
+    PolicyRevoked(String),
+    Failed {
+        activity: &'static str,
+        error: String,
+    },
+}
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn run_bounded_subagent(
@@ -44,6 +76,26 @@ pub(crate) fn run_bounded_subagent(
     update_active_subagent(ctx.events, ctx.active_subagents, &rec);
     let mut rec = rec;
 
+    let is_unified = ctx.parent.execution_mode == ExecutionMode::Unified;
+    if is_unified && ctx.parent.gateway_handle.is_none() {
+        return finish_subagent(
+            ctx.events,
+            ctx.active_subagents,
+            rec,
+            SubagentStatus::Failed,
+            "Launch failed",
+            None,
+            Some(
+                "Unified execution mode requires a GatewayRuntimeHandle, but none was provided."
+                    .to_owned(),
+            ),
+            child_usage,
+            start,
+            worktree_path,
+            worktree_branch,
+        );
+    }
+
     if let Err(err) = std::fs::create_dir_all(&child_session_dir) {
         return finish_subagent(
             ctx.events,
@@ -60,22 +112,26 @@ pub(crate) fn run_bounded_subagent(
         );
     }
 
-    let client = match build_client(45) {
-        Ok(c) => c,
-        Err(e) => {
-            return finish_subagent(
-                ctx.events,
-                ctx.active_subagents,
-                rec,
-                SubagentStatus::Failed,
-                "Launch failed",
-                None,
-                Some(e),
-                child_usage,
-                start,
-                worktree_path,
-                worktree_branch,
-            );
+    let legacy_client = if is_unified {
+        None
+    } else {
+        match build_client(45) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                return finish_subagent(
+                    ctx.events,
+                    ctx.active_subagents,
+                    rec,
+                    SubagentStatus::Failed,
+                    "Launch failed",
+                    None,
+                    Some(e),
+                    child_usage,
+                    start,
+                    worktree_path,
+                    worktree_branch,
+                );
+            }
         }
     };
 
@@ -89,24 +145,54 @@ pub(crate) fn run_bounded_subagent(
         SubagentMode::Write => "write (scoped to assigned workspace/worktree)",
         _ => "read-only (mutating bash commands are blocked)",
     };
+    let subagent_system_prompt = format!(
+        "You are a focused bounded subagent with role `{role}` ({mode_label}) working inside `{}`. \
+         Use `bash` only when allowed by policy. Never spawn another subagent. \
+         Return a concise, grounded summary of findings.",
+        workspace_root.display()
+    );
     let mut msgs = vec![
-        json!({
-            "role": "system",
-            "content": format!(
-                "You are a focused bounded subagent with role `{role}` ({mode_label}) working inside `{}`. \
-                 Use `bash` only when allowed by policy. Never spawn another subagent. \
-                 Return a concise, grounded summary of findings.",
-                workspace_root.display()
-            )
-        }),
+        json!({ "role": "system", "content": subagent_system_prompt }),
         json!({ "role": "user", "content": task.to_owned() }),
     ];
     let child_transcript_path = child_session_dir.join("transcript.json");
-    let _ = atomic_write_json(&child_transcript_path, &Value::Array(msgs.clone()));
+    if let Err(err) = atomic_write_json(&child_transcript_path, &Value::Array(msgs.clone())) {
+        return finish_subagent(
+            ctx.events,
+            ctx.active_subagents,
+            rec,
+            SubagentStatus::Failed,
+            "Transcript init failed",
+            None,
+            Some(format!("Failed to persist subagent transcript: {err}")),
+            child_usage,
+            start,
+            worktree_path,
+            worktree_branch,
+        );
+    }
 
     rec.status = SubagentStatus::Running;
     "Running...".clone_into(&mut rec.activity);
     update_active_subagent(ctx.events, ctx.active_subagents, &rec);
+
+    // Standalone fallback budgets are used only by direct unit callers; Unified
+    // turns always supply the parent run's shared recovery budget and token ledger.
+    let fallback_recovery_budget = Mutex::new(RunRecoveryBudget::default());
+    let fallback_ledger = if ctx.parent.freehand.max_session_tokens == 0 {
+        RunBudgetLedger::new(0)
+    } else {
+        let baseline = super::super::usage::effective_initial_session_usage(ctx.parent);
+        RunBudgetLedger::new(
+            ctx.parent
+                .freehand
+                .max_session_tokens
+                .saturating_sub(baseline.total_tokens)
+                .max(1),
+        )
+    };
+    let recovery_budget = ctx.run_recovery_budget.unwrap_or(&fallback_recovery_budget);
+    let budget_ledger = ctx.budget_ledger.unwrap_or(&fallback_ledger);
 
     let token_ceiling = if ctx.parent.freehand.max_session_tokens > 0 {
         ctx.parent
@@ -119,7 +205,19 @@ pub(crate) fn run_bounded_subagent(
     let mut consecutive_failures = 0u32;
     let mut last_signature: Option<String> = None;
     let mut repeated_calls = 0u32;
+    let mut subagent_committer = IncrementalToolCommitter::new(0, String::new());
 
+    let mut scrub_extras: Vec<String> = ctx
+        .parent
+        .extensions
+        .as_ref()
+        .map(|ext| ext.secret_snapshot.values().cloned().collect())
+        .unwrap_or_default();
+    if let Some(k) = ctx.parent.api_key.as_deref().filter(|k| !k.is_empty()) {
+        scrub_extras.push(k.to_owned());
+    }
+    let scrub =
+        |raw: &str| -> String { crate::secrets::scrub_text_with_registry(raw, &scrub_extras) };
     let record_ledger = |usage: &RunUsage| {
         if let Ok(mut ledger) = ctx.shared_budget.lock() {
             ledger.apply_run(usage);
@@ -147,12 +245,20 @@ pub(crate) fn run_bounded_subagent(
     }
 
     for sub_turn in 0..SUBAGENT_MAX_TURNS {
-        if ctx.cancel.load(Ordering::Relaxed) {
+        if ctx.cancel.load(Ordering::Relaxed) || ctx.cancel_handle.is_cancelled() {
             return finish!(
                 SubagentStatus::Cancelled,
                 "Cancelled",
                 None,
                 Some("Subagent cancelled.".to_owned())
+            );
+        }
+        if !policy_generation_is_current(ctx.parent, ctx.pinned_generation) {
+            return finish!(
+                SubagentStatus::Failed,
+                "Policy revoked",
+                None,
+                Some(POLICY_CHANGED_TOOL_MESSAGE.to_owned())
             );
         }
         if start.elapsed() >= Duration::from_secs(SUBAGENT_TIMEOUT_SECS) {
@@ -175,183 +281,60 @@ pub(crate) fn run_bounded_subagent(
             }
         }
 
-        let body = json!({
-            "model": ctx.parent.model,
-            "messages": msgs.clone(),
-            "stream": false,
-            "tools": tools,
-            "tool_choice": "auto",
-        });
-
-        let scrub = |raw: &str| -> String {
-            match ctx.parent.api_key.as_deref().filter(|k| !k.is_empty()) {
-                Some(k) => crate::secrets::redact_with_values(raw, &[k]),
-                None => redact_secrets(raw),
-            }
-        };
-        let mut resp_opt = None;
-        let mut last_err = String::new();
-        for attempt in 0..SUBAGENT_MAX_RETRIES {
-            if ctx.cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            if attempt > 0 {
-                rec.activity = format!("Retrying ({}/{SUBAGENT_MAX_RETRIES})...", attempt + 1);
-                update_active_subagent(ctx.events, ctx.active_subagents, &rec);
-                if sleep_with_cancel(retry_delay(attempt), ctx.cancel) {
-                    break;
-                }
-            }
-            let req = apply_auth(
-                client.post(&endpoint).json(&body),
-                ctx.parent.api_key.as_deref(),
-                ctx.parent.auth_mode,
-                &ctx.parent.base_url,
-            );
-            match req.send() {
-                Ok(resp) if resp.status().is_success() => {
-                    resp_opt = Some(resp);
-                    break;
-                }
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    last_err = scrub(&format!("Subagent HTTP {status}"));
-                    if classify_provider_retry(Some(status), false, false, false)
-                        != ProviderRetryDecision::Retry
-                    {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    last_err = scrub(&format!("Subagent error: {e}"));
-                    if classify_provider_retry(None, e.is_connect(), false, false)
-                        != ProviderRetryDecision::Retry
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        if ctx.cancel.load(Ordering::Relaxed) {
-            return finish!(
-                SubagentStatus::Cancelled,
-                "Cancelled",
-                None,
-                Some("Subagent cancelled.".to_owned())
-            );
-        }
-        let Some(resp) = resp_opt else {
-            let err = if last_err.is_empty() {
-                "Subagent request failed.".to_owned()
-            } else {
-                last_err
-            };
-            return finish!(SubagentStatus::Failed, "Request failed", None, Some(err));
-        };
-
-        let raw_body = match resp.text() {
-            Ok(text) => text,
-            Err(e) => {
-                return finish!(
-                    SubagentStatus::Failed,
-                    "Read error",
-                    None,
-                    Some(scrub(&format!("Subagent response read failed: {e}")))
-                );
-            }
-        };
-        let payload: Value = match serde_json::from_str(&raw_body) {
-            Ok(v) => v,
-            Err(e) => {
-                return finish!(
-                    SubagentStatus::Failed,
-                    "Invalid JSON",
-                    None,
-                    Some(scrub(&format!(
-                        "Subagent received invalid JSON response: {e}"
-                    )))
-                );
-            }
-        };
-
-        if let Some(err_val) = payload.get("error").filter(|v| !v.is_null()) {
-            let msg = err_val
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or_else(|| err_val.to_string(), str::to_owned);
-            return finish!(
-                SubagentStatus::Failed,
-                "Provider error",
-                None,
-                Some(scrub(&format!("Subagent provider error: {msg}")))
-            );
-        }
-        let (content, refusal, tool_calls, finish_reason) = parse_subagent_message(&payload);
-        if let Some(usage) = payload.get("usage").and_then(Value::as_object) {
-            let prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64);
-            let completion_tokens = usage.get("completion_tokens").and_then(Value::as_u64);
-            let cached_tokens = usage
-                .get("prompt_tokens_details")
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let total_field = usage.get("total_tokens").and_then(Value::as_u64);
-            let (in_tok, out_tok) = match (prompt_tokens, completion_tokens, total_field) {
-                (Some(p), Some(c), _) => (p, c),
-                (Some(p), None, Some(t)) => (p, t.saturating_sub(p)),
-                (None, Some(c), Some(t)) => (t.saturating_sub(c), c),
-                (None, None, Some(t)) => (t, 0),
-                _ => {
-                    let est_in = estimate_tokens(&serde_json::to_string(&msgs).unwrap_or_default());
-                    let est_out = estimate_tokens(&content);
-                    child_usage.estimated = true;
-                    (est_in, est_out)
-                }
-            };
-            child_usage.input_tokens = child_usage.input_tokens.saturating_add(in_tok);
-            child_usage.cached_tokens = child_usage.cached_tokens.saturating_add(cached_tokens);
-            child_usage.output_tokens = child_usage.output_tokens.saturating_add(out_tok);
-            let sub_turn_cost =
-                compute_cost_usd(&ctx.parent.freehand, in_tok, cached_tokens, out_tok);
-            child_usage.cost_usd += sub_turn_cost;
-            if in_tok > 0 {
-                child_usage.last_context_tokens = in_tok;
-            }
-            let sub_run_id = ctx
-                .parent
-                .run_id
-                .as_deref()
-                .unwrap_or(ctx.parent.session_id.as_str());
-            record_subagent_billed_usage(
-                ctx.parent,
-                rec.id.as_str(),
-                &BilledRequestUsage {
-                    run_id: sub_run_id,
-                    turn_index: u64::try_from(sub_turn).unwrap_or(0).saturating_add(1),
-                    attempt: 0,
-                    prompt_tokens: in_tok,
-                    completion_tokens: out_tok,
-                    cost_usd: sub_turn_cost,
-                    source: UsageSource::Provider,
-                    raw_usage_json: serde_json::to_string(usage)
-                        .unwrap_or_else(|_| "{}".to_owned()),
-                },
-            );
+        let model_outcome = if let Some(gw_handle) = ctx.parent.gateway_handle.as_ref()
+            && is_unified
+        {
+            execute_unified_subagent_turn(
+                ctx,
+                gw_handle,
+                sub_id,
+                sub_turn,
+                &subagent_system_prompt,
+                &msgs,
+                &tools,
+                recovery_budget,
+                budget_ledger,
+                &mut child_usage,
+                &mut rec,
+                start,
+            )
+        } else if let Some(client) = legacy_client.as_ref() {
+            execute_legacy_subagent_turn(
+                ctx,
+                client,
+                &endpoint,
+                sub_turn,
+                &msgs,
+                &tools,
+                &mut child_usage,
+                &mut rec,
+            )
         } else {
-            let est_in = estimate_tokens(&serde_json::to_string(&msgs).unwrap_or_default());
-            let est_out = estimate_tokens(&content).saturating_add(estimate_tokens(
-                &serde_json::to_string(&tool_calls).unwrap_or_default(),
-            ));
-            child_usage.input_tokens = child_usage.input_tokens.saturating_add(est_in);
-            child_usage.output_tokens = child_usage.output_tokens.saturating_add(est_out);
-            child_usage.cost_usd += compute_cost_usd(&ctx.parent.freehand, est_in, 0, est_out);
-            child_usage.last_context_tokens = est_in;
-            child_usage.estimated = true;
-        }
-        child_usage.turns = child_usage.turns.saturating_add(1);
-        rec.tokens_used = child_usage.total_tokens();
+            SubagentModelOutcome::Failed {
+                activity: "Launch failed",
+                error: "Missing gateway runtime handle in Unified mode.".to_owned(),
+            }
+        };
 
-        if let Some(refusal_text) = refusal {
+        let mut model_turn = match model_outcome {
+            SubagentModelOutcome::Turn(t) => t,
+            SubagentModelOutcome::Cancelled => {
+                return finish!(
+                    SubagentStatus::Cancelled,
+                    "Cancelled",
+                    None,
+                    Some("Subagent cancelled.".to_owned())
+                );
+            }
+            SubagentModelOutcome::PolicyRevoked(msg) => {
+                return finish!(SubagentStatus::Failed, "Policy revoked", None, Some(msg));
+            }
+            SubagentModelOutcome::Failed { activity, error } => {
+                return finish!(SubagentStatus::Failed, activity, None, Some(error));
+            }
+        };
+
+        if let Some(refusal_text) = &model_turn.refusal {
             return finish!(
                 SubagentStatus::Failed,
                 "Refused",
@@ -359,29 +342,40 @@ pub(crate) fn run_bounded_subagent(
                 Some(scrub(&format!("Subagent refused: {refusal_text}")))
             );
         }
-        if tool_calls.is_empty() {
-            if !matches!(finish_reason, Some(crate::gateway::FinishReason::Stop)) {
+        if model_turn.tool_calls.is_empty() {
+            if !matches!(
+                model_turn.finish_reason,
+                Some(crate::gateway::FinishReason::Stop)
+            ) {
                 return finish!(
                     SubagentStatus::Failed,
                     "Incomplete response",
                     None,
                     Some(format!(
-                        "Subagent stopped with non-complete finish_reason {finish_reason:?}."
+                        "Subagent stopped with non-complete finish_reason {:?}.",
+                        model_turn.finish_reason
                     ))
                 );
             }
-            let summary: String = content.chars().take(1_200).collect();
+            let summary: String = model_turn.content.chars().take(1_200).collect();
             let output = if summary.is_empty() {
                 "(no subagent response)".to_owned()
             } else {
                 summary
             };
-            msgs.push(json!({ "role": "assistant", "content": content }));
-            let _ = atomic_write_json(&child_transcript_path, &Value::Array(msgs));
+            msgs.push(build_subagent_assistant_message(ctx, &model_turn, false));
+            if let Err(err) = atomic_write_json(&child_transcript_path, &Value::Array(msgs)) {
+                return finish!(
+                    SubagentStatus::Failed,
+                    "Transcript write failed",
+                    None,
+                    Some(format!("Failed to persist subagent transcript: {err}"))
+                );
+            }
             return finish!(SubagentStatus::Completed, "Completed", Some(output), None);
         }
         if !matches!(
-            finish_reason,
+            model_turn.finish_reason,
             Some(crate::gateway::FinishReason::Stop | crate::gateway::FinishReason::ToolCalls)
         ) {
             return finish!(
@@ -389,107 +383,51 @@ pub(crate) fn run_bounded_subagent(
                 "Blocked tool call",
                 None,
                 Some(format!(
-                    "Subagent blocked tool execution due to finish_reason {finish_reason:?}."
+                    "Subagent blocked tool execution due to finish_reason {:?}.",
+                    model_turn.finish_reason
                 ))
             );
         }
-        // Atomic batch pre-validation (two-pass):
-        // Pass 1 assigns stable synthetic IDs onto materialized tool_calls and rejects
-        // duplicate IDs across the entire batch before inspecting arguments.
-        let mut seen_sub_ids: std::collections::BTreeSet<String> =
-            std::collections::BTreeSet::new();
-        let mut normalized_tool_calls: Vec<Value> = Vec::with_capacity(tool_calls.len());
-        let mut materialized_ids: Vec<String> = Vec::with_capacity(tool_calls.len());
-        for mut tc in tool_calls {
-            let call_id = tc
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| new_id("tc"), str::to_owned);
-            if !seen_sub_ids.insert(call_id.clone()) {
-                return finish!(
-                    SubagentStatus::Failed,
-                    "Duplicate tool call id",
-                    None,
-                    Some(format!(
-                        "Subagent received duplicate tool call id `{call_id}`."
-                    ))
-                );
+
+        let validated_calls = match prepare_subagent_tool_batch(
+            ctx,
+            sub_id,
+            sub_turn,
+            &mut model_turn,
+            &mut msgs,
+            &child_transcript_path,
+        ) {
+            SubagentBatchOutcome::Validated(calls) => calls,
+            SubagentBatchOutcome::RetryTurn => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                if consecutive_failures >= SUBAGENT_MAX_CONSECUTIVE_FAILURES {
+                    return finish!(
+                        SubagentStatus::Failed,
+                        "Invalid tool arguments",
+                        None,
+                        Some("Subagent stopped after repeated invalid tool arguments.".to_owned())
+                    );
+                }
+                continue;
             }
-            if let Some(obj) = tc.as_object_mut() {
-                obj.insert("id".to_owned(), Value::String(call_id.clone()));
+            SubagentBatchOutcome::Fail { activity, error } => {
+                return finish!(SubagentStatus::Failed, activity, None, Some(error));
             }
-            materialized_ids.push(call_id);
-            normalized_tool_calls.push(tc);
-        }
-        // Pass 2 validates string & JSON object arguments without replaying raw non-string payloads.
-        let mut validated_calls: Vec<(String, String, BTreeMap<String, Value>, String)> =
-            Vec::with_capacity(normalized_tool_calls.len());
-        let mut batch_invalid_error: Option<(String, String)> = None;
-        for (tc, call_id) in normalized_tool_calls.iter().zip(materialized_ids.iter()) {
-            let func = tc.get("function");
-            let tool_name = func
-                .and_then(|f| f.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let Some(Value::String(args_raw)) = func.and_then(|f| f.get("arguments")) else {
-                return finish!(
-                    SubagentStatus::Failed,
-                    "Invalid tool arguments",
-                    None,
-                    Some(format!(
-                        "Subagent rejected non-string arguments for tool `{tool_name}`."
-                    ))
-                );
-            };
-            if let crate::gateway::ToolCallArguments::Parsed(Value::Object(map)) =
-                crate::gateway::decoder::parse_tool_args_strict(args_raw, true)
-            {
-                validated_calls.push((
-                    call_id.clone(),
-                    tool_name,
-                    map.into_iter().collect(),
-                    args_raw.clone(),
-                ));
-            } else if batch_invalid_error.is_none() {
-                batch_invalid_error = Some((
-                    call_id.clone(),
-                    format!(
-                        "Invalid arguments for tool `{tool_name}`: expected a valid JSON object."
-                    ),
-                ));
-            }
-        }
-        msgs.push(json!({
-            "role": "assistant",
-            "content": if content.is_empty() { Value::Null } else { Value::String(content) },
-            "tool_calls": normalized_tool_calls,
-        }));
-        let _ = atomic_write_json(&child_transcript_path, &Value::Array(msgs.clone()));
-        if let Some((bad_id, err_msg)) = batch_invalid_error {
-            for tid in &materialized_ids {
-                msgs.push(json!({
-                    "role": "tool",
-                    "tool_call_id": tid,
-                    "content": if tid == &bad_id { err_msg.as_str() } else { "Skipped because another tool call in the same batch had invalid arguments." },
-                }));
-            }
-            let _ = atomic_write_json(&child_transcript_path, &Value::Array(msgs.clone()));
-            consecutive_failures = consecutive_failures.saturating_add(1);
-            if consecutive_failures >= SUBAGENT_MAX_CONSECUTIVE_FAILURES {
-                return finish!(
-                    SubagentStatus::Failed,
-                    "Invalid tool arguments",
-                    None,
-                    Some("Subagent stopped after repeated invalid tool arguments.".to_owned())
-                );
-            }
-            continue;
+        };
+
+        let child_logical_turn_id = i64::try_from(sub_turn).unwrap_or(0).saturating_add(1);
+        msgs.push(build_subagent_assistant_message(ctx, &model_turn, true));
+        if let Err(err) = atomic_write_json(&child_transcript_path, &Value::Array(msgs.clone())) {
+            return finish!(
+                SubagentStatus::Failed,
+                "Transcript write failed",
+                None,
+                Some(format!("Failed to persist subagent transcript: {err}"))
+            );
         }
 
         for (call_id, tool_name, parsed_args, args_raw) in validated_calls {
-            if ctx.cancel.load(Ordering::Relaxed) {
+            if ctx.cancel.load(Ordering::Relaxed) || ctx.cancel_handle.is_cancelled() {
                 return finish!(
                     SubagentStatus::Cancelled,
                     "Cancelled",
@@ -514,39 +452,211 @@ pub(crate) fn run_bounded_subagent(
             rec.tool_calls_count = rec.tool_calls_count.saturating_add(1);
             rec.activity = format!("Tool: {tool_name}");
             update_active_subagent(ctx.events, ctx.active_subagents, &rec);
-            let (ok, output_text) = run_subagent_bash(
+            let exec_key = make_execution_key(
+                ctx.policy_run_id,
+                sub_id.as_str(),
+                child_logical_turn_id,
+                &call_id,
+            );
+            if subagent_committer.blocks_key(&exec_key) {
+                let err_text = format!(
+                    "Refused subagent `{tool_name}` re-dispatch: unresolved cross-store reconciliation pending."
+                );
+                let mut arr = Value::Array(msgs);
+                if let Err(werr) = append_tool_message_with_outcome(
+                    &mut arr,
+                    &call_id,
+                    &err_text,
+                    ToolMessageMetadata {
+                        name: &tool_name,
+                        is_error: true,
+                        outcome: ToolOutcomeKind::SkippedGuard,
+                        attempt_id: None,
+                        run_id: Some(ctx.policy_run_id),
+                        agent_scope: Some(sub_id.as_str()),
+                        logical_turn_id: Some(child_logical_turn_id),
+                    },
+                )
+                .and_then(|()| atomic_write_json(&child_transcript_path, &arr))
+                {
+                    return finish!(
+                        SubagentStatus::Failed,
+                        "Transcript write failed",
+                        None,
+                        Some(werr)
+                    );
+                }
+                return finish!(
+                    SubagentStatus::Failed,
+                    "Reconciliation pending",
+                    None,
+                    Some(err_text)
+                );
+            }
+
+            match run_subagent_bash(
                 ctx.parent,
                 ctx.session_allowed,
                 ctx.policy_run_id,
+                sub_id.as_str(),
+                child_logical_turn_id,
+                ctx.sqlite_store.as_ref(),
                 ctx.pinned_generation,
                 ctx.executor,
                 mode,
                 workspace_root,
                 &child_session_dir,
+                &call_id,
                 &tool_name,
                 &args_raw,
                 ctx.events,
+                ctx.cancel_handle,
                 ctx.cancel,
-            );
-            msgs.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": output_text,
-            }));
-            let _ = atomic_write_json(&child_transcript_path, &Value::Array(msgs.clone()));
-            if ok {
-                consecutive_failures = 0;
-            } else {
-                consecutive_failures = consecutive_failures.saturating_add(1);
-                if consecutive_failures >= SUBAGENT_MAX_CONSECUTIVE_FAILURES {
-                    let reason = format!(
-                        "Subagent stopped: {consecutive_failures} consecutive tool failures (last tool: `{tool_name}`)."
+                ctx.parent_has_lease,
+            ) {
+                SubagentBashOutcome::PolicyRevoked {
+                    message: rev_msg,
+                    claim: child_claim,
+                } => {
+                    let mut arr = Value::Array(msgs);
+                    let t4_res = append_tool_message_with_outcome(
+                        &mut arr,
+                        &call_id,
+                        &rev_msg,
+                        ToolMessageMetadata {
+                            name: &tool_name,
+                            is_error: true,
+                            outcome: ToolOutcomeKind::Revoked,
+                            attempt_id: child_claim.as_ref().map(|c| c.attempt_id.as_str()),
+                            run_id: Some(ctx.policy_run_id),
+                            agent_scope: Some(sub_id.as_str()),
+                            logical_turn_id: Some(child_logical_turn_id),
+                        },
+                    )
+                    .and_then(|()| atomic_write_json(&child_transcript_path, &arr));
+                    if let Some(claim) = child_claim.as_ref() {
+                        subagent_committer.finalize_or_record_t5(
+                            ctx.sqlite_store.as_ref(),
+                            &claim.attempt_id,
+                            &claim.claim_owner,
+                            AttemptState::OutcomeUnknown,
+                            exec_key,
+                            ToolOutcomeKind::Revoked,
+                            ctx.events,
+                            &ctx.parent.session_id,
+                            &ctx.parent.model,
+                        );
+                    }
+                    if let Err(err) = t4_res {
+                        let scrubbed_err = scrub(&err);
+                        tracing::warn!(
+                            error = %scrubbed_err,
+                            tool_call_id = %call_id,
+                            "failed to persist subagent PolicyRevoked tool result"
+                        );
+                        return finish!(
+                            SubagentStatus::Failed,
+                            "Transcript write failed",
+                            None,
+                            Some(format!(
+                                "{rev_msg} (failed to persist subagent transcript: {scrubbed_err})"
+                            ))
+                        );
+                    }
+                    return finish!(
+                        SubagentStatus::Failed,
+                        "Policy revoked",
+                        None,
+                        Some(rev_msg)
                     );
-                    return finish!(SubagentStatus::Failed, "Tool failures", None, Some(reason));
+                }
+                SubagentBashOutcome::Completed {
+                    ok,
+                    output_text,
+                    outcome,
+                    attempt_state,
+                    cancelled,
+                    claim: child_claim,
+                } => {
+                    let mut arr = Value::Array(msgs);
+                    if let Err(err) = append_tool_message_with_outcome(
+                        &mut arr,
+                        &call_id,
+                        &output_text,
+                        ToolMessageMetadata {
+                            name: &tool_name,
+                            is_error: !ok,
+                            outcome,
+                            attempt_id: child_claim.as_ref().map(|c| c.attempt_id.as_str()),
+                            run_id: Some(ctx.policy_run_id),
+                            agent_scope: Some(sub_id.as_str()),
+                            logical_turn_id: Some(child_logical_turn_id),
+                        },
+                    )
+                    .and_then(|()| atomic_write_json(&child_transcript_path, &arr))
+                    {
+                        if let Some(claim) = child_claim.as_ref() {
+                            subagent_committer.finalize_or_record_t5(
+                                ctx.sqlite_store.as_ref(),
+                                &claim.attempt_id,
+                                &claim.claim_owner,
+                                AttemptState::OutcomeUnknown,
+                                exec_key,
+                                ToolOutcomeKind::OutcomeUnknown,
+                                ctx.events,
+                                &ctx.parent.session_id,
+                                &ctx.parent.model,
+                            );
+                        }
+                        return finish!(
+                            SubagentStatus::Failed,
+                            "Transcript write failed",
+                            None,
+                            Some(format!("Failed to persist subagent tool result: {err}"))
+                        );
+                    }
+                    if let Some(claim) = child_claim.as_ref() {
+                        subagent_committer.finalize_or_record_t5(
+                            ctx.sqlite_store.as_ref(),
+                            &claim.attempt_id,
+                            &claim.claim_owner,
+                            attempt_state,
+                            exec_key,
+                            outcome,
+                            ctx.events,
+                            &ctx.parent.session_id,
+                            &ctx.parent.model,
+                        );
+                    }
+                    if cancelled {
+                        return finish!(
+                            SubagentStatus::Cancelled,
+                            "Cancelled",
+                            None,
+                            Some("Subagent cancelled.".to_owned())
+                        );
+                    }
+                    msgs = arr.as_array().cloned().unwrap_or_default();
+                    if ok {
+                        consecutive_failures = 0;
+                    } else {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        if consecutive_failures >= SUBAGENT_MAX_CONSECUTIVE_FAILURES {
+                            let reason = format!(
+                                "Subagent stopped: {consecutive_failures} consecutive tool failures (last tool: `{tool_name}`)."
+                            );
+                            return finish!(
+                                SubagentStatus::Failed,
+                                "Tool failures",
+                                None,
+                                Some(reason)
+                            );
+                        }
+                    }
+                    rec.activity = format!("{tool_name}: {}", if ok { "ok" } else { "error" });
+                    update_active_subagent(ctx.events, ctx.active_subagents, &rec);
                 }
             }
-            rec.activity = format!("{tool_name}: {}", if ok { "ok" } else { "error" });
-            update_active_subagent(ctx.events, ctx.active_subagents, &rec);
         }
     }
 

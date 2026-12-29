@@ -1,12 +1,11 @@
 //! Exclusive workspace write lease RAII guard and acquisition helper.
 
 use super::config::FreehandTurnConfig;
-use crate::db::{LeaseOwner, LeaseRequest, SqliteError, SqliteStore};
+use crate::db::{LeaseOwner, LeaseRequest, SqliteError, SqliteWriterHandle};
 use crate::store::{new_id, now_ms};
 use openagent_protocol::SessionId;
 use openagent_protocol::policy::WorkspaceRoot;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 /// Converts [`now_ms`] to Unix seconds for `db.rs` lease and attempt timestamps.
 pub(super) fn now_unix_secs_i64() -> i64 {
@@ -34,17 +33,17 @@ pub(super) fn normalize_lease_workspace_id(workspace_root: &Path) -> String {
 /// Acquired lazily on the first mutating action (mutating `bash`, write-mode
 /// `spawn_subagent`, or MCP call) when `config.sqlite_store` is configured.
 /// Subagents inherit the parent's guard rather than calling `acquire_lease`
-/// again. Dropping the guard releases the lease; errors during unwind are
-/// ignored.
+/// again. Dropping the guard enqueues a non-blocking lease release (`GRB-3`);
+/// errors during unwind are ignored.
 pub(super) struct RunLeaseGuard {
-    store: Arc<Mutex<SqliteStore>>,
+    store: SqliteWriterHandle,
     lease_id: String,
     owner: LeaseOwner,
 }
 
 impl RunLeaseGuard {
     pub(super) fn acquire(
-        store: &Arc<Mutex<SqliteStore>>,
+        store: &SqliteWriterHandle,
         workspace_root: &Path,
         session_id: &SessionId,
         run_id: &str,
@@ -63,13 +62,10 @@ impl RunLeaseGuard {
             owner: owner.clone(),
         };
         let now_ts = now_unix_secs_i64();
-        let acquire_result = store
-            .lock()
-            .map_err(|_| "Failed to lock SQLite store for workspace write lease.".to_owned())?
-            .acquire_lease(&request, now_ts);
+        let acquire_result = store.exec(move |db| db.acquire_lease(&request, now_ts));
         match acquire_result {
             Ok(_) => Ok(Self {
-                store: Arc::clone(store),
+                store: store.clone(),
                 lease_id,
                 owner,
             }),
@@ -90,17 +86,20 @@ impl RunLeaseGuard {
     }
 
     pub(super) fn heartbeat(&self) {
-        if let Ok(mut guard) = self.store.lock() {
-            let _ = guard.heartbeat_lease(&self.lease_id, &self.owner, now_unix_secs_i64());
-        }
+        let lease_id = self.lease_id.clone();
+        let owner = self.owner.clone();
+        let now_ts = now_unix_secs_i64();
+        let _ = self
+            .store
+            .exec(move |db| db.heartbeat_lease(&lease_id, &owner, now_ts));
     }
 }
 
 impl Drop for RunLeaseGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.store.lock() {
-            let _ = guard.release_lease(&self.lease_id, &self.owner);
-        }
+        let _ = self
+            .store
+            .try_release_lease(self.lease_id.clone(), self.owner.clone());
     }
 }
 

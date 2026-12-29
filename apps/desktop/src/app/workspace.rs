@@ -6,12 +6,48 @@ use super::{ActiveScreen, OpenAgentShell};
 use gpui_kit::{Context, PathPromptOptions, Window};
 use openagent_protocol::{SettingsSection, Workspace, WorkspaceId};
 use openagent_runtime::db::{LeaseOwner, LeaseRequest, SqliteError};
-use openagent_runtime::shell_exec::{list_workspace_files, run_terminal_command};
+use openagent_runtime::shell_exec::{list_workspace_files, run_terminal_command_with_trust};
 use openagent_runtime::{
     add_worktree, commit_changes, new_id, now_ms, read_git_inspector_snapshot,
     read_git_status_full, stage_all,
 };
 use std::path::PathBuf;
+
+pub(super) struct WorkspaceFields {
+    pub(super) active_workspace_id: Option<WorkspaceId>,
+    pub(super) active_workspace_name: String,
+    pub(super) active_branch: Option<String>,
+    pub(super) changed_files: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_workspace_transition<S>(
+    state: &mut S,
+    ws_id: WorkspaceId,
+    ws_name: String,
+    git_is_repo: bool,
+    git_branch: String,
+    git_changed_files: usize,
+    fallback_branch: Option<String>,
+    update_fields: impl FnOnce(&mut S, WorkspaceFields),
+    bump_policy_generation: impl FnOnce(&mut S),
+) {
+    let active_branch = if git_is_repo && !git_branch.is_empty() {
+        Some(git_branch)
+    } else {
+        fallback_branch
+    };
+    update_fields(
+        state,
+        WorkspaceFields {
+            active_workspace_id: Some(ws_id),
+            active_workspace_name: ws_name,
+            active_branch,
+            changed_files: git_changed_files,
+        },
+    );
+    bump_policy_generation(state);
+}
 
 impl OpenAgentShell {
     pub(super) fn apply_workspace_change(
@@ -22,24 +58,60 @@ impl OpenAgentShell {
         fallback_branch: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let git_status = read_git_status_full(&ws_path);
-        self.active_workspace_id = Some(ws_id);
-        self.active_workspace_name = ws_name;
-        self.active_branch = if git_status.is_repo && !git_status.branch.is_empty() {
-            Some(git_status.branch)
-        } else {
-            fallback_branch
-        };
-        self.changed_files = git_status.files.len();
-        let project_mem = std::fs::read_to_string(ws_path.join("AGENTS.md")).unwrap_or_default();
-        self.settings_view.update(cx, |v, cx| {
-            v.set_workspace_memory(&project_mem, cx);
-        });
-        self.inspector.update(cx, |panel, cx| {
-            panel.set_workspace_path(Some(ws_path), cx);
-        });
-        self.bump_policy_generation(cx);
-        self.rescan_skills(cx);
+        let ws_path_for_panel = ws_path.clone();
+        let ws_path_for_bg = ws_path;
+        let mut ctx = (self, &mut *cx);
+        apply_workspace_transition(
+            &mut ctx,
+            ws_id,
+            ws_name,
+            false,
+            String::new(),
+            0,
+            fallback_branch.clone(),
+            |(this, _cx), fields| {
+                this.active_workspace_id = fields.active_workspace_id;
+                this.active_workspace_name = fields.active_workspace_name;
+                this.active_branch = fields.active_branch;
+                this.changed_files = fields.changed_files;
+                this.cached_workspace_instructions = None;
+            },
+            |(this, cx)| {
+                this.bump_policy_generation(cx);
+                this.refresh_discovered_skills();
+                this.inspector.update(*cx, |panel, cx| {
+                    panel.set_workspace_path(Some(ws_path_for_panel), cx);
+                });
+            },
+        );
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let ws_bg = ws_path_for_bg.clone();
+            let (git_status, project_mem) = cx
+                .background_executor()
+                .spawn(async move {
+                    let git = read_git_status_full(&ws_bg);
+                    let mem = std::fs::read_to_string(ws_bg.join("AGENTS.md")).unwrap_or_default();
+                    (git, mem)
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.active_workspace_dir().as_ref() != Some(&ws_path_for_bg) {
+                    return;
+                }
+                if git_status.is_repo && !git_status.branch.is_empty() {
+                    this.active_branch = Some(git_status.branch);
+                } else if this.active_branch.is_none() {
+                    this.active_branch = fallback_branch;
+                }
+                this.changed_files = git_status.files.len();
+                this.settings_view.update(cx, |v, cx| {
+                    v.set_workspace_memory(&project_mem, cx);
+                });
+                this.sync_views(cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn select_workspace(&mut self, wid: &WorkspaceId, cx: &mut Context<Self>) {
@@ -272,7 +344,14 @@ impl OpenAgentShell {
         cwd: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let lease_guard = if let Some(store) = self.sqlite_store.clone() {
+        if let Some(reason) = self.sqlite_mutating_blocked.clone() {
+            self.inspector.update(cx, |panel, cx| {
+                panel.push_terminal_result("", &reason, Some(1), cx);
+            });
+            self.report_store_error(reason, cx);
+            return;
+        }
+        let lease_request = self.sqlite_store.clone().map(|store| {
             let workspace_id = self.terminal_lease_workspace_id(&cwd);
             let owner_session_id = self
                 .active_session_id
@@ -289,67 +368,74 @@ impl OpenAgentShell {
                 workspace_id,
                 owner: owner.clone(),
             };
-            let acquire_result = store.lock().map_or_else(
-                |_| Err("SQLite lease store lock is poisoned.".to_owned()),
-                |mut db| {
-                    db.acquire_lease(&request, now_unix_secs())
-                        .map_err(|err| match err {
-                            SqliteError::LeaseConflict {
-                                owner_session_id,
-                                owner_run_id,
-                                ..
-                            } => {
-                                let holder =
-                                    format_lease_owner(&owner_session_id, owner_run_id.as_deref());
-                                format!(
-                                    "Workspace write lease is held by {holder}. Cancel the active \
-                                     run or wait for it to finish before writing from the \
-                                     terminal."
-                                )
-                            }
-                            other => format!("Could not acquire workspace write lease: {other}"),
-                        })
-                },
-            );
-            match acquire_result {
-                Ok(lease) => Some(TerminalLeaseGuard {
-                    store,
-                    lease_id: lease.lease_id,
-                    owner,
-                }),
-                Err(msg) => {
-                    self.inspector.update(cx, |panel, cx| {
-                        panel.push_terminal_result("", &msg, Some(1), cx);
-                    });
-                    self.report_notice(msg, cx);
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        if lease_guard.is_some() {
-            self.sync_views(cx);
-        }
+            (store, request, owner, now_unix_secs())
+        });
+        let trust = openagent_runtime::trust::lookup(self.store.data(), &cwd)
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let output = run_terminal_command(&command, &cwd);
+                    let lease_guard = if let Some((store, req, owner, now_ts)) = lease_request {
+                        let lease = store
+                            .exec(move |db| db.acquire_lease(&req, now_ts))
+                            .map_err(|err| match err {
+                                SqliteError::LeaseConflict {
+                                    owner_session_id,
+                                    owner_run_id,
+                                    ..
+                                } => {
+                                    let holder = format_lease_owner(
+                                        &owner_session_id,
+                                        owner_run_id.as_deref(),
+                                    );
+                                    format!(
+                                        "Workspace write lease is held by {holder}. Cancel the \
+                                         active run or wait for it to finish before writing from \
+                                         the terminal."
+                                    )
+                                }
+                                other => {
+                                    format!("Could not acquire workspace write lease: {other}")
+                                }
+                            })?;
+                        Some(TerminalLeaseGuard {
+                            store,
+                            lease_id: lease.lease_id,
+                            owner,
+                        })
+                    } else {
+                        None
+                    };
+                    let output = run_terminal_command_with_trust(&command, &cwd, &trust);
                     drop(lease_guard);
-                    output
+                    Ok::<_, String>(output)
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.inspector.update(cx, |panel, cx| {
-                    panel.push_terminal_result(
-                        &result.stdout,
-                        &result.stderr,
-                        result.exit_code,
-                        cx,
-                    );
-                });
+                match result {
+                    Ok(output) => {
+                        this.inspector.update(cx, |panel, cx| {
+                            panel.push_terminal_result(
+                                &output.stdout,
+                                &output.stderr,
+                                output.exit_code,
+                                cx,
+                            );
+                        });
+                    }
+                    Err(msg) => {
+                        this.inspector.update(cx, |panel, cx| {
+                            panel.push_terminal_result("", &msg, Some(1), cx);
+                        });
+                        this.report_notice(msg, cx);
+                    }
+                }
+                this.schedule_write_lease_refresh(cx);
                 this.sync_views(cx);
             });
         })

@@ -157,7 +157,9 @@ pub(super) fn render_expanded_body(
         })
         // Structured parameters for non-terminal calls
         .when(!is_terminal && !record.args.is_empty(), |col| {
-            col.child(render_parameters_block(record, fg, muted_fg, border, well_bg, &mono))
+            col.child(render_parameters_block(
+                record, fg, muted_fg, border, well_bg, &mono,
+            ))
         })
         // Inline diff viewer with dedicated +/- gutter lane
         .when_some(record.diff.clone(), |col, diff_text| {
@@ -192,11 +194,9 @@ pub(super) fn render_expanded_body(
                                         .child("Output"),
                                 )
                                 .child(
-                                    Clipboard::new(ElementId::from(format!(
-                                        "copy-out-{retry_id}"
-                                    )))
-                                    .value(copy_val)
-                                    .tooltip("Copy output"),
+                                    Clipboard::new(ElementId::from(format!("copy-out-{retry_id}")))
+                                        .value(copy_val)
+                                        .tooltip("Copy output"),
                                 ),
                         )
                         .child(

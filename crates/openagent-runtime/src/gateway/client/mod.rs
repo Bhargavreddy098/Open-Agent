@@ -22,25 +22,26 @@ pub(crate) use cancel::CancelToken;
 pub(crate) use cancel::Cancelled;
 #[cfg(test)]
 pub(crate) use decode::{BoundedSse, DecodeLoopError, Utf8Carryover, bounded_body};
-pub(crate) use error::GatewayError;
 #[cfg(test)]
 pub(crate) use error::TimeoutStage;
+pub(crate) use error::{GatewayCallFailure, GatewayError};
 pub(crate) use limits::GatewayLimits;
 #[cfg(test)]
 pub(crate) use limits::MAX_ERROR_EXCERPT_CHARS;
 #[cfg(not(test))]
 use request::DecodeMode;
+pub(crate) use request::{Credential, DiscoveryRequest, GatewayRequest};
 #[cfg(test)]
-pub(crate) use request::{Credential, DeadlineConfig, DecodeMode};
-pub(crate) use request::{DiscoveryRequest, GatewayRequest};
+pub(crate) use request::{DeadlineConfig, DecodeMode};
 #[cfg(test)]
 pub(crate) use runner::sanitize_origin_label;
 pub(crate) use runtime::GatewayRuntime;
 
 use crate::gateway::{FinishReason, NormalizedStreamEvent, NormalizedUsage};
 use openagent_protocol::messages::OmittedBlock;
-use openagent_protocol::{AuthHeaderMode, ModelConfig};
+use openagent_protocol::{AuthHeaderMode, ModelConfig, ProviderSourceKind};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::{mpsc, oneshot};
 
 /// Type alias for the raw bounded stream event receiver returned by
@@ -49,7 +50,32 @@ pub(crate) type StreamEventReceiver = mpsc::Receiver<(GatewayEvent, CompositeEve
 
 /// Type alias for the terminal stream outcome receiver returned by
 /// [`GatewayClient::spawn_stream_raw`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) type StreamTerminalReceiver = oneshot::Receiver<Result<GatewayOutcome, GatewayError>>;
+
+/// Type alias for the terminal stream outcome receiver carrying a bounded
+/// [`error::PartialStreamSnapshot`] on failure.
+pub(crate) type StreamTerminalPartialReceiver =
+    oneshot::Receiver<Result<GatewayOutcome, GatewayCallFailure>>;
+
+enum StreamTerminalSender {
+    #[cfg_attr(not(test), allow(dead_code))]
+    Plain(oneshot::Sender<Result<GatewayOutcome, GatewayError>>),
+    Partial(oneshot::Sender<Result<GatewayOutcome, GatewayCallFailure>>),
+}
+
+impl StreamTerminalSender {
+    fn send(self, result: Result<GatewayOutcome, GatewayCallFailure>) {
+        match self {
+            Self::Plain(tx) => {
+                let _ = tx.send(result.map_err(|f| f.error));
+            }
+            Self::Partial(tx) => {
+                let _ = tx.send(result);
+            }
+        }
+    }
+}
 
 /// Isolated pooled gateway client exposing synchronous worker-thread facades.
 ///
@@ -93,6 +119,7 @@ impl GatewayClient {
     }
 
     /// Returns the configured resource and deadline limits.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn limits(&self) -> &GatewayLimits {
         &self.limits
     }
@@ -109,6 +136,7 @@ impl GatewayClient {
     }
 
     /// Returns the shared bounded admission controller.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn admission(&self) -> &Admission {
         &self.admission
     }
@@ -120,7 +148,7 @@ impl GatewayClient {
         &self.aggregate_budget
     }
 
-    /// Probes a provider `/health` endpoint without sending credentials.
+    /// Probes a provider D7 liveness endpoint without sending credentials.
     ///
     /// Must be called from a dedicated worker thread — never from the GPUI UI
     /// thread or any Tokio runtime context.
@@ -134,16 +162,58 @@ impl GatewayClient {
         self.check_entry()?;
         http::validate_request_endpoint(&req.base_url, req.source_kind, AuthHeaderMode::None)?;
         let client = self.http.clone()?;
-        let Some(url) = crate::gateway::discovery::health_endpoint(&req.base_url, req.source_kind)
+        let Some(url) =
+            crate::gateway::discovery::liveness_endpoint(req.source_kind, &req.base_url)
         else {
             return Ok(ProbeOutcome::Unsupported { status: 0 });
         };
+        http::validate_matching_origin(&req.base_url, &url)?;
 
         let queue_ticket = self.admission.try_reserve_queue()?;
-        let ctx = self.task_context(client, cancel.clone());
+        let ctx = self.task_context(client, cancel.clone(), Arc::new(AtomicBool::new(false)));
         let (tx, rx) = oneshot::channel();
         let _jh = self.runtime.handle().spawn(async move {
             let _ = tx.send(runner::run_probe(ctx, queue_ticket, url).await);
+        });
+        rx.blocking_recv()
+            .unwrap_or_else(|_| Err(self.map_lost_terminal()))
+    }
+
+    /// Probes a `ManagedBackend` D7 readiness endpoint (`/v1/health`) with optional Bearer auth.
+    ///
+    /// Must be called from a dedicated worker thread — never from the GPUI UI
+    /// thread or any Tokio runtime context.
+    pub(crate) fn probe_readiness(
+        &self,
+        source_kind: ProviderSourceKind,
+        base_url: &str,
+        auth_mode: AuthHeaderMode,
+        credential: Credential,
+        cancel: &CancelToken,
+    ) -> Result<crate::gateway::handle::ProbeStatus, GatewayError> {
+        self.check_entry()?;
+        let url = crate::gateway::discovery::readiness_endpoint(source_kind, base_url)
+            .map_err(|err| GatewayError::endpoint(&err.to_string()))?;
+        http::validate_request_endpoint(base_url, source_kind, auth_mode)?;
+        http::validate_matching_origin(base_url, &url)?;
+        let client = self.http.clone()?;
+
+        let queue_ticket = self.admission.try_reserve_queue()?;
+        let ctx = self.task_context(client, cancel.clone(), Arc::new(AtomicBool::new(false)));
+        let base_owned = base_url.to_owned();
+        let (tx, rx) = oneshot::channel();
+        let _jh = self.runtime.handle().spawn(async move {
+            let _ = tx.send(
+                runner::run_readiness_probe(
+                    ctx,
+                    queue_ticket,
+                    url,
+                    base_owned,
+                    auth_mode,
+                    credential,
+                )
+                .await,
+            );
         });
         rx.blocking_recv()
             .unwrap_or_else(|_| Err(self.map_lost_terminal()))
@@ -164,15 +234,53 @@ impl GatewayClient {
         let client = self.http.clone()?;
         let (url, extra_headers) =
             crate::gateway::discovery::discovery_endpoint(&req.base_url, req.api_kind);
+        http::validate_matching_origin(&req.base_url, &url)?;
 
         let queue_ticket = self.admission.try_reserve_queue()?;
-        let ctx = self.task_context(client, cancel.clone());
+        let ctx = self.task_context(client, cancel.clone(), Arc::new(AtomicBool::new(false)));
         let (tx, rx) = oneshot::channel();
         let _jh = self.runtime.handle().spawn(async move {
             let _ = tx.send(runner::run_discover(ctx, queue_ticket, req, url, extra_headers).await);
         });
         rx.blocking_recv()
             .unwrap_or_else(|_| Err(self.map_lost_terminal()))
+    }
+
+    /// Executes a non-streaming completion call sharing the streaming transport path,
+    /// preserving any bounded [`error::PartialStreamSnapshot`] on failure and signaling
+    /// `dispatched` strictly before outbound bytes enter `send_with_deadlines`.
+    ///
+    /// Must be called from a dedicated worker thread — never from the GPUI UI
+    /// thread or any Tokio runtime context.
+    pub(crate) fn complete_with_partial(
+        &self,
+        req: GatewayRequest,
+        cancel: &CancelToken,
+        dispatched: Arc<AtomicBool>,
+    ) -> Result<CompletionOutcome, GatewayCallFailure> {
+        self.check_entry()
+            .map_err(GatewayCallFailure::without_partial)?;
+        Self::validate_inference_request(&req, DecodeMode::Complete)
+            .map_err(GatewayCallFailure::without_partial)?;
+        let client = self
+            .http
+            .clone()
+            .map_err(GatewayCallFailure::without_partial)?;
+
+        let queue_ticket = self
+            .admission
+            .try_reserve_queue()
+            .map_err(GatewayCallFailure::without_partial)?;
+        let ctx = self.task_context(client, cancel.clone(), dispatched);
+        let (tx, rx) = oneshot::channel();
+        let _jh = self.runtime.handle().spawn(async move {
+            let _ = tx.send(runner::run_complete(ctx, queue_ticket, req).await);
+        });
+        rx.blocking_recv().unwrap_or_else(|_| {
+            Err(GatewayCallFailure::without_partial(
+                self.map_lost_terminal(),
+            ))
+        })
     }
 
     /// Executes a non-streaming completion call sharing the streaming transport path.
@@ -186,23 +294,46 @@ impl GatewayClient {
     ///
     /// Must be called from a dedicated worker thread — never from the GPUI UI
     /// thread or any Tokio runtime context.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn complete(
         &self,
         req: GatewayRequest,
         cancel: &CancelToken,
     ) -> Result<CompletionOutcome, GatewayError> {
-        self.check_entry()?;
-        Self::validate_inference_request(&req, DecodeMode::Complete)?;
-        let client = self.http.clone()?;
+        self.complete_with_partial(req, cancel, Arc::new(AtomicBool::new(false)))
+            .map_err(|f| f.error)
+    }
 
-        let queue_ticket = self.admission.try_reserve_queue()?;
-        let ctx = self.task_context(client, cancel.clone());
-        let (tx, rx) = oneshot::channel();
-        let _jh = self.runtime.handle().spawn(async move {
-            let _ = tx.send(runner::run_complete(ctx, queue_ticket, req).await);
-        });
-        rx.blocking_recv()
-            .unwrap_or_else(|_| Err(self.map_lost_terminal()))
+    /// Executes a streaming inference request, delivering all buffered events to
+    /// `sink` on the calling thread, preserving any bounded
+    /// [`error::PartialStreamSnapshot`] on failure, and signaling `dispatched` strictly
+    /// before outbound bytes enter `send_with_deadlines`.
+    ///
+    /// Must be called from a dedicated worker thread — never from the GPUI UI
+    /// thread or any Tokio runtime context.
+    pub(crate) fn stream_with_partial<F>(
+        &self,
+        req: GatewayRequest,
+        cancel: &CancelToken,
+        dispatched: Arc<AtomicBool>,
+        mut sink: F,
+    ) -> Result<GatewayOutcome, GatewayCallFailure>
+    where
+        F: FnMut(&GatewayEvent),
+    {
+        let (mut event_rx, terminal_rx) =
+            self.spawn_stream_raw_with_partial(req, cancel, dispatched)?;
+        while let Some((event, ticket)) = event_rx.blocking_recv() {
+            sink(&event);
+            // Explicitly drop ticket after sink returns (and during unwind on panic).
+            drop(ticket);
+        }
+        drop(event_rx);
+        terminal_rx.blocking_recv().unwrap_or_else(|_| {
+            Err(GatewayCallFailure::without_partial(
+                self.map_lost_terminal(),
+            ))
+        })
     }
 
     /// Executes a streaming inference request, delivering all buffered events to
@@ -210,25 +341,39 @@ impl GatewayClient {
     ///
     /// Must be called from a dedicated worker thread — never from the GPUI UI
     /// thread or any Tokio runtime context.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn stream<F>(
         &self,
         req: GatewayRequest,
         cancel: &CancelToken,
-        mut sink: F,
+        sink: F,
     ) -> Result<GatewayOutcome, GatewayError>
     where
         F: FnMut(&GatewayEvent),
     {
-        let (mut event_rx, terminal_rx) = self.spawn_stream_raw(req, cancel)?;
-        while let Some((event, ticket)) = event_rx.blocking_recv() {
-            sink(&event);
-            // Explicitly drop ticket after sink returns (and during unwind on panic).
-            drop(ticket);
-        }
-        drop(event_rx);
-        terminal_rx
-            .blocking_recv()
-            .unwrap_or_else(|_| Err(self.map_lost_terminal()))
+        self.stream_with_partial(req, cancel, Arc::new(AtomicBool::new(false)), sink)
+            .map_err(|f| f.error)
+    }
+
+    /// Spawns a streaming request returning raw bounded event and terminal
+    /// receivers carrying a [`error::PartialStreamSnapshot`] on failure.
+    ///
+    /// Must be called from a dedicated worker thread — never from the GPUI UI
+    /// thread or any Tokio runtime context.
+    pub(crate) fn spawn_stream_raw_with_partial(
+        &self,
+        req: GatewayRequest,
+        cancel: &CancelToken,
+        dispatched: Arc<AtomicBool>,
+    ) -> Result<(StreamEventReceiver, StreamTerminalPartialReceiver), GatewayCallFailure> {
+        let (terminal_tx, terminal_rx) = oneshot::channel();
+        let event_rx = self.spawn_stream_raw_inner(
+            req,
+            cancel,
+            dispatched,
+            StreamTerminalSender::Partial(terminal_tx),
+        )?;
+        Ok((event_rx, terminal_rx))
     }
 
     /// Spawns a streaming request and returns the raw bounded event and terminal
@@ -247,32 +392,59 @@ impl GatewayClient {
     ///
     /// Must be called from a dedicated worker thread — never from the GPUI UI
     /// thread or any Tokio runtime context.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn spawn_stream_raw(
         &self,
         req: GatewayRequest,
         cancel: &CancelToken,
     ) -> Result<(StreamEventReceiver, StreamTerminalReceiver), GatewayError> {
-        self.check_entry()?;
-        Self::validate_inference_request(&req, DecodeMode::Stream)?;
-        let client = self.http.clone()?;
+        let (terminal_tx, terminal_rx) = oneshot::channel();
+        let event_rx = self
+            .spawn_stream_raw_inner(
+                req,
+                cancel,
+                Arc::new(AtomicBool::new(false)),
+                StreamTerminalSender::Plain(terminal_tx),
+            )
+            .map_err(|f| f.error)?;
+        Ok((event_rx, terminal_rx))
+    }
+
+    fn spawn_stream_raw_inner(
+        &self,
+        req: GatewayRequest,
+        cancel: &CancelToken,
+        dispatched: Arc<AtomicBool>,
+        terminal_tx: StreamTerminalSender,
+    ) -> Result<StreamEventReceiver, GatewayCallFailure> {
+        self.check_entry()
+            .map_err(GatewayCallFailure::without_partial)?;
+        Self::validate_inference_request(&req, DecodeMode::Stream)
+            .map_err(GatewayCallFailure::without_partial)?;
+        let client = self
+            .http
+            .clone()
+            .map_err(GatewayCallFailure::without_partial)?;
 
         // Reserve queue admission BEFORE allocating the per-stream budget,
         // channels, or spawning a Tokio task.
-        let queue_ticket = self.admission.try_reserve_queue()?;
+        let queue_ticket = self
+            .admission
+            .try_reserve_queue()
+            .map_err(GatewayCallFailure::without_partial)?;
         let stream_budget = ByteBudget::new(self.limits.event_byte_budget);
         let (event_tx, event_rx) = mpsc::channel(self.limits.event_channel_capacity);
-        let (terminal_tx, terminal_rx) = oneshot::channel();
-        let ctx = self.task_context(client, cancel.clone());
+        let ctx = self.task_context(client, cancel.clone(), dispatched);
 
         let _jh = self.runtime.handle().spawn(async move {
             let result = runner::run_stream(ctx, queue_ticket, req, stream_budget, &event_tx).await;
             // Ordering invariant (spec §8.2): close the event channel BEFORE
             // sending the terminal result so consumers always drain every event.
             drop(event_tx);
-            let _ = terminal_tx.send(result);
+            terminal_tx.send(result);
         });
 
-        Ok((event_rx, terminal_rx))
+        Ok(event_rx)
     }
 
     fn check_entry(&self) -> Result<(), GatewayError> {
@@ -338,7 +510,12 @@ impl GatewayClient {
         }
     }
 
-    fn task_context(&self, http: reqwest::Client, req_cancel: CancelToken) -> runner::TaskContext {
+    fn task_context(
+        &self,
+        http: reqwest::Client,
+        req_cancel: CancelToken,
+        dispatched: Arc<AtomicBool>,
+    ) -> runner::TaskContext {
         runner::TaskContext {
             http,
             limits: self.limits.clone(),
@@ -346,6 +523,7 @@ impl GatewayClient {
             aggregate_budget: Arc::clone(&self.aggregate_budget),
             req_cancel,
             rt_cancel: self.runtime.cancellation_token(),
+            dispatched,
         }
     }
 }
@@ -396,8 +574,6 @@ pub(crate) struct CompletionResult {
     pub(crate) opaque_blocks: Vec<openagent_protocol::messages::OpaqueBlock>,
     /// Optional refusal text.
     pub(crate) refusal: Option<String>,
-    /// Whether any tool calls in this response are safe to execute.
-    pub(crate) execution_eligibility: crate::gateway::decoder::ToolExecutionEligibility,
 }
 
 /// Result of decoding a non-streaming completion body.

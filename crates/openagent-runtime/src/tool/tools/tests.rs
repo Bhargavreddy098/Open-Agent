@@ -179,3 +179,60 @@ fn mcp_long_tool_name_fits_within_64_chars() {
         resolved[0].fn_name
     );
 }
+
+#[test]
+fn min10_evaluate_mcp_permission_rejects_blanket_wildcards() {
+    use openagent_protocol::{
+        McpServerConfig, McpTransportKind, PermissionMode, ToolApprovalDefault,
+    };
+    use std::collections::BTreeSet;
+    let server = McpServerConfig {
+        id: "srv".to_owned(),
+        name: "Srv".to_owned(),
+        transport: McpTransportKind::Stdio,
+        command: String::new(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        headers: BTreeMap::new(),
+        secret_env_refs: Vec::new(),
+        url: String::new(),
+        enabled: true,
+        timeout_ms: 5_000,
+        plugin_id: None,
+        default_policy: ToolApprovalDefault::Ask,
+        cached_tools: Vec::new(),
+    };
+    let empty_session = BTreeSet::new();
+    for rule in ["*", "mcp__*"] {
+        let decision = evaluate_mcp_permission(
+            PermissionMode::Ask,
+            false,
+            &server,
+            "write_file",
+            "mcp__srv__write_file",
+            None,
+            &empty_session,
+            &[rule.to_owned()],
+        );
+        assert_eq!(
+            decision,
+            ToolPolicy::Ask,
+            "MIN-10: blanket wildcard rule `{rule}` must return Ask"
+        );
+    }
+    let scoped = evaluate_mcp_permission(
+        PermissionMode::Ask,
+        false,
+        &server,
+        "read_file",
+        "mcp__srv__read_file",
+        None,
+        &empty_session,
+        &["mcp__srv:*".to_owned()],
+    );
+    assert_eq!(
+        scoped,
+        ToolPolicy::Allow,
+        "scoped server rule stays allowed"
+    );
+}

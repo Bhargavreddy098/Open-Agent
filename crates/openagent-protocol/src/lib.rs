@@ -37,8 +37,9 @@ pub use models::{
 };
 pub use settings::ModelRouteTarget;
 pub use settings::{
-    AppSettings, ContextManagementConfig, DiffViewMode, EffortLevel, FallbackReason,
-    FreehandConfig, GatewaySettings, GenerationParams, HarnessMode, InspectorView,
-    MotionPreference, PermissionMode, SettingsSection, ThemeAppearance,
+    AppSettings, ContextManagementConfig, DEFAULT_PROACTIVE_COMPACT_RATIO, DiffViewMode,
+    EffortLevel, FallbackReason, FreehandConfig, GatewaySettings, GenerationParams, HarnessMode,
+    InspectorView, MAX_PROACTIVE_COMPACT_RATIO, MIN_PROACTIVE_COMPACT_RATIO, MotionPreference,
+    PermissionMode, SettingsSection, ThemeAppearance,
 };
 pub use stream::{AgentExecutionState, StreamEvent, StreamEventKind, parse_sse_line};

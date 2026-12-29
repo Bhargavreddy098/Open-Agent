@@ -4,7 +4,9 @@
 mod adapters;
 mod anthropic_contract;
 mod client;
+mod decoder_limits_11;
 mod fixtures_contract;
+mod g2_schema_normalization;
 mod gemini_contract;
 pub(crate) mod mock_http;
 mod openai_chat_contract;
@@ -16,13 +18,15 @@ mod r5_provider_protocol;
 mod r6_d2_serde_usage;
 mod r7_regressions;
 mod r8_remediation;
+mod refusal_and_convert;
 mod streaming;
+mod tool_result_multimodal;
 
 use super::*;
 use openagent_protocol::messages::{
     CanonicalRole, ContentBlock, OpaqueBlock, TextBlock, ToolCallBlock, ToolResultBlock,
 };
-use openagent_protocol::{MessageId, ToolCallId};
+use openagent_protocol::{AuthHeaderMode, MessageId, ModelCapabilities, ProviderId, ToolCallId};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -76,6 +80,8 @@ pub(super) fn sample_anthropic_conversation(pid: &str) -> Vec<CanonicalMessage> 
                     arguments: json!({ "command": "ls" }),
                     raw_arguments: None,
                     thought_signature: None,
+                    connection_id: None,
+                    model_id: None,
                     item_id: None,
                     cache_control: None,
                     extra: BTreeMap::default(),
@@ -89,7 +95,7 @@ pub(super) fn sample_anthropic_conversation(pid: &str) -> Vec<CanonicalMessage> 
             blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
                 tool_call_id: ToolCallId::new("call_1"),
                 tool_name: None,
-                content: "Cargo.toml".to_owned(),
+                content: "Cargo.toml".into(),
                 is_error: false,
                 cache_control: None,
                 extra: BTreeMap::default(),

@@ -161,7 +161,8 @@ impl AnthropicStreamDecoder {
             }
             "message_stop" => events.push(NormalizedStreamEvent::StreamDone),
             "error" => events.push(parse_anthropic_error(payload)),
-            other if !other.is_empty() && self.accounting.charge_extension(&self.limits) => {
+            other if !other.is_empty() => {
+                self.accounting.charge_extension(&self.limits)?;
                 events.push(NormalizedStreamEvent::ExtensionEvent {
                     name: other.to_owned(),
                 });

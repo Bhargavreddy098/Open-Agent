@@ -66,9 +66,7 @@ impl InspectorViewPanel {
                                     .text_color(fg)
                                     .child("Overview")
                                     .child(
-                                        Icon::new(IconName::X)
-                                            .size(px(12.))
-                                            .text_color(muted_fg),
+                                        Icon::new(IconName::X).size(px(12.)).text_color(muted_fg),
                                     )
                                     .on_click(move |_, window, cx| {
                                         if let Some(cb) = &on_hide_tab {

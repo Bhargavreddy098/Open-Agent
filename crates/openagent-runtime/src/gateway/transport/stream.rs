@@ -8,7 +8,7 @@ use super::events::{
 use super::{
     GatewayExecutionConfig, GatewayStreamResult, ProviderFallbackTarget, build_gateway_client,
 };
-use crate::agent::{apply_auth, sleep_with_cancel};
+use crate::agent::{sleep_with_cancel, try_apply_auth};
 use crate::gateway::accumulate::EventAccumulator;
 use crate::gateway::decoder::{StreamDecoder, ToolExecutionEligibility};
 use crate::gateway::limits::{DecodeError, DecoderLimits};
@@ -20,7 +20,7 @@ use crate::gateway::{
     CompileOptions, FinishReason, NormalizedStreamEvent, NormalizedUsage, ProviderAdapter,
     ProviderTarget,
 };
-use crate::secrets::{redact_secrets, redact_with_values};
+use crate::secrets::scrub_text_with_registry;
 
 fn read_bounded_error_body(mut resp: reqwest::blocking::Response, cap: usize) -> String {
     use std::io::Read as _;
@@ -47,8 +47,8 @@ use std::time::{Duration, Instant};
 
 fn scrub_with_key(text: &str, api_key: Option<&str>) -> String {
     match api_key.filter(|k| !k.is_empty()) {
-        Some(k) => redact_with_values(text, &[k]),
-        None => redact_secrets(text),
+        Some(k) => scrub_text_with_registry(text, &[k.to_owned()]),
+        None => scrub_text_with_registry(text, &[]),
     }
 }
 
@@ -77,6 +77,7 @@ fn push_fallback_notice(
 
 fn empty_stream_result(
     candidate: &ProviderFallbackTarget,
+    served_connection_id: Option<&str>,
     attempt: u32,
     omitted_blocks: Vec<openagent_protocol::messages::OmittedBlock>,
     fallback_notices: Vec<String>,
@@ -84,6 +85,7 @@ fn empty_stream_result(
 ) -> GatewayStreamResult {
     GatewayStreamResult {
         served_by: candidate.target.clone(),
+        served_connection_id: crate::gateway::target::normalize_connection_id(served_connection_id),
         served_pricing: candidate.pricing,
         accepted_attempt: attempt,
         text: String::new(),
@@ -159,24 +161,38 @@ where
         let continuation = gw_cfg.continuation.as_ref().filter(|c| {
             c.provider_id == candidate.target.provider_id && c.api_kind == candidate.target.api_kind
         });
-        let effective_conn_id = if target_idx == 0 {
-            gw_cfg
-                .connection_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-        } else {
-            let pid = candidate.target.provider_id.as_str();
-            (!pid.trim().is_empty()).then(|| pid.to_owned())
-        };
+        let effective_conn_id = candidate
+            .connection_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                if target_idx == 0 {
+                    gw_cfg
+                        .connection_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            });
+        let reasoning_mode =
+            reasoning_effort.map(|effort| crate::gateway::ReasoningMode::Enabled {
+                effort: Some(effort),
+                budget_tokens: None,
+            });
         let compile_opts = CompileOptions {
             system_prompt: system_prompt.to_owned(),
             tools: tools.to_vec(),
             stream: true,
+            reasoning_mode,
             stream_reasoning: gw_cfg.stream_reasoning,
             enable_parallel_tool_calls: gw_cfg.enable_parallel_tool_calls,
             generation: gw_cfg.generation.clone(),
             reasoning_effort,
+            stateless_responses: candidate.target.api_kind == ApiKind::OpenAiResponses
+                && continuation.is_none(),
             connection_id: effective_conn_id,
             continuation: continuation.cloned(),
             ..Default::default()
@@ -203,6 +219,7 @@ where
             if cancel.load(Ordering::Relaxed) {
                 return Ok(empty_stream_result(
                     candidate,
+                    compiled.connection_id.as_deref(),
                     attempt,
                     compiled.omitted_blocks.clone(),
                     fallback_notices,
@@ -210,12 +227,13 @@ where
                 ));
             }
 
-            let mut req = apply_auth(
+            let mut req = try_apply_auth(
                 client.post(&compiled.url).json(&compiled.body),
                 candidate.api_key.as_deref(),
                 candidate.target.auth_mode,
                 &candidate.target.base_url,
-            );
+            )
+            .map_err(|err| err.to_string())?;
             for (k, v) in &compiled.headers {
                 req = req.header(k, v);
             }
@@ -428,6 +446,7 @@ where
                     if cancelled || cancel.load(Ordering::Relaxed) {
                         return Ok(empty_stream_result(
                             candidate,
+                            compiled.connection_id.as_deref(),
                             attempt,
                             compiled.omitted_blocks.clone(),
                             fallback_notices,
@@ -489,6 +508,7 @@ where
                                 if sleep_with_cancel(delay, cancel) {
                                     return Ok(empty_stream_result(
                                         candidate,
+                                        compiled.connection_id.as_deref(),
                                         attempt,
                                         compiled.omitted_blocks.clone(),
                                         fallback_notices,
@@ -515,6 +535,9 @@ where
                     let completed = acc.finalize(true);
                     return Ok(GatewayStreamResult {
                         served_by: candidate.target.clone(),
+                        served_connection_id: crate::gateway::target::normalize_connection_id(
+                            compiled.connection_id.as_deref(),
+                        ),
                         served_pricing: candidate.pricing,
                         accepted_attempt: attempt,
                         text: completed.text,
@@ -534,11 +557,10 @@ where
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
-                    let retry_after = parse_retry_after(
-                        resp.headers()
-                            .get("retry-after")
-                            .and_then(|v| v.to_str().ok()),
-                    );
+                    let retry_after =
+                        crate::gateway::client::error::extract_retry_after_raw(resp.headers())
+                            .as_deref()
+                            .and_then(|raw| parse_retry_after(Some(raw)));
                     let raw = read_bounded_error_body(resp, BLOCKING_MAX_ERROR_BODY_BYTES);
                     if !stream_options_stripped
                         && candidate.target.api_kind == ApiKind::OpenAiChatCompletions
@@ -567,6 +589,7 @@ where
                             if sleep_with_cancel(delay, cancel) {
                                 return Ok(empty_stream_result(
                                     candidate,
+                                    compiled.connection_id.as_deref(),
                                     attempt,
                                     compiled.omitted_blocks.clone(),
                                     fallback_notices,
@@ -611,6 +634,7 @@ where
                             if sleep_with_cancel(delay, cancel) {
                                 return Ok(empty_stream_result(
                                     candidate,
+                                    compiled.connection_id.as_deref(),
                                     attempt,
                                     compiled.omitted_blocks.clone(),
                                     fallback_notices,

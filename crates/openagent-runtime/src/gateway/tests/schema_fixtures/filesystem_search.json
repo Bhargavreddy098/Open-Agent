@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "definitions": {
+    "GlobPattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "properties": {
+    "root": { "type": "string", "minLength": 1 },
+    "include": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/GlobPattern" },
+      "minItems": 1
+    },
+    "exclude": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/definitions/GlobPattern" }
+    },
+    "max_depth": { "type": ["integer", "null"], "minimum": 0, "maximum": 32 },
+    "follow_symlinks": { "type": "boolean" }
+  },
+  "required": ["root"]
+}

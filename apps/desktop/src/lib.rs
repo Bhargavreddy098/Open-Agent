@@ -12,13 +12,16 @@ mod shell;
 use app::OpenAgentShell;
 use gpui_kit::component::TitleBar as ComponentTitleBar;
 use gpui_kit::{
-    AppContext as _, Bounds, KeyBinding, TaskExt as _, WindowBounds, WindowOptions, px, size,
+    AppContext as _, Bounds, KeyBinding, TaskExt as _, WeakEntity, WindowBounds, WindowOptions, px,
+    size,
 };
 use openagent_protocol::ThemeAppearance;
 use openagent_runtime::telemetry::{
     CURRENT_SCHEMA_VERSION, TelemetryConfig, init_telemetry, install_panic_hook, startup_span,
 };
 use openagent_theme::{OpenAgentAssets, apply_appearance};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Launches the native GPUI Kit desktop application window.
 pub fn run_native() {
@@ -81,9 +84,24 @@ pub fn run_native() {
                 return;
             }
 
-            gpui_kit::open_window(make_options(), cx, |window, cx| {
-                cx.new(|cx| OpenAgentShell::new(window, cx))
+            let shell_slot: Rc<RefCell<Option<WeakEntity<OpenAgentShell>>>> =
+                Rc::new(RefCell::new(None));
+            let shell_slot_open = Rc::clone(&shell_slot);
+            gpui_kit::open_window(make_options(), cx, move |window, cx| {
+                let entity = cx.new(|cx| OpenAgentShell::new(window, cx));
+                *shell_slot_open.borrow_mut() = Some(entity.downgrade());
+                entity
             })
             .detach_and_log_err(cx);
+
+            cx.on_app_quit(move |cx| {
+                if let Some(shell) = shell_slot.borrow().as_ref().and_then(WeakEntity::upgrade) {
+                    shell.update(cx, |this, _cx| {
+                        this.ordered_shutdown();
+                    });
+                }
+                async {}
+            })
+            .detach();
         });
 }

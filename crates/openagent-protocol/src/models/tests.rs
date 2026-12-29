@@ -57,12 +57,13 @@ fn add_child_usage_rolls_up_once() {
         last_context_tokens: 350,
         cost_usd: 0.04,
         elapsed_secs: 2,
-        estimated: false,
+        estimated: true,
         ..RunUsage::default()
     };
 
     parent.add_child_usage(&child);
 
+    assert!(parent.estimated);
     assert_eq!(parent.input_tokens, 1_400);
     assert_eq!(parent.cached_tokens, 250);
     assert_eq!(parent.output_tokens, 450);

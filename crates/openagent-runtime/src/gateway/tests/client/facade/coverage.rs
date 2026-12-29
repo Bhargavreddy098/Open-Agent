@@ -9,7 +9,7 @@ use crate::gateway::client::{
 };
 use crate::gateway::tests::mock_http::{MockBehavior, MockMilestone, MockServer};
 use openagent_protocol::messages::ApiKind;
-use openagent_protocol::{AuthHeaderMode, BearerToken, ProviderSourceKind};
+use openagent_protocol::{AuthHeaderMode, BearerToken, ProviderId, ProviderSourceKind};
 use reqwest::StatusCode;
 use serde_json::json;
 use std::time::Duration;
@@ -21,6 +21,37 @@ fn next_request_header(mock: &MockServer) -> Result<String, Box<dyn std::error::
         Some(MockMilestone::RequestReceived(raw)) => Ok(raw),
         other => Err(format!("expected RequestReceived milestone, got {other:?}").into()),
     }
+}
+
+fn make_disc_req(
+    source_kind: ProviderSourceKind,
+    api_kind: ApiKind,
+    base_url: String,
+    auth_mode: AuthHeaderMode,
+    credential: Credential,
+    max_body_bytes: Option<usize>,
+) -> DiscoveryRequest {
+    DiscoveryRequest {
+        provider_id: ProviderId::new("prov-cov"),
+        provider_name: String::new(),
+        source_kind,
+        api_kind,
+        base_url,
+        auth_mode,
+        credential,
+        max_body_bytes,
+    }
+}
+
+fn bf_disc_req(base_url: String, secret: &str, max_body_bytes: Option<usize>) -> DiscoveryRequest {
+    make_disc_req(
+        ProviderSourceKind::SelfHostedGateway,
+        ApiKind::OpenAiChatCompletions,
+        base_url,
+        AuthHeaderMode::BifrostVirtualKey,
+        Credential::Key(BearerToken::new(secret)),
+        max_body_bytes,
+    )
 }
 
 #[test]
@@ -64,14 +95,7 @@ fn discover_sends_bifrost_key_and_handles_anthropic_and_gemini()
 
     // Bifrost / OpenAI discovery sends `x-bf-vk: bf-discover-key`.
     let bf_models = client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::OpenAiChatCompletions,
-            base_url: mock.base_url(),
-            auth_mode: AuthHeaderMode::BifrostVirtualKey,
-            credential: Credential::Key(BearerToken::new("bf-discover-key")),
-            max_body_bytes: None,
-        },
+        bf_disc_req(mock.base_url(), "bf-discover-key", None),
         &cancel,
     )?;
     assert_eq!(bf_models.len(), 1);
@@ -86,14 +110,14 @@ fn discover_sends_bifrost_key_and_handles_anthropic_and_gemini()
 
     // Anthropic discovery sends `anthropic-version: 2023-06-01` and `x-api-key`.
     let ant_models = client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::AnthropicMessages,
-            base_url: mock.base_url(),
-            auth_mode: AuthHeaderMode::ApiKeyHeader,
-            credential: Credential::Key(BearerToken::new("ant-discover-key")),
-            max_body_bytes: None,
-        },
+        make_disc_req(
+            ProviderSourceKind::SelfHostedGateway,
+            ApiKind::AnthropicMessages,
+            mock.base_url(),
+            AuthHeaderMode::ApiKeyHeader,
+            Credential::Key(BearerToken::new("ant-discover-key")),
+            None,
+        ),
         &cancel,
     )?;
     assert_eq!(ant_models.len(), 1);
@@ -115,14 +139,14 @@ fn discover_sends_bifrost_key_and_handles_anthropic_and_gemini()
 
     // Gemini discovery sends `x-goog-api-key` to `/v1beta/models`.
     let gem_models = client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::GeminiGenerateContent,
-            base_url: mock.base_url(),
-            auth_mode: AuthHeaderMode::GoogleApiKeyHeader,
-            credential: Credential::Key(BearerToken::new("gem-discover-key")),
-            max_body_bytes: None,
-        },
+        make_disc_req(
+            ProviderSourceKind::SelfHostedGateway,
+            ApiKind::GeminiGenerateContent,
+            mock.base_url(),
+            AuthHeaderMode::GoogleApiKeyHeader,
+            Credential::Key(BearerToken::new("gem-discover-key")),
+            None,
+        ),
         &cancel,
     )?;
     assert_eq!(gem_models.len(), 1);
@@ -169,17 +193,7 @@ fn discover_enforces_max_body_bytes_and_redacts_errors() -> Result<(), Box<dyn s
     let cancel = CancelToken::new();
 
     // Over max_body_bytes -> Protocol.
-    let over = client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::OpenAiChatCompletions,
-            base_url: mock.base_url(),
-            auth_mode: AuthHeaderMode::BifrostVirtualKey,
-            credential: Credential::Key(BearerToken::new(opaque)),
-            max_body_bytes: Some(32),
-        },
-        &cancel,
-    );
+    let over = client.discover(bf_disc_req(mock.base_url(), opaque, Some(32)), &cancel);
     assert!(
         matches!(over, Err(GatewayError::Protocol(_))),
         "expected Protocol error for oversized discovery body, got {over:?}"
@@ -198,14 +212,14 @@ fn discover_enforces_max_body_bytes_and_redacts_errors() -> Result<(), Box<dyn s
     };
     let (clamped_rt, clamped_client) = make_client(clamped_limits)?;
     let clamped = clamped_client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::OpenAiChatCompletions,
-            base_url: mock_clamped.base_url(),
-            auth_mode: AuthHeaderMode::None,
-            credential: Credential::None,
-            max_body_bytes: Some(1024 * 1024),
-        },
+        make_disc_req(
+            ProviderSourceKind::SelfHostedGateway,
+            ApiKind::OpenAiChatCompletions,
+            mock_clamped.base_url(),
+            AuthHeaderMode::None,
+            Credential::None,
+            Some(1024 * 1024),
+        ),
         &cancel,
     );
     assert!(
@@ -215,17 +229,7 @@ fn discover_enforces_max_body_bytes_and_redacts_errors() -> Result<(), Box<dyn s
     assert!(clamped_rt.shutdown(Duration::from_secs(5)));
 
     // Invalid JSON error is redacted.
-    let bad_json = client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::OpenAiChatCompletions,
-            base_url: mock.base_url(),
-            auth_mode: AuthHeaderMode::BifrostVirtualKey,
-            credential: Credential::Key(BearerToken::new(opaque)),
-            max_body_bytes: None,
-        },
-        &cancel,
-    );
+    let bad_json = client.discover(bf_disc_req(mock.base_url(), opaque, None), &cancel);
     match bad_json {
         Err(err @ GatewayError::Protocol(_)) => {
             assert!(!format!("{err}").contains(opaque));
@@ -239,19 +243,13 @@ fn discover_enforces_max_body_bytes_and_redacts_errors() -> Result<(), Box<dyn s
     }
 
     // Non-2xx error is redacted.
-    let http_err = client.discover(
-        DiscoveryRequest {
-            source_kind: ProviderSourceKind::SelfHostedGateway,
-            api_kind: ApiKind::OpenAiChatCompletions,
-            base_url: mock.base_url(),
-            auth_mode: AuthHeaderMode::BifrostVirtualKey,
-            credential: Credential::Key(BearerToken::new(opaque)),
-            max_body_bytes: None,
-        },
-        &cancel,
-    );
+    let http_err = client.discover(bf_disc_req(mock.base_url(), opaque, None), &cancel);
     match http_err {
-        Err(ref err @ GatewayError::Status { code, ref excerpt }) => {
+        Err(
+            ref err @ GatewayError::Status {
+                code, ref excerpt, ..
+            },
+        ) => {
             assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
             assert!(!excerpt.contains(opaque));
             assert!(!excerpt.contains(pattern_http));
@@ -340,28 +338,28 @@ fn all_five_facades_return_shutdown_after_runtime_shutdown()
 
     assert_eq!(
         client.probe(
-            DiscoveryRequest {
-                source_kind: ProviderSourceKind::SelfHostedGateway,
-                api_kind: ApiKind::OpenAiChatCompletions,
-                base_url: mock.base_url(),
-                auth_mode: AuthHeaderMode::None,
-                credential: Credential::None,
-                max_body_bytes: None,
-            },
+            make_disc_req(
+                ProviderSourceKind::SelfHostedGateway,
+                ApiKind::OpenAiChatCompletions,
+                mock.base_url(),
+                AuthHeaderMode::None,
+                Credential::None,
+                None,
+            ),
             &cancel,
         ),
         Err(GatewayError::Shutdown)
     );
     assert_eq!(
         client.discover(
-            DiscoveryRequest {
-                source_kind: ProviderSourceKind::SelfHostedGateway,
-                api_kind: ApiKind::OpenAiChatCompletions,
-                base_url: mock.base_url(),
-                auth_mode: AuthHeaderMode::None,
-                credential: Credential::None,
-                max_body_bytes: None,
-            },
+            make_disc_req(
+                ProviderSourceKind::SelfHostedGateway,
+                ApiKind::OpenAiChatCompletions,
+                mock.base_url(),
+                AuthHeaderMode::None,
+                Credential::None,
+                None,
+            ),
             &cancel,
         ),
         Err(GatewayError::Shutdown)
@@ -449,14 +447,14 @@ fn bifrost_virtual_key_endpoint_rejection_and_loopback_acceptance_matrix()
             "expected Endpoint rejection for {source_kind:?} {url}"
         );
         let disc_res = client.discover(
-            DiscoveryRequest {
+            make_disc_req(
                 source_kind,
-                api_kind: ApiKind::OpenAiChatCompletions,
-                base_url: url.to_owned(),
-                auth_mode: AuthHeaderMode::BifrostVirtualKey,
-                credential: Credential::Key(BearerToken::new("bf-matrix-key")),
-                max_body_bytes: None,
-            },
+                ApiKind::OpenAiChatCompletions,
+                url.to_owned(),
+                AuthHeaderMode::BifrostVirtualKey,
+                Credential::Key(BearerToken::new("bf-matrix-key")),
+                None,
+            ),
             &cancel,
         );
         assert!(
@@ -514,13 +512,15 @@ fn probe_managed_backend_ignores_credential_and_redacts_500_503()
     let (rt, client) = make_client(GatewayLimits::default())?;
     let cancel = CancelToken::new();
 
-    let make_req = || DiscoveryRequest {
-        source_kind: ProviderSourceKind::ManagedBackend,
-        api_kind: ApiKind::OpenAiChatCompletions,
-        base_url: mock.base_url(),
-        auth_mode: AuthHeaderMode::Bearer,
-        credential: Credential::Key(BearerToken::new(managed_secret)),
-        max_body_bytes: None,
+    let make_req = || {
+        make_disc_req(
+            ProviderSourceKind::ManagedBackend,
+            ApiKind::OpenAiChatCompletions,
+            mock.base_url(),
+            AuthHeaderMode::Bearer,
+            Credential::Key(BearerToken::new(managed_secret)),
+            None,
+        )
     };
 
     assert_eq!(
@@ -543,7 +543,11 @@ fn probe_managed_backend_ignores_credential_and_redacts_500_503()
         (StatusCode::SERVICE_UNAVAILABLE, canary_503),
     ] {
         match client.probe(make_req(), &cancel) {
-            Err(ref err @ GatewayError::Status { code, ref excerpt }) => {
+            Err(
+                ref err @ GatewayError::Status {
+                    code, ref excerpt, ..
+                },
+            ) => {
                 assert_eq!(code, expected_status);
                 assert!(!excerpt.contains(canary));
                 assert!(!format!("{err}").contains(canary));
@@ -657,14 +661,14 @@ fn discover_sanitizes_base_url_before_populating_model_provider()
     ] {
         let raw_base = format!("{}{suffix}", mock.base_url());
         let models = client.discover(
-            DiscoveryRequest {
-                source_kind: ProviderSourceKind::SelfHostedGateway,
-                api_kind: ApiKind::OpenAiChatCompletions,
-                base_url: raw_base,
-                auth_mode: AuthHeaderMode::None,
-                credential: Credential::None,
-                max_body_bytes: None,
-            },
+            make_disc_req(
+                ProviderSourceKind::SelfHostedGateway,
+                ApiKind::OpenAiChatCompletions,
+                raw_base,
+                AuthHeaderMode::None,
+                Credential::None,
+                None,
+            ),
             &cancel,
         )?;
         assert_eq!(models.len(), 1);
@@ -772,7 +776,7 @@ fn error_body_stalled_overall_and_slow_drip_facade_contract()
         "slow-drip HTTP 500 took {drip_elapsed:?} instead of finite 120ms timeout"
     );
     match drip_outcome {
-        Err(GatewayError::Status { code, excerpt }) => {
+        Err(GatewayError::Status { code, excerpt, .. }) => {
             assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(&*excerpt, "[error body truncated; omitted]");
         }

@@ -2,7 +2,9 @@
 //! Job Objects, and suspended/running child processes.
 
 use std::ffi::c_void;
+use std::fs::File;
 use std::mem::size_of;
+use std::os::windows::io::FromRawHandle;
 use std::ptr;
 
 use windows::Win32::Foundation::{
@@ -78,6 +80,16 @@ impl OwnedHandle {
         self.0
     }
 
+    /// Transfers sole ownership of this handle into a `std::fs::File`.
+    pub(crate) fn into_file(mut self) -> File {
+        let raw = self.0.0;
+        self.0 = HANDLE::default();
+        // SAFETY: `self` uniquely owned `raw`, which is a valid non-null open
+        // Win32 pipe handle. Clearing `self.0` prevents `OwnedHandle::drop` from
+        // closing it, transferring sole ownership to `File::from_raw_handle`.
+        unsafe { File::from_raw_handle(raw) }
+    }
+
     /// Reads up to `buf.len()` bytes; returns `Ok(0)` on pipe EOF (`ERROR_BROKEN_PIPE`).
     pub(crate) fn read_some(&self, buf: &mut [u8]) -> Result<usize, String> {
         let mut read: u32 = 0;
@@ -151,14 +163,24 @@ impl Drop for LocalPtr {
     }
 }
 
-/// An anonymous pipe whose write end is inheritable and read end is non-inheritable.
+/// An anonymous pipe with one end inheritable and the opposite parent end non-inheritable.
 pub(crate) struct PipePair {
     pub(crate) read: OwnedHandle,
     pub(crate) write: OwnedHandle,
 }
 
 impl PipePair {
+    /// Creates a stdout/stderr pipe: child write end inheritable, parent read end non-inheritable.
     pub(crate) fn new() -> Result<Self, String> {
+        Self::create_pair(true)
+    }
+
+    /// Creates a stdin pipe: child read end inheritable, parent write end non-inheritable.
+    pub(crate) fn new_stdin() -> Result<Self, String> {
+        Self::create_pair(false)
+    }
+
+    fn create_pair(clear_inherit_on_read: bool) -> Result<Self, String> {
         let sa = SECURITY_ATTRIBUTES {
             nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
                 .map_err(|_| "SECURITY_ATTRIBUTES size overflow".to_string())?,
@@ -181,10 +203,15 @@ impl PipePair {
         let read = OwnedHandle::from_raw(read_raw, "CreatePipe(read)")?;
         let write = OwnedHandle::from_raw(write_raw, "CreatePipe(write)")?;
 
-        // Ensure the parent's read end is never inherited by the child.
-        // SAFETY: `read.raw()` is a valid pipe handle owned by `read`.
-        unsafe { SetHandleInformation(read.raw(), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
-            .map_err(|e| err_text("SetHandleInformation(read)", &e))?;
+        let (parent_end, label) = if clear_inherit_on_read {
+            (&read, "SetHandleInformation(read)")
+        } else {
+            (&write, "SetHandleInformation(write)")
+        };
+        // Ensure the parent's end is never inherited by the child.
+        // SAFETY: `parent_end.raw()` is a valid pipe handle owned by `parent_end`.
+        unsafe { SetHandleInformation(parent_end.raw(), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
+            .map_err(|e| err_text(label, &e))?;
         Ok(Self { read, write })
     }
 }
@@ -427,16 +454,42 @@ impl JobObject {
 }
 
 /// Owns the process and primary thread handles returned by `CreateProcessW`.
+///
+/// Starts armed so dropping before [`ChildProcess::disarm`] (for example on a
+/// panic or early return between `CreateProcessW(CREATE_SUSPENDED)` and Job
+/// Object assignment) calls `TerminateProcess` instead of leaking a suspended PID.
 pub(crate) struct ChildProcess {
     process: OwnedHandle,
     thread: OwnedHandle,
+    pid: u32,
+    armed: bool,
 }
 
 impl ChildProcess {
     pub(crate) fn from_pi(pi: PROCESS_INFORMATION) -> Result<Self, String> {
         let process = OwnedHandle::from_raw(pi.hProcess, "CreateProcessW(hProcess)")?;
         let thread = OwnedHandle::from_raw(pi.hThread, "CreateProcessW(hThread)")?;
-        Ok(Self { process, thread })
+        Ok(Self {
+            process,
+            thread,
+            pid: pi.dwProcessId,
+            armed: true,
+        })
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// Disarms the drop-time `TerminateProcess` guard once ownership of process
+    /// lifetime has been transferred to a Job Object or the process has exited.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn process_raw(&self) -> HANDLE {
+        self.process.raw()
     }
 
     pub(crate) fn resume(&self) -> Result<(), String> {
@@ -475,6 +528,15 @@ impl ChildProcess {
                 "WaitForSingleObject failed: event={} win32={code}",
                 event.0
             ))
+        }
+    }
+}
+
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.terminate(1);
         }
     }
 }

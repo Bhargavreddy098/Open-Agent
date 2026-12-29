@@ -1,7 +1,9 @@
 //! Desktop shell startup initialization and local persistence helpers.
 
+use super::run_state::RunCoordinator;
+use super::shutdown::StoreWriter;
 use super::startup::{
-    check_session_transcript_on_startup, default_automations, inspect_sqlite_on_startup,
+    check_session_transcript_on_startup, default_automations, open_sqlite_authority_with_writer,
 };
 use super::{ActiveScreen, OpenAgentShell};
 use crate::dialogs::palette::CommandPaletteView;
@@ -14,14 +16,12 @@ use openagent_protocol::policy::PolicyGeneration;
 use openagent_protocol::{
     AgentExecutionState, ChatMessage, ContextMetrics, MotionPreference, SessionId,
 };
-use openagent_runtime::db::SqliteStore;
 use openagent_runtime::{
-    LocalStore, McpConnectionPool, SecretStore, load_dev_env_file, new_id, read_git_status_full,
-    resolve_host_bash,
+    GatewayRuntimeConfig, GatewayRuntimeHandle, LocalStore, McpConnectionPool, SecretStore,
+    load_dev_env_file, new_id, read_git_status_full, resolve_host_bash,
 };
 use openagent_theme::{apply_appearance, set_motion_preference};
-use std::collections::BTreeSet;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 impl OpenAgentShell {
@@ -38,18 +38,20 @@ impl OpenAgentShell {
         // authority for workspace write leases, append-only billed usage, and
         // recovery transactions. Full JSON->SQLite migration of settings and
         // sessions is tracked separately as a follow-up.
-        let mut sqlite_integrity_failed = false;
-        let sqlite_store = match SqliteStore::open(store.data_dir().join("openagent.sqlite")) {
-            Ok(db) => {
-                if inspect_sqlite_on_startup(&db, &mut startup_warnings) {
-                    sqlite_integrity_failed = true;
-                }
-                Some(Arc::new(Mutex::new(db)))
-            }
+        let (sqlite_writer_raw, sqlite_store, sqlite_mutating_blocked, sqlite_integrity_failed) =
+            open_sqlite_authority_with_writer(
+                &store.data_dir().join("openagent.sqlite"),
+                &mut startup_warnings,
+            );
+        let sqlite_writer = sqlite_writer_raw.map(|w| Arc::new(Mutex::new(Some(w))));
+        let execution_mode = openagent_runtime::ExecutionMode::from_env();
+        let gateway_handle = match GatewayRuntimeHandle::start(GatewayRuntimeConfig {
+            execution_mode,
+            ..GatewayRuntimeConfig::default()
+        }) {
+            Ok(handle) => Some(handle),
             Err(err) => {
-                startup_warnings.push(format!(
-                    "SQLite authority store unavailable (workspace write locks and billed ledger disabled): {err}"
-                ));
+                startup_warnings.push(format!("Gateway runtime failed to start: {err}"));
                 None
             }
         };
@@ -126,9 +128,21 @@ impl OpenAgentShell {
                 s.permission_mode
             });
 
+        let initial_policy = PolicyGeneration::initial();
+        let mut run_coord = RunCoordinator::new(
+            openagent_runtime::gateway::handle::PolicyEpochHandle::new(initial_policy),
+            Arc::new(AtomicU64::new(initial_policy.value())),
+        );
+        run_coord.execution_state = initial_state;
+
         let mut this = Self {
             store,
+            sqlite_writer,
             sqlite_store,
+            sqlite_mutating_blocked,
+            gateway_handle,
+            store_writer: StoreWriter::new(),
+            shutting_down: AtomicBool::new(false),
             boot_id,
             secrets,
             rg_available,
@@ -150,17 +164,18 @@ impl OpenAgentShell {
             catalog_entries: Vec::new(),
             openai_marketplace_entries: Vec::new(),
             plugin_prereqs: std::collections::BTreeMap::new(),
-            recent_hooks: Vec::new(),
-            execution_state: initial_state,
             context_metrics: ContextMetrics::default(),
             store_notice: None,
             palette_open: false,
-            session_allowed_tools: BTreeSet::new(),
-            streaming: false,
-            cancel_flag: None,
-            permission_tx: None,
-            live_policy_generation: Arc::new(AtomicU64::new(PolicyGeneration::initial().value())),
-            pending_permission_generation: None,
+            run_coord,
+            background_jobs: Vec::new(),
+            cached_write_lease_owner: None,
+            cached_write_lease_ws: None,
+            lease_refresh_in_flight: false,
+            cached_transcript_raw: None,
+            transcript_refresh_in_flight: None,
+            cached_workspace_instructions: None,
+            instructions_refresh_in_flight: None,
             sidebar,
             chat,
             inspector,
@@ -255,11 +270,15 @@ impl OpenAgentShell {
     }
 
     pub(crate) fn save_store(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Err(err) = self.store.save() {
-            self.report_store_error(format!("Failed to save local store: {err}"), cx);
-            return false;
+        let store = &self.store;
+        match self.store_writer.write_with(|| store.save()) {
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(err) => {
+                self.report_store_error(format!("Failed to save local store: {err}"), cx);
+                false
+            }
         }
-        true
     }
 
     pub(super) fn persist_messages(
@@ -268,10 +287,17 @@ impl OpenAgentShell {
         messages: Vec<ChatMessage>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Err(err) = self.store.set_messages(session_id.as_str(), messages) {
-            self.report_store_error(format!("Failed to save session messages: {err}"), cx);
-            return false;
+        let store = &mut self.store;
+        match self
+            .store_writer
+            .write_with(|| store.set_messages(session_id.as_str(), messages))
+        {
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(err) => {
+                self.report_store_error(format!("Failed to save session messages: {err}"), cx);
+                false
+            }
         }
-        true
     }
 }

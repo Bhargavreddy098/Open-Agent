@@ -133,7 +133,7 @@ if (m.method === 'initialize') {
         default_policy: ToolApprovalDefault::Ask,
         cached_tools: Vec::new(),
     };
-    let status = crate::mcp::probe_mcp_server(&mcp_cfg);
+    let status = crate::mcp::probe_mcp_server(&mcp_cfg, WorkspaceTrust::trusted(0));
     assert_eq!(status.tools.len(), 1);
     Ok((mcp_cfg, status))
 }

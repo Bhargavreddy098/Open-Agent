@@ -12,5 +12,6 @@ pub use appearance::{
     SettingsSection, ThemeAppearance,
 };
 pub use freehand::{
-    ContextManagementConfig, FallbackReason, FreehandConfig, GenerationParams, ModelRouteTarget,
+    ContextManagementConfig, DEFAULT_PROACTIVE_COMPACT_RATIO, FallbackReason, FreehandConfig,
+    GenerationParams, MAX_PROACTIVE_COMPACT_RATIO, MIN_PROACTIVE_COMPACT_RATIO, ModelRouteTarget,
 };

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub use data::PersistedData;
 use files::backup_corrupt_store;
+pub(crate) use files::{atomic_copy_file_with_rename, retry_windows_rename};
 pub use files::{atomic_write_file, default_data_dir, new_id, now_ms, validate_session_id};
 
 pub(super) const STORE_FILE: &str = "store.json";
@@ -193,8 +194,17 @@ impl LocalStore {
         session_id: &str,
         messages: Vec<ChatMessage>,
     ) -> Result<(), String> {
-        self.data.messages.insert(session_id.to_owned(), messages);
-        self.save()
+        let key = session_id.to_owned();
+        let prev = self.data.messages.insert(key.clone(), messages);
+        if let Err(err) = self.save() {
+            if let Some(old) = prev {
+                self.data.messages.insert(key, old);
+            } else {
+                self.data.messages.remove(&key);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 }
 

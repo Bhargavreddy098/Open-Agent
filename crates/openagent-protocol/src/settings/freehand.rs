@@ -8,6 +8,13 @@ use super::appearance::EffortLevel;
 use crate::ids::ProviderId;
 use serde::{Deserialize, Serialize};
 
+/// Default proactive compaction utilization threshold (`82%`).
+pub const DEFAULT_PROACTIVE_COMPACT_RATIO: f64 = 0.82;
+/// Minimum allowed proactive compaction utilization ratio (`50%`).
+pub const MIN_PROACTIVE_COMPACT_RATIO: f64 = 0.50;
+/// Maximum allowed proactive compaction utilization ratio (`95%`).
+pub const MAX_PROACTIVE_COMPACT_RATIO: f64 = 0.95;
+
 /// Configuration for automatic context-window compaction guards.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,10 +25,32 @@ pub struct ContextManagementConfig {
     /// Context utilization fraction (`0.0..=1.0`) that triggers emergency compaction.
     #[serde(default = "default_emergency_compact_threshold")]
     pub emergency_compact_threshold: f32,
+    /// Context utilization ratio (`0.50..=0.95`) that triggers proactive projected compaction.
+    #[serde(default = "default_proactive_compact_ratio")]
+    pub proactive_compact_ratio: f64,
 }
 
 const fn default_emergency_compact_threshold() -> f32 {
     0.95
+}
+
+const fn default_proactive_compact_ratio() -> f64 {
+    DEFAULT_PROACTIVE_COMPACT_RATIO
+}
+
+impl ContextManagementConfig {
+    /// Returns [`Self::proactive_compact_ratio`] validated and clamped to `0.50..=0.95`.
+    ///
+    /// Non-finite values fall back to [`DEFAULT_PROACTIVE_COMPACT_RATIO`].
+    #[must_use]
+    pub fn validated_proactive_compact_ratio(&self) -> f64 {
+        if self.proactive_compact_ratio.is_finite() {
+            self.proactive_compact_ratio
+                .clamp(MIN_PROACTIVE_COMPACT_RATIO, MAX_PROACTIVE_COMPACT_RATIO)
+        } else {
+            DEFAULT_PROACTIVE_COMPACT_RATIO
+        }
+    }
 }
 
 impl Default for ContextManagementConfig {
@@ -29,6 +58,7 @@ impl Default for ContextManagementConfig {
         Self {
             emergency_compact_enabled: true,
             emergency_compact_threshold: default_emergency_compact_threshold(),
+            proactive_compact_ratio: default_proactive_compact_ratio(),
         }
     }
 }

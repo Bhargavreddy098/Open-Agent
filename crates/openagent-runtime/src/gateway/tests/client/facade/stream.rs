@@ -134,7 +134,7 @@ fn stream_returns_exactly_one_terminal_on_success_and_error()
     let err = client.stream(err_req, &cancel, |_| events_err += 1);
     assert_eq!(events_err, 0);
     match err {
-        Err(GatewayError::Status { code, excerpt }) => {
+        Err(GatewayError::Status { code, excerpt, .. }) => {
             assert_eq!(code, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
             assert!(!excerpt.contains("CANARYERROR500"));
         }

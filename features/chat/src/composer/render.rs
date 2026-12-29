@@ -182,7 +182,11 @@ impl RenderOnce for Composer {
                                             .child("Ask anything about this codebase…".to_owned())
                                             .into_any_element()
                                     } else {
-                                        render_draft_with_mentions(&self.draft_text, &self.mentions, cx)
+                                        render_draft_with_mentions(
+                                            &self.draft_text,
+                                            &self.mentions,
+                                            cx,
+                                        )
                                     })
                                     .into_any_element()
                             }),

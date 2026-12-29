@@ -295,13 +295,18 @@ fn compaction_guard_rejects_smuggled_system_role() -> std::io::Result<()> {
         crate::instructions::new_v2_transcript("bundle-test", 2, &seed_with_system);
     atomic_write_json(&transcript_path, &original_envelope).map_err(std::io::Error::other)?;
     let (tx, _rx) = std::sync::mpsc::channel();
+    let cancel = CancelHandle::new();
     let res = try_emergency_compact(
         &transcript_path,
         &session,
         &mut transcript,
         &tx,
         &cfg,
-        "test smuggled system",
+        compaction::EmergencyCompactOptions {
+            reason: "test smuggled system",
+            cancel: &cancel,
+            preserve_active_batch: true,
+        },
     );
     assert!(res.is_err(), "compaction must reject smuggled system role");
     assert_eq!(transcript, Value::Array(seed_with_system));

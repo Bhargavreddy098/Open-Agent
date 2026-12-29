@@ -17,7 +17,11 @@ pub(crate) fn decode_completion_json(
     payload: &Value,
     limits: &DecoderLimits,
     aliases: Option<&ToolAliasMap>,
+    connection_id: Option<&str>,
 ) -> Result<Vec<NormalizedStreamEvent>, DecodeError> {
+    let conn_id = connection_id
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
     let mut events = Vec::new();
     if let Some(err) = payload.get("error")
         && !err.is_null()
@@ -89,7 +93,7 @@ pub(crate) fn decode_completion_json(
                         item.clone(),
                     )
                     .with_provenance(
-                        None,
+                        conn_id.clone(),
                         (!target.model_id.trim().is_empty()).then(|| target.model_id.clone()),
                     ),
                 ));

@@ -12,6 +12,264 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+/// Explicit non-authoritative provenance marker attached to compaction summaries.
+pub const NON_AUTHORITATIVE_SUMMARY_TAG: &str =
+    "[compacted context summary — not authoritative execution evidence]";
+
+/// Returns `true` when `message` carries opaque provider blocks or cryptographically signed
+/// reasoning (`thoughtSignature`, `thinking`, `redacted_thinking`, `encrypted_content`).
+#[must_use]
+pub fn message_has_crypto_metadata(message: &Value) -> bool {
+    value_has_crypto_metadata(message)
+}
+
+fn value_has_crypto_metadata(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(value_has_crypto_metadata),
+        Value::Object(map) => {
+            if let Some(Value::Array(blocks)) = map.get("opaque_blocks")
+                && !blocks.is_empty()
+            {
+                return true;
+            }
+            if let Some(Value::Array(blocks)) = map.get("opaqueBlocks")
+                && !blocks.is_empty()
+            {
+                return true;
+            }
+            if map.contains_key("thoughtSignature")
+                || map.contains_key("thought_signature")
+                || map.contains_key("signature")
+                || map.contains_key("encrypted_content")
+                || map.contains_key("redacted_thinking")
+            {
+                return true;
+            }
+            if matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            ) || matches!(
+                map.get("kind").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            ) {
+                return true;
+            }
+            if let Some(reasoning) = map.get("reasoning").and_then(Value::as_object)
+                && reasoning.contains_key("encrypted_content")
+            {
+                return true;
+            }
+            map.values().any(value_has_crypto_metadata)
+        }
+        _ => false,
+    }
+}
+
+fn message_has_idless_tool_call(message: &Value) -> bool {
+    match msg_role(message) {
+        Some("assistant") => message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|calls| {
+                calls.iter().any(|c| {
+                    c.get("id")
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| id.trim().is_empty())
+                })
+            }),
+        Some("tool") => message
+            .get("tool_call_id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty()),
+        _ => false,
+    }
+}
+
+fn message_has_unresolved_intent(message: &Value) -> bool {
+    message.get("outcome").and_then(Value::as_str) == Some("outcome_unknown")
+        || message.get("execution_intent").is_some()
+}
+
+fn message_has_committed_outcome_and_attempt(message: &Value) -> bool {
+    message
+        .get("outcome")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+        && message
+            .get("attempt_id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+}
+
+fn is_protected_message(message: &Value) -> bool {
+    message_has_crypto_metadata(message)
+        || message_has_idless_tool_call(message)
+        || message_has_unresolved_intent(message)
+        || message_has_committed_outcome_and_attempt(message)
+}
+
+fn trailing_active_tool_batch_start(messages: &[Value]) -> Option<usize> {
+    let mut idx = messages.len();
+    let mut saw_tool = false;
+    while idx > 0 {
+        let role = msg_role(&messages[idx - 1]);
+        if role == Some("tool") {
+            saw_tool = true;
+            idx -= 1;
+            continue;
+        }
+        if role == Some("assistant")
+            && messages[idx - 1]
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty())
+        {
+            return Some(idx - 1);
+        }
+        if saw_tool {
+            return Some(idx);
+        }
+        break;
+    }
+    None
+}
+
+/// Returns the earliest index in `messages` that MUST be preserved verbatim during compaction.
+///
+/// Protects at least `keep_recent` trailing messages, the entire trailing active/just-committed
+/// tool batch (even when larger than 4 messages), and never splits `tool_call`/`tool_result`
+/// pairs.
+#[must_use]
+pub fn protected_tail_start(messages: &[Value], keep_recent: usize) -> usize {
+    let system_prefix_len = messages
+        .iter()
+        .take_while(|msg| msg_role(msg) == Some("system"))
+        .count();
+    if system_prefix_len >= messages.len() {
+        return messages.len();
+    }
+    let mut desired_split = messages
+        .len()
+        .saturating_sub(keep_recent)
+        .max(system_prefix_len);
+    if let Some(batch_start) = trailing_active_tool_batch_start(messages) {
+        desired_split = desired_split.min(batch_start).max(system_prefix_len);
+    }
+    let boundaries = clean_boundaries(messages, system_prefix_len);
+    boundaries
+        .into_iter()
+        .filter(|&idx| idx <= desired_split)
+        .max()
+        .unwrap_or(system_prefix_len)
+}
+
+/// Compacts older non-system transcript messages while preserving leading `system` messages,
+/// `protected_tail_start`, tool-pair boundaries, ID-less tool calls, unresolved execution
+/// intent, committed `outcome`+`attempt_id` rows, `opaque_blocks`, and cryptographically signed
+/// reasoning verbatim.
+///
+/// Returns `(projected_messages, removed_count, summary_text)`.
+///
+/// # Errors
+///
+/// Returns an error string when no older compactable messages exist.
+pub fn compact_preserving_protected(
+    messages: &[Value],
+    keep_recent: usize,
+    extra_secrets: &[String],
+) -> Result<(Vec<Value>, usize, String), String> {
+    let system_prefix_len = messages
+        .iter()
+        .take_while(|msg| msg_role(msg) == Some("system"))
+        .count();
+    let split = protected_tail_start(messages, keep_recent);
+    if split <= system_prefix_len {
+        return Err(
+            "Nothing old enough to compact while preserving recent context and tool-call pairs."
+                .to_owned(),
+        );
+    }
+    let system_msgs = &messages[..system_prefix_len];
+    let older = &messages[system_prefix_len..split];
+    let recent = &messages[split..];
+
+    // Walk `older` in tool-pair-safe spans; preserve any span containing protected metadata
+    // in place and summarize contiguous compactable runs strictly in chronological order.
+    let rel_bounds = clean_boundaries(older, 0);
+    let mut out = Vec::with_capacity(system_msgs.len() + older.len() + recent.len());
+    out.extend_from_slice(system_msgs);
+    let mut compactable_run: Vec<Value> = Vec::new();
+    let mut summaries: Vec<String> = Vec::new();
+    let mut removed_count = 0usize;
+
+    let flush_run = |run: &mut Vec<Value>,
+                     out: &mut Vec<Value>,
+                     summaries: &mut Vec<String>,
+                     removed_count: &mut usize| {
+        if run.is_empty() {
+            return;
+        }
+        let raw_summary = build_structured_summary(system_msgs, run);
+        let summary_text = crate::secrets::scrub_text_with_registry(&raw_summary, extra_secrets);
+        *removed_count = removed_count.saturating_add(run.len());
+        out.push(json!({
+            "role": "user",
+            "content": summary_text.clone(),
+        }));
+        summaries.push(summary_text);
+        run.clear();
+    };
+
+    let mut win_start = 0usize;
+    for &win_end in &rel_bounds {
+        if win_end <= win_start {
+            continue;
+        }
+        let span = &older[win_start..win_end];
+        if span.iter().any(is_protected_message) {
+            flush_run(
+                &mut compactable_run,
+                &mut out,
+                &mut summaries,
+                &mut removed_count,
+            );
+            out.extend_from_slice(span);
+        } else {
+            compactable_run.extend_from_slice(span);
+        }
+        win_start = win_end;
+    }
+    if win_start < older.len() {
+        let tail = &older[win_start..];
+        if tail.iter().any(is_protected_message) {
+            flush_run(
+                &mut compactable_run,
+                &mut out,
+                &mut summaries,
+                &mut removed_count,
+            );
+            out.extend_from_slice(tail);
+        } else {
+            compactable_run.extend_from_slice(tail);
+        }
+    }
+    flush_run(
+        &mut compactable_run,
+        &mut out,
+        &mut summaries,
+        &mut removed_count,
+    );
+    if removed_count == 0 {
+        return Err(
+            "Nothing old enough to compact while preserving protected reasoning and tool pairs."
+                .to_owned(),
+        );
+    }
+    let summary_text = summaries.join("\n\n");
+    out.extend_from_slice(recent);
+    Ok((out, removed_count, summary_text))
+}
+
 /// Compacts older non-system transcript messages into a structured 11-section context summary
 /// while preserving leading `system` messages, at least `keep_recent` recent messages, and
 /// complete `assistant.tool_calls` / `tool` result pairs.
@@ -62,7 +320,10 @@ pub fn compact_transcript(
     let recent = &messages[split..];
     let removed_count = older.len();
 
-    let summary_text = build_structured_summary(system_msgs, older);
+    let summary_text = crate::secrets::scrub_text_with_registry(
+        &build_structured_summary(system_msgs, older),
+        &[],
+    );
     let summary_msg = json!({
         "role": "user",
         "content": summary_text,

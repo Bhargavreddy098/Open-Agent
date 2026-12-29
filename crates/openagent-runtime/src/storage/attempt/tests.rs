@@ -158,9 +158,9 @@ fn safe_may_retry_after_dispatch_only_on_explicit_user_request() -> Result<(), S
 fn failure_before_dispatch_has_zero_count_and_may_retry() -> Result<(), String> {
     let mut attempt = prepared(RetryClass::NonIdempotent, None);
     attempt
-        .mark_failed(101)
-        .map_err(|error| format!("mark_failed failed: {error}"))?;
-    assert_eq!(attempt.state, AttemptState::Failed);
+        .mark_failed_pre_dispatch(101)
+        .map_err(|error| format!("mark_failed_pre_dispatch failed: {error}"))?;
+    assert_eq!(attempt.state, AttemptState::FailedPreDispatch);
     assert_eq!(attempt.dispatch_count, 0);
     assert_eq!(attempt.updated_at, 101);
     assert!(attempt.allows_automatic_retry());
@@ -175,6 +175,38 @@ fn failure_before_dispatch_has_zero_count_and_may_retry() -> Result<(), String> 
     assert_eq!(attempt.state, AttemptState::Prepared);
     assert_eq!(attempt.dispatch_count, 0);
     assert_eq!(attempt.updated_at, 102);
+    Ok(())
+}
+
+#[test]
+fn post_dispatch_failure_requires_dispatched_and_never_auto_retries() -> Result<(), String> {
+    let mut pre = prepared(RetryClass::Safe, None);
+    assert_eq!(
+        pre.mark_failed(101),
+        Err(AttemptError::InvalidTransition {
+            from: AttemptState::Prepared,
+            to: AttemptState::Failed,
+        })
+    );
+
+    let mut attempt = dispatched(RetryClass::Safe, None)?;
+    attempt
+        .mark_failed(102)
+        .map_err(|error| format!("mark_failed failed: {error}"))?;
+    assert_eq!(attempt.state, AttemptState::Failed);
+    assert_eq!(attempt.dispatch_count, 1);
+    assert!(!attempt.allows_automatic_retry());
+    assert_eq!(
+        attempt.begin_retry(
+            103,
+            RetryInitiator::UserInitiated,
+            ServerIdempotency::Supported
+        ),
+        Err(AttemptError::InvalidTransition {
+            from: AttemptState::Failed,
+            to: AttemptState::Prepared,
+        })
+    );
     Ok(())
 }
 
@@ -216,10 +248,10 @@ fn invalid_transitions_are_rejected() -> Result<(), String> {
         })
     );
     assert_eq!(
-        dispatched_attempt.mark_failed(102),
+        dispatched_attempt.mark_failed_pre_dispatch(102),
         Err(AttemptError::InvalidTransition {
             from: AttemptState::Dispatched,
-            to: AttemptState::Failed,
+            to: AttemptState::FailedPreDispatch,
         })
     );
     assert_eq!(
@@ -267,12 +299,12 @@ fn invalid_transitions_are_rejected() -> Result<(), String> {
 
     let mut failed = prepared(RetryClass::Safe, None);
     failed
-        .mark_failed(101)
-        .map_err(|error| format!("mark_failed failed: {error}"))?;
+        .mark_failed_pre_dispatch(101)
+        .map_err(|error| format!("mark_failed_pre_dispatch failed: {error}"))?;
     assert_eq!(
         failed.mark_dispatched(102),
         Err(AttemptError::InvalidTransition {
-            from: AttemptState::Failed,
+            from: AttemptState::FailedPreDispatch,
             to: AttemptState::Dispatched,
         })
     );
@@ -309,6 +341,13 @@ fn outcome_unknown_is_preserved_and_never_becomes_failed() -> Result<(), String>
         Err(AttemptError::InvalidTransition {
             from: AttemptState::OutcomeUnknown,
             to: AttemptState::Failed,
+        })
+    );
+    assert_eq!(
+        attempt.mark_failed_pre_dispatch(103),
+        Err(AttemptError::InvalidTransition {
+            from: AttemptState::OutcomeUnknown,
+            to: AttemptState::FailedPreDispatch,
         })
     );
     assert_eq!(attempt.state, AttemptState::OutcomeUnknown);

@@ -54,7 +54,10 @@ fn pool_reuses_session_and_recovers_after_child_exit() -> std::io::Result<()> {
     assert_eq!(field(&new_echo, "init="), "1");
     assert_ne!(field(&new_echo, "pid="), field(&after_crash, "pid="));
 
-    let status = probe_mcp_server(&config);
+    let status = probe_mcp_server(
+        &config,
+        openagent_protocol::policy::WorkspaceTrust::trusted(0),
+    );
     assert_eq!(status.state, McpConnectionState::Connected);
     assert_eq!(status.protocol_version.as_deref(), Some("2025-03-26"));
     assert_eq!(status.tools.len(), 1);
@@ -81,12 +84,12 @@ fn stdio_enforces_real_timeout_and_injects_secrets() -> std::io::Result<()> {
 
     let pool = McpConnectionPool::new();
     let (env_out, _) = pool
-        .call_tool_with_secrets(&config, "env_echo", json!({}), &secrets)
+        .call_tool_with_secrets(&config, "env_echo", json!({}), &secrets, None)
         .map_err(io_err)?;
     assert_eq!(env_out, "token=vault-value-99");
 
     let start = Instant::now();
-    let err = pool.call_tool_with_secrets(&config, "hang", json!({}), &secrets);
+    let err = pool.call_tool_with_secrets(&config, "hang", json!({}), &secrets, None);
     assert!(err.is_err());
     assert!(
         start.elapsed() < Duration::from_millis(2_500),
@@ -157,7 +160,7 @@ fn stdio_supports_content_length_framing() -> std::io::Result<()> {
     let pool = McpConnectionPool::new();
     let (out, _) = pool.call_tool(&cfg, "ping", json!({})).map_err(io_err)?;
     assert_eq!(out, "pong-framed");
-    let status = probe_mcp_server(&cfg);
+    let status = probe_mcp_server(&cfg, openagent_protocol::policy::WorkspaceTrust::trusted(0));
     assert_eq!(status.state, McpConnectionState::Connected);
     assert_eq!(status.protocol_version.as_deref(), Some("2024-11-05"));
     pool.shutdown_all();

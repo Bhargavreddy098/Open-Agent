@@ -43,6 +43,11 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
             } => format!(
                 "Tool result `{tool_call_id}` exceeded maximum JSON nesting depth during inspection."
             ),
+            crate::gateway::transport::ConversionDiagnostic::CorruptCanonicalBlocksFallback {
+                message_index,
+            } => format!(
+                "Fell back from corrupt canonical_blocks on assistant message {message_index}."
+            ),
             crate::gateway::transport::ConversionDiagnostic::CorruptOutputBlocksFallback {
                 message_index,
             } => format!(
@@ -52,6 +57,17 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
                 message_index,
             } => format!(
                 "Omitted untagged historical reasoning_details on assistant message {message_index}."
+            ),
+            crate::gateway::transport::ConversionDiagnostic::InvalidMultimodalToolResult {
+                tool_call_id,
+                reason,
+            } => format!(
+                "Invalid multimodal tool result `{tool_call_id}`: {reason}."
+            ),
+            crate::gateway::transport::ConversionDiagnostic::CorruptOpaqueBlockOmitted {
+                message_index,
+            } => format!(
+                "Omitted corrupt flat opaque_blocks entry on assistant message {message_index}."
             ),
         };
         emit_harness_notice(
@@ -63,6 +79,23 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
         );
     }
     let canonical = conv.messages;
+    let source_kind = if gw_effective.provider_id.as_str() == "managed"
+        || gw_effective
+            .provider_preset
+            .as_deref()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("managed gateway"))
+    {
+        openagent_protocol::ProviderSourceKind::ManagedBackend
+    } else if ctx.config.auth_mode == openagent_protocol::AuthHeaderMode::BifrostVirtualKey
+        || gw_effective.provider_preset.as_deref().is_some_and(|p| {
+            let lower = p.trim().to_ascii_lowercase();
+            lower == "bifrost local" || lower == "self-hosted bifrost"
+        })
+    {
+        openagent_protocol::ProviderSourceKind::SelfHostedGateway
+    } else {
+        openagent_protocol::ProviderSourceKind::Byok
+    };
     let primary_target = crate::gateway::transport::ProviderFallbackTarget {
         target: crate::gateway::ProviderTarget {
             provider_id: gw_effective.provider_id.clone(),
@@ -73,6 +106,8 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
             model_id: ctx.config.model.clone(),
             capabilities: gw_effective.capabilities,
         },
+        source_kind,
+        connection_id: gw_effective.connection_id.clone(),
         api_key: ctx.config.api_key.clone(),
         pricing: gw_effective.pricing,
     };
@@ -116,16 +151,12 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
         return Ok(true);
     }
     if !res.omitted_blocks.is_empty() {
-        emit_harness_notice(
+        emit_omitted_block_notices(
             ctx.events,
             &ctx.config.session_id,
             &res.served_by.model_id,
-            String::new(),
-            Some(format!(
-                "Omitted {} provider-specific block(s) when routing to {}.",
-                res.omitted_blocks.len(),
-                res.served_by.api_kind.as_str()
-            )),
+            res.served_by.api_kind,
+            &res.omitted_blocks,
         );
     }
     for notice in &res.fallback_notices {
@@ -147,7 +178,8 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
     if !res.served_by.provider_id.is_empty() {
         accum.served_provider_override = Some(res.served_by.provider_id.as_str().to_owned());
     }
-    accum.served_model_override = Some(res.served_by.model_id);
+    accum.served_connection_id = res.served_connection_id;
+    accum.served_model_override = Some(res.served_by.model_id).filter(|s| !s.trim().is_empty());
     accum.served_pricing_override = res.served_pricing;
     if matches!(
         accum.execution_eligibility,
@@ -202,4 +234,38 @@ pub(in crate::session::freehand::turn) fn run_gateway_stream(
         accum.turn_raw_usage = Some(res.usage.raw_json);
     }
     Ok(false)
+}
+
+pub(in crate::session::freehand) fn emit_omitted_block_notices(
+    events: &std::sync::mpsc::Sender<AgentEvent>,
+    session_id: &openagent_protocol::SessionId,
+    model_id: &str,
+    api_kind: openagent_protocol::messages::ApiKind,
+    omitted_blocks: &[openagent_protocol::messages::OmittedBlock],
+) {
+    let cap = super::super::MAX_OMITTED_BLOCK_NOTICES;
+    for block in omitted_blocks.iter().take(cap) {
+        let notice = format!(
+            "Omitted block `{}` (provider `{}`, api `{}`) when routing to {}: {}",
+            block.block_type,
+            block.provider_id.as_str(),
+            block.api_kind.as_str(),
+            api_kind.as_str(),
+            block.notice
+        );
+        emit_harness_notice(events, session_id, model_id, String::new(), Some(notice));
+    }
+    if omitted_blocks.len() > cap {
+        let remaining = omitted_blocks.len() - cap;
+        emit_harness_notice(
+            events,
+            session_id,
+            model_id,
+            String::new(),
+            Some(format!(
+                "Omitted {remaining} additional provider-specific block(s) when routing to {}.",
+                api_kind.as_str()
+            )),
+        );
+    }
 }

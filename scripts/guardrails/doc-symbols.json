@@ -166,7 +166,7 @@
   },
   {
     "doc": "docs/runtime/agent-loop.md",
-    "symbol": "apply_auth",
+    "symbol": "try_apply_auth",
     "source": "crates/openagent-runtime/src/config/agent/http.rs"
   },
   {

@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::atomic::AtomicU64;
 
-use ops::{entries_in, list_in, read_in, write_in};
+use ops::{entries_in, list_in, read_in, read_in_bounded, write_in};
 use path::join_components;
 pub use path::validate_relative;
 
@@ -213,6 +213,19 @@ impl WorkspaceFs {
     /// bytes are not valid UTF-8.
     pub fn read_text(&self, rel: &str) -> Result<String, FsError> {
         let bytes = self.read(rel)?;
+        String::from_utf8(bytes).map_err(|e| FsError::Io(format!("non-UTF-8 content: {e}")))
+    }
+
+    /// Reads a file as UTF-8 text, bounded by `max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError::InvalidPath`], [`FsError::ParentMissing`],
+    /// [`FsError::IsDirectory`], [`FsError::TooLarge`], or [`FsError::Io`].
+    pub fn read_text_bounded(&self, rel: &str, max_bytes: u64) -> Result<String, FsError> {
+        let components = validate_relative(rel)?;
+        let (parent, name) = self.parent_dir(&components)?;
+        let bytes = read_in_bounded(&parent, &name, max_bytes)?;
         String::from_utf8(bytes).map_err(|e| FsError::Io(format!("non-UTF-8 content: {e}")))
     }
 

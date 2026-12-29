@@ -29,7 +29,8 @@ impl OpenAgentShell {
         let weak_home = weak.clone();
         let weak_theme = weak.clone();
         let weak_settings = weak.clone();
-        let weak_inspector_canvas = weak;
+        let weak_inspector_canvas = weak.clone();
+        let weak_close = weak;
         let status_fg = cx.theme().muted_foreground;
         let status_hover = cx.theme().list_hover;
         let active_bg = cx.theme().list_active;
@@ -300,8 +301,13 @@ impl OpenAgentShell {
                                 window.prevent_default();
                                 cx.stop_propagation();
                             })
-                            .on_click(|_, window, cx| {
+                            .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
+                                if let Some(shell) = weak_close.upgrade() {
+                                    shell.update(cx, |this, _cx| {
+                                        this.ordered_shutdown();
+                                    });
+                                }
                                 window.remove_window();
                             }),
                     ),

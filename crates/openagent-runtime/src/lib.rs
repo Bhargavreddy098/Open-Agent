@@ -20,9 +20,21 @@ use storage::store;
 use tool::tools;
 
 pub use config::{telemetry, update};
+pub use db::{ArtifactExists, MAX_SQLITE_WRITER_QUEUE, SqliteWriter, SqliteWriterHandle};
 pub use permission::{policy, trust};
 pub use process::{process_service, shell_exec, terminal};
 pub use project::{review, workspace_fs};
+pub use session::freehand::artifacts;
+pub use session::freehand::bridge::{
+    AGGREGATE_UI_BRIDGE_BYTES, AggregateBridgeBudget, BridgeItem, ControlEvent, DeltaKind,
+    DrainedBridgeBatch, MAX_BRIDGE_BYTES, MAX_CONTROL_ITEMS, MAX_DELTA_COALESCE_BYTES,
+    MAX_DISPLAY_NOTICE_BYTES, MAX_DISPLAY_TOOL_UPDATE_BYTES, PushOutcome, RunEnvelope,
+    RunEventBridge, TerminalEvent,
+};
+pub use session::freehand::recovery::budgets::{
+    BudgetExceeded, BudgetReservation, BudgetSnapshot, DispatchPhase, RunBudgetError,
+    RunBudgetLedger, RunRecoveryBudget,
+};
 pub use session::{harness, instructions};
 pub use storage::{attempt, billing, db, lease, recovery};
 
@@ -37,13 +49,14 @@ pub use context::{
 };
 pub use freehand::{
     BashExecResult, BashExecutor, FREEHAND_SYSTEM_PROMPT, FreehandExtensions, FreehandTurnConfig,
-    HostShellExecutor, MAX_CONCURRENT_SUBAGENTS, format_harness_footer,
+    HostShellExecutor, MAX_CONCURRENT_SUBAGENTS, ToolExecutionKey, format_harness_footer,
     format_harness_footer_with_limit, freehand_tool_definitions, repair_dangling_tool_calls,
     resolve_bash_timeout, resolve_host_bash, run_freehand_turn, validate_transcript,
 };
 pub use gateway::handle::{
-    CancelHandle, CancelObserver, ExecutionMode, GatewayPublicError, GatewayRuntimeConfig,
-    GatewayRuntimeHandle, GatewayRuntimeLimits, PolicyEpochHandle,
+    CancelHandle, CancelObserver, DiscoverModelsRequest, ExecutionMode, GatewayPublicError,
+    GatewayRuntimeConfig, GatewayRuntimeHandle, GatewayRuntimeLimits, LivenessRequest,
+    PolicyEpochHandle, ProbeStatus, ReadinessRequest,
 };
 pub use git::{
     add_worktree, commit_changes, head_short_sha, list_worktrees, read_git_diff,
@@ -249,7 +262,7 @@ mod tests {
             .collect();
         let listed = builtin_tools();
         let listed_names: BTreeSet<String> = listed.iter().map(|t| t.name.clone()).collect();
-        assert_eq!(listed.len(), 3);
+        assert_eq!(listed.len(), 4);
         assert_eq!(listed.len(), def_names.len());
         assert_eq!(listed_names, def_names);
         assert_eq!(
@@ -258,6 +271,7 @@ mod tests {
                 "bash".to_owned(),
                 "update_plan".to_owned(),
                 "spawn_subagent".to_owned(),
+                "read_artifact".to_owned(),
             ])
         );
         for tool in listed {
@@ -296,7 +310,7 @@ mod tests {
         );
         assert_eq!(
             classify_tool_risk("bash", &test_args).suggested_rule,
-            "bash:cargo*"
+            "bash:cargo test --workspace"
         );
     }
 

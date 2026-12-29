@@ -218,11 +218,116 @@ impl ToolAliasMap {
                             sorted.insert(name.to_owned());
                         }
                     }
-                    _ => {}
+                    ContentBlock::Text(_)
+                    | ContentBlock::Image(_)
+                    | ContentBlock::Reasoning(_)
+                    | ContentBlock::Refusal(_)
+                    | ContentBlock::Opaque(_) => {}
                 }
             }
         }
         Self::build_internal(&sorted, sha256_hex)
+    }
+
+    /// Clones this map and extends it with any tool names from `tools` and
+    /// `messages` not already present, without mutating `&self` (`HR1-8`).
+    ///
+    /// Preserves every existing mapping verbatim and assigns deterministic,
+    /// collision-safe wire names to newly discovered tools (including
+    /// disconnected MCP tools referenced only in history).
+    pub(crate) fn extended_with_tools_and_history(
+        &self,
+        tools: &[Value],
+        messages: &[CanonicalMessage],
+    ) -> Result<Self, String> {
+        let mut sorted = BTreeSet::new();
+        for tool in tools {
+            let func = tool.get("function").unwrap_or(tool);
+            if let Some(name) = func.get("name").and_then(Value::as_str).map(str::trim)
+                && !name.is_empty()
+            {
+                sorted.insert(name.to_owned());
+            }
+        }
+        for msg in messages {
+            for block in &msg.blocks {
+                match block {
+                    ContentBlock::ToolCall(tc) => {
+                        let name = tc.name.trim();
+                        if !name.is_empty() {
+                            sorted.insert(name.to_owned());
+                        }
+                    }
+                    ContentBlock::ToolResult(tr) => {
+                        if let Some(name) = tr.tool_name.as_deref().map(str::trim)
+                            && !name.is_empty()
+                        {
+                            sorted.insert(name.to_owned());
+                        }
+                    }
+                    ContentBlock::Text(_)
+                    | ContentBlock::Image(_)
+                    | ContentBlock::Reasoning(_)
+                    | ContentBlock::Refusal(_)
+                    | ContentBlock::Opaque(_) => {}
+                }
+            }
+        }
+
+        let mut forward = self.forward.clone();
+        let mut reverse = self.reverse.clone();
+        let ambiguous_wires = self.ambiguous_wires.clone();
+
+        for name in sorted {
+            if forward.contains_key(&name) {
+                continue;
+            }
+            if is_core_tool_name(&name) {
+                if let Some(owner) = reverse.get(&name)
+                    && owner != &name
+                {
+                    return Err(format!(
+                        "core tool `{name}` collides with existing alias for `{owner}`"
+                    ));
+                }
+                forward.insert(name.clone(), name.clone());
+                reverse.insert(name.clone(), name);
+                continue;
+            }
+            if ambiguous_wires.contains(&name) {
+                return Err(format!("tool name `{name}` collides with ambiguous alias"));
+            }
+            if is_valid_wire_name(&name) && !reverse.contains_key(&name) {
+                forward.insert(name.clone(), name.clone());
+                reverse.insert(name.clone(), name);
+                continue;
+            }
+            let prefix = sanitize_ascii_prefix(&name);
+            let digest = sha256_hex(&name);
+            let mut chosen = None;
+            for hash_len in [8_usize, 12, 16, 20, 24, 32, 48, 62] {
+                let candidate = format_hashed_alias(&prefix, &digest, hash_len);
+                if is_valid_wire_name(&candidate)
+                    && !is_core_tool_name(&candidate)
+                    && !reverse.contains_key(&candidate)
+                    && !ambiguous_wires.contains(&candidate)
+                {
+                    chosen = Some(candidate);
+                    break;
+                }
+            }
+            let alias = chosen.ok_or_else(|| {
+                format!("unable to allocate collision-free wire alias for `{name}`")
+            })?;
+            forward.insert(name.clone(), alias.clone());
+            reverse.insert(alias, name);
+        }
+
+        Ok(Self {
+            forward,
+            reverse,
+            ambiguous_wires,
+        })
     }
 
     fn build_internal<H>(sorted_names: &BTreeSet<String>, hash_fn: H) -> Self
@@ -412,6 +517,8 @@ mod tests {
                     arguments: json!({}),
                     raw_arguments: None,
                     thought_signature: None,
+                    connection_id: None,
+                    model_id: None,
                     item_id: None,
                     cache_control: None,
                     extra: BTreeMap::default(),

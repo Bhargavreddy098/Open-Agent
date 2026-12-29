@@ -120,27 +120,23 @@ impl ProviderCompatibility {
         )
     }
 
-    /// Returns `true` when `block` matches target provider, API kind, and optional
-    /// connection/model provenance (Safeguard #6).
+    /// Returns `true` when `block` matches target provider, API kind, and strict
+    /// connection/model provenance (`P1`).
     ///
-    /// Legacy blocks lacking `connection_id`/`model_id` remain compatible with
-    /// their matching `(provider_id, api_kind)` (and via additive
-    /// [`CompatibilityRule`] entries across provider/API pairs). Blocks that
-    /// carry `connection_id` or `model_id` require an exact match on those
-    /// fields and cannot be bypassed by a [`CompatibilityRule`].
+    /// Sensitive reasoning, encrypted payloads, and signatures replay **only**
+    /// when both block and target carry the exact same non-empty `connection_id`
+    /// and the exact same non-empty `model_id`: `(Some(a), Some(b)) if a == b`.
+    /// `(None, None)`, `(Some(_), None)`, `(None, Some(_))`, empty/whitespace,
+    /// and mismatched IDs all fail closed.
     pub fn is_block_compatible_with_provenance(
         &self,
         block: &OpaqueBlock,
         target: &TargetProvenance<'_>,
     ) -> bool {
-        if let Some(block_conn) = block.connection_id.as_deref()
-            && target.connection_id != Some(block_conn)
-        {
+        if !connection_id_matches(block.connection_id.as_deref(), target.connection_id) {
             return false;
         }
-        if let Some(block_model) = block.model_id.as_deref()
-            && target.model_id != Some(block_model)
-        {
+        if !model_id_matches(block.model_id.as_deref(), target.model_id) {
             return false;
         }
         self.is_compatible(
@@ -244,20 +240,72 @@ pub fn prepare_conversation_for_provider_with_provenance(
     for (message_index, message) in stored_messages.iter().enumerate() {
         let mut kept_blocks = Vec::with_capacity(message.blocks.len());
         for (block_index, block) in message.blocks.iter().enumerate() {
-            if let ContentBlock::Opaque(opaque) = block {
-                if !compatibility.is_block_compatible_with_provenance(opaque, target) {
-                    omitted.push(OmittedBlock {
-                        message_index,
-                        block_index,
-                        provider_id: opaque.provider_id.clone(),
-                        api_kind: opaque.api_kind,
-                        block_type: opaque.block_type.clone(),
-                        notice: omission_notice(opaque, target),
-                    });
-                    continue;
+            match block {
+                ContentBlock::Opaque(opaque) => {
+                    if !compatibility.is_block_compatible_with_provenance(opaque, target) {
+                        omitted.push(OmittedBlock {
+                            message_index,
+                            block_index,
+                            provider_id: opaque.provider_id.clone(),
+                            api_kind: opaque.api_kind,
+                            block_type: opaque.block_type.clone(),
+                            notice: omission_notice(opaque, target),
+                        });
+                        continue;
+                    }
+                    kept_blocks.push(block.clone());
                 }
+                ContentBlock::Text(text) if text.thought_signature.is_some() => {
+                    if signature_provenance_matches(
+                        text.connection_id.as_deref(),
+                        text.model_id.as_deref(),
+                        target,
+                    ) {
+                        kept_blocks.push(block.clone());
+                    } else {
+                        omitted.push(signature_omission(
+                            message_index,
+                            block_index,
+                            text.connection_id.as_deref(),
+                            text.model_id.as_deref(),
+                            target,
+                        ));
+                        let mut stripped = text.clone();
+                        stripped.thought_signature = None;
+                        stripped.connection_id = None;
+                        stripped.model_id = None;
+                        kept_blocks.push(ContentBlock::Text(stripped));
+                    }
+                }
+                ContentBlock::ToolCall(tc) if tc.thought_signature.is_some() => {
+                    if signature_provenance_matches(
+                        tc.connection_id.as_deref(),
+                        tc.model_id.as_deref(),
+                        target,
+                    ) {
+                        kept_blocks.push(block.clone());
+                    } else {
+                        omitted.push(signature_omission(
+                            message_index,
+                            block_index,
+                            tc.connection_id.as_deref(),
+                            tc.model_id.as_deref(),
+                            target,
+                        ));
+                        let mut stripped = tc.clone();
+                        stripped.thought_signature = None;
+                        stripped.connection_id = None;
+                        stripped.model_id = None;
+                        kept_blocks.push(ContentBlock::ToolCall(stripped));
+                    }
+                }
+                ContentBlock::Text(_)
+                | ContentBlock::Image(_)
+                | ContentBlock::ToolCall(_)
+                | ContentBlock::ToolResult(_)
+                | ContentBlock::Reasoning(_)
+                | ContentBlock::Refusal(_) => kept_blocks.push(block.clone()),
             }
-            kept_blocks.push(block.clone());
         }
         if !kept_blocks.is_empty() || message.blocks.is_empty() {
             prepared_messages.push(CanonicalMessage {
@@ -274,22 +322,67 @@ pub fn prepare_conversation_for_provider_with_provenance(
     }
 }
 
+fn connection_id_matches(source: Option<&str>, target: Option<&str>) -> bool {
+    matches!((source, target), (Some(a), Some(b)) if !a.trim().is_empty() && a == b)
+}
+
+fn model_id_matches(source: Option<&str>, target: Option<&str>) -> bool {
+    matches!((source, target), (Some(a), Some(b)) if !a.trim().is_empty() && a == b)
+}
+
+fn signature_provenance_matches(
+    source_conn: Option<&str>,
+    source_model: Option<&str>,
+    target: &TargetProvenance<'_>,
+) -> bool {
+    connection_id_matches(source_conn, target.connection_id)
+        && model_id_matches(source_model, target.model_id)
+}
+
+fn signature_omission(
+    message_index: usize,
+    block_index: usize,
+    source_conn: Option<&str>,
+    source_model: Option<&str>,
+    target: &TargetProvenance<'_>,
+) -> OmittedBlock {
+    let notice = if connection_id_matches(source_conn, target.connection_id) {
+        format!(
+            "omitted `thought_signature` from model `{}` because target model `{}` does not match provenance",
+            source_model.unwrap_or("<none>"),
+            target.model_id.unwrap_or("<none>")
+        )
+    } else {
+        format!(
+            "omitted `thought_signature` from connection `{}` because target connection `{}` does not match provenance",
+            source_conn.unwrap_or("<none>"),
+            target.connection_id.unwrap_or("<none>")
+        )
+    };
+    OmittedBlock {
+        message_index,
+        block_index,
+        provider_id: target.provider_id.clone(),
+        api_kind: target.api_kind,
+        block_type: "thought_signature".to_owned(),
+        notice,
+    }
+}
+
 fn omission_notice(opaque: &OpaqueBlock, target: &TargetProvenance<'_>) -> String {
-    if let Some(block_conn) = opaque.connection_id.as_deref()
-        && target.connection_id != Some(block_conn)
-    {
+    if !connection_id_matches(opaque.connection_id.as_deref(), target.connection_id) {
         return format!(
-            "omitted opaque `{}` block from connection `{block_conn}` because target connection `{}` does not match provenance",
+            "omitted opaque `{}` block from connection `{}` because target connection `{}` does not match provenance",
             opaque.block_type,
+            opaque.connection_id.as_deref().unwrap_or("<none>"),
             target.connection_id.unwrap_or("<none>")
         );
     }
-    if let Some(block_model) = opaque.model_id.as_deref()
-        && target.model_id != Some(block_model)
-    {
+    if !model_id_matches(opaque.model_id.as_deref(), target.model_id) {
         return format!(
-            "omitted opaque `{}` block from model `{block_model}` because target model `{}` does not match provenance",
+            "omitted opaque `{}` block from model `{}` because target model `{}` does not match provenance",
             opaque.block_type,
+            opaque.model_id.as_deref().unwrap_or("<none>"),
             target.model_id.unwrap_or("<none>")
         );
     }

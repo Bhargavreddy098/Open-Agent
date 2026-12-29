@@ -15,7 +15,7 @@ For the active execution loop, see [`freehand.md`](freehand.md). For tool schema
 | `run_session_start_hooks(hooks, workspace_root)` | Runs enabled `HookTrigger::OnSessionStart` shell hooks outside the turn loop. |
 | `execute_hooks_with_timeout(hooks, trigger, tool_name, workspace_root, timeout)` | Runs enabled matching hooks with a wall-clock timeout and `CREATE_NO_WINDOW` on Windows. |
 
-Crate-private helpers shared with `freehand.rs` include `build_client`, `apply_auth`, `retry_delay`, `sleep_with_cancel`, `is_context_overflow_error`, and `is_stream_options_error`.
+Crate-private helpers shared with `freehand.rs` include `build_client`, `try_apply_auth`, `retry_delay`, `sleep_with_cancel`, `is_context_overflow_error`, and `is_stream_options_error`.
 
 ## Endpoint normalization and authentication
 
@@ -26,7 +26,7 @@ Crate-private helpers shared with `freehand.rs` include `build_client`, `apply_a
 3. URLs containing `openrouter.ai` without `/api` append `/api/v1`.
 4. All other URLs append `/v1`.
 
-`apply_auth` attaches provider headers before sending HTTP requests. When `base_url` contains `openrouter.ai`, it adds OpenRouter referral headers. For non-empty keys it maps `AuthHeaderMode`: `BifrostVirtualKey` (legacy serialized value only, never set by the UI) sets `x-bf-vk`, `ApiKeyHeader` sets `x-api-key`, `None` omits auth, and `Bearer` sets `Authorization: Bearer <key>` (used by the managed backend device token and direct BYOK providers).
+`try_apply_auth` attaches provider headers before sending HTTP requests. When `base_url` contains `openrouter.ai`, it adds OpenRouter referral headers. For non-empty keys it maps `AuthHeaderMode`: `BifrostVirtualKey` (legacy serialized value only, never set by the UI) sets `x-bf-vk`, `ApiKeyHeader` sets `x-api-key`, `None` omits auth, and `Bearer` sets `Authorization: Bearer <key>` (used by the managed backend device token and direct BYOK providers).
 
 `fetch_provider_models` calls `GET <base>/models` with a 15 s connect timeout and 25 s request timeout, truncates error bodies to 240 chars, scrubs secrets with `redact_secrets`, sorts DeepSeek models first, and then sorts by `id`.
 

@@ -9,27 +9,61 @@ fn redaction_registry() -> &'static RwLock<BTreeSet<String>> {
     REGISTRY.get_or_init(|| RwLock::new(BTreeSet::new()))
 }
 
-/// Registers one exact secret value for redaction in every log line and report.
+fn short_redaction_registry() -> &'static RwLock<BTreeSet<String>> {
+    static SHORT_REGISTRY: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
+    SHORT_REGISTRY.get_or_init(|| RwLock::new(BTreeSet::new()))
+}
+
+/// Registers one exact secret value for redaction in logs, reports, and outbound gates.
 ///
-/// Values shorter than six characters are ignored because exact scrubbing would
-/// redact ordinary prose; token-pattern redaction still applies to them.
+/// Values shorter than six characters are stored separately so ordinary prose logs
+/// stay readable while the final outbound wire gate can still protect short credentials.
 pub fn register_redaction_value(value: &str) {
     register_redaction_values([value]);
 }
 
-/// Registers several exact secret values for redaction in logs and reports.
+/// Registers several exact secret values for redaction in logs, reports, and outbound gates.
 pub fn register_redaction_values(values: impl IntoIterator<Item = impl AsRef<str>>) {
-    let registry = redaction_registry();
-    let mut guard = match registry.write() {
+    let mut normal = match redaction_registry().write() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut short = match short_redaction_registry().write() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     for value in values {
         let trimmed = value.as_ref().trim();
         if trimmed.len() >= MIN_EXACT_SCRUB_LEN {
-            guard.insert(trimmed.to_owned());
+            normal.insert(trimmed.to_owned());
+        } else if !trimmed.is_empty() {
+            short.insert(trimmed.to_owned());
         }
     }
+}
+
+/// Returns a snapshot of all exact secret values (`>= MIN_EXACT_SCRUB_LEN`) registered for scrubbing.
+pub(crate) fn registered_redaction_values() -> Vec<String> {
+    let registry = redaction_registry();
+    let guard = match registry.read() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.iter().cloned().collect()
+}
+
+/// Returns a snapshot of all short registered secret values (`1..MIN_EXACT_SCRUB_LEN`).
+///
+/// Excluded from [`redact_for_log`] to avoid corrupting ordinary prose; enforced by
+/// the final outbound wire gate (`protect_crypto_meta = true`, word-bounded `4..=5`
+/// chars outside JSON protocol-enum keys, and exact `1..=5` chars inside crypto metadata).
+pub(crate) fn registered_short_redaction_values() -> Vec<String> {
+    let registry = short_redaction_registry();
+    let guard = match registry.read() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.iter().cloned().collect()
 }
 
 /// Scrubs token patterns and every registered exact secret value from `text`.

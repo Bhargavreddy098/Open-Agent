@@ -269,6 +269,7 @@ impl Drop for Cancelled<'_> {
 /// Returns `Err(GatewayError::Cancelled)` if `token` is cancelled before `fut`
 /// completes. The pinned [`Cancelled`] future removes its waiter entry on drop
 /// regardless of which branch wins.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn race_cancel<F, T>(token: &CancelToken, fut: F) -> Result<T, GatewayError>
 where
     F: Future<Output = T>,
@@ -297,6 +298,7 @@ where
 /// Polling both pinned [`Cancelled`] futures before `fut` guarantees that
 /// either token can preempt `fut` with zero lost wakeups and zero leaked
 /// waiter entries.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn race_cancel_pair<F, T>(
     request_token: &CancelToken,
     runtime_token: &CancelToken,

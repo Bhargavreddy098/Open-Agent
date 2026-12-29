@@ -316,8 +316,13 @@ fn i8_runtime_shutdown_completes_after_waker_panic() -> Result<(), Box<dyn std::
     let mut waiter = rt_cancel.cancelled();
     assert_eq!(Pin::new(&mut waiter).poll(&mut cx), Poll::Pending);
 
+    // Phase 4 (HPE-2 / HR1-4): `GatewayRuntime::shutdown` uses `cancel_no_unwind`
+    // so a panicking waker never aborts during shutdown or `Drop`.
     let first = catch_unwind(AssertUnwindSafe(|| rt.shutdown(Duration::from_secs(5))));
-    assert!(first.is_err(), "expected waker panic to propagate");
+    assert!(
+        matches!(first, Ok(true)),
+        "expected shutdown to swallow waker panic and complete cleanly, got {first:?}"
+    );
     assert!(shared.panicked.load(Ordering::SeqCst));
 
     let second = rt.shutdown(Duration::from_secs(2));
@@ -707,6 +712,8 @@ fn i12_lost_terminal_distinguishes_task_panic_from_runtime_shutdown()
     let cancel = CancelToken::new();
     let probe_res = client.probe(
         crate::gateway::client::DiscoveryRequest {
+            provider_id: openagent_protocol::ProviderId::new("prov-probe"),
+            provider_name: "Probe".to_owned(),
             source_kind: ProviderSourceKind::SelfHostedGateway,
             api_kind: openagent_protocol::messages::ApiKind::OpenAiChatCompletions,
             base_url: mock.base_url(),

@@ -20,12 +20,14 @@ mod compatibility;
 mod continuation;
 mod conversation;
 mod opaque;
+mod refusal;
 #[cfg(test)]
 mod tests;
+mod tool_result;
 
 pub use blocks::{
     Base64ImageSource, BlockValidationError, ContentBlock, ImageBlock, ImageSource, ReasoningBlock,
-    TextBlock, ToolCallBlock, ToolResultBlock, UrlImageSource,
+    RefusalBlock, TextBlock, ToolCallBlock, UrlImageSource,
 };
 pub use compatibility::{
     CompatibilityRule, OmittedBlock, PreparedConversation, ProviderCompatibility, TargetProvenance,
@@ -37,3 +39,10 @@ pub use conversation::{
     validate_replay_strict, validate_replay_with_options,
 };
 pub use opaque::{ApiKind, CacheControl, CanonicalRole, OpaqueBlock, OpaqueBlockError};
+pub use tool_result::{
+    ALLOWED_TOOL_RESULT_IMAGE_MEDIA_TYPES, MAX_TOOL_RESULT_DECODED_IMAGE_BYTES,
+    MAX_TOOL_RESULT_IMAGES, MAX_TOOL_RESULT_PARTS, MAX_TOOL_RESULT_TEXT_BYTES,
+    MAX_TOOL_RESULT_WIRE_BYTES_PER_TURN, OMITTED_IMAGE_TOOL_RESULT_PLACEHOLDER, ToolResultBlock,
+    ToolResultContent, ToolResultPart, is_allowed_tool_result_image_media_type,
+    validate_strict_base64_len,
+};

@@ -44,17 +44,21 @@
 //!   declares read roots. `fs_write_roots` are not enforced on host execution.
 //! - `NetworkPolicy` is not enforced for host execution; enforcement belongs
 //!   to an admitted sandbox backend.
-//! - Process-tree kill is best-effort on host execution: Windows runs
-//!   `taskkill /PID <pid> /T /F` and Unix sends SIGTERM then SIGKILL to the
-//!   direct child. Sandboxed Windows runs use a Job Object with
-//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+//! - Process-tree kill uses a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object
+//!   on Windows for both [`ProcessService::run`] (`run_host_child`) and
+//!   [`ProcessService::spawn_piped`] (`PipedProcess`), retiring `taskkill` on
+//!   Windows. **Important:** Job Objects provide process-tree lifetime
+//!   termination only — they are **not** a security sandbox (`AppContainer` /
+//!   ACL isolation applies only to sandboxed runs). Unix sends SIGTERM then
+//!   SIGKILL to the direct child best-effort. Sandboxed Windows runs also use
+//!   a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 
 mod env;
 mod host;
 mod sandbox;
 
 pub use env::{build_env, build_process_env};
-pub use host::PipedProcess;
+pub use host::{ChildKillHandle, PipedProcess, PipedStderr, PipedStdin, PipedStdout};
 pub use sandbox::{SandboxAdmission, admission_from_capability_probe, current_sandbox_admission};
 
 use openagent_protocol::policy::EffectivePolicy;
@@ -62,14 +66,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use env::{cancelled_outcome, child_env, is_cancelled, validate_request};
-#[cfg(target_os = "windows")]
-use host::CREATE_NO_WINDOW;
-use host::run_host_child;
+use env::{cancelled_outcome, is_cancelled, validate_request};
+use host::{run_host_child, spawn_host_piped};
 #[cfg(target_os = "windows")]
 use sandbox::run_windows_sandbox;
 
@@ -243,6 +244,17 @@ impl ProcessService {
         run_host_child(request, policy, cancel, start)
     }
 
+    /// Runs `request` under `policy`, observing a [`crate::gateway::handle::CancelHandle`]
+    /// via its read-only legacy flag bridge until Phase 6 completes cutover.
+    pub fn run_with_cancel_handle(
+        &self,
+        request: &ProcessRequest,
+        policy: &EffectivePolicy,
+        cancel: &crate::gateway::handle::CancelHandle,
+    ) -> Result<ProcessOutcome, ProcessError> {
+        self.run(request, policy, Some(cancel.legacy_flag_ref()))
+    }
+
     /// Spawns `request` under `policy` with piped stdin, stdout, and stderr.
     ///
     /// Applies the same request validation, `cwd` containment check against
@@ -258,26 +270,7 @@ impl ProcessService {
     ) -> Result<PipedProcess, ProcessError> {
         validate_request(request, policy)?;
         self.admit_piped(policy)?;
-        let env = child_env(&policy.env, &request.extra_env);
-        let mut command = Command::new(&request.program);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt as _;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        command
-            .args(&request.args)
-            .current_dir(&request.cwd)
-            .env_clear()
-            .envs(&env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let child = command.spawn().map_err(|source| ProcessError::Spawn {
-            program: request.program.clone(),
-            source,
-        })?;
-        Ok(PipedProcess::from_child(child))
+        spawn_host_piped(request, policy)
     }
 
     fn run_sandboxed(
@@ -286,6 +279,15 @@ impl ProcessService {
         policy: &EffectivePolicy,
         cancel: Option<&AtomicBool>,
     ) -> Result<ProcessOutcome, ProcessError> {
+        if matches!(
+            policy.network,
+            openagent_protocol::policy::NetworkPolicy::AllowDomains(_)
+        ) {
+            return Err(ProcessError::Unavailable {
+                reason: "sandbox backend does not support allow domains network filtering yet"
+                    .to_owned(),
+            });
+        }
         #[cfg(target_os = "windows")]
         if matches!(self.admission, SandboxAdmission::WindowsAppContainer) {
             let start = Instant::now();

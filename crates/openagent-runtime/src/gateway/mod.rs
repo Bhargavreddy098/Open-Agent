@@ -8,8 +8,6 @@
 pub(crate) mod accumulate;
 pub(crate) mod alias;
 pub mod anthropic;
-#[allow(dead_code)]
-// Phase 2 foundation; production consumers arrive in Phase 4 (main turn, subagent wave, discovery, UI pump).
 pub(crate) mod client;
 pub(crate) mod decoder;
 pub mod discovery;
@@ -19,41 +17,24 @@ pub(crate) mod limits;
 pub mod managed;
 pub mod openai_chat;
 pub mod openai_responses;
+pub(crate) mod recovery_types;
 pub mod router;
 pub(crate) mod schema;
 pub mod sse;
+pub(crate) mod target;
 pub mod transport;
 pub(crate) mod url;
+
+pub use target::{MAX_OUTBOUND_REQUEST_BYTES, ProviderTarget, ToolResultRepresentation};
 
 use openagent_protocol::messages::{
     ApiKind, CanonicalMessage, ContinuationState, OmittedBlock, OpaqueBlock, ProviderCompatibility,
     ReplayValidationError, TargetProvenance, prepare_conversation_for_provider_with_provenance,
     validate_replay,
 };
-use openagent_protocol::{
-    AuthHeaderMode, EffortLevel, GenerationParams, ModelCapabilities, ProviderId,
-};
+use openagent_protocol::{EffortLevel, GenerationParams};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-/// Fully resolved provider target passed into request compilation and routing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderTarget {
-    /// Stable owning provider identifier.
-    pub provider_id: ProviderId,
-    /// Wire API family used for encoding and decoding.
-    pub api_kind: ApiKind,
-    /// Provider base URL (normalized before request dispatch).
-    pub base_url: String,
-    /// Authentication header strategy (applied separately by `apply_auth`).
-    pub auth_mode: AuthHeaderMode,
-    /// Optional preset label (for example `Bifrost Local`).
-    pub provider_preset: Option<String>,
-    /// Canonical model identifier.
-    pub model_id: String,
-    /// Discovered or conservative model capability flags.
-    pub capabilities: ModelCapabilities,
-}
 
 /// Explicit tool-choice directive passed to provider request compilers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +154,25 @@ pub enum CompileError {
         /// Conflict explanation.
         detail: String,
     },
+    /// Extending an immutable external [`alias::ToolAliasMap`] collided (`HR1-8`).
+    AliasCollision {
+        /// Conflict explanation.
+        detail: String,
+    },
+    /// Multimodal tool result cannot be encoded losslessly on the target API/model (`P8`).
+    UnsupportedMultimodalToolResult {
+        /// Target wire API.
+        api_kind: ApiKind,
+        /// Originating tool call identifier.
+        tool_call_id: String,
+        /// Human-readable explanation.
+        detail: String,
+    },
+    /// Aggregate multimodal tool-result payload exceeded per-turn wire-byte limits.
+    MultimodalLimitExceeded {
+        /// Human-readable explanation (never embeds raw base64 payloads).
+        detail: String,
+    },
 }
 
 impl std::fmt::Display for CompileError {
@@ -218,6 +218,21 @@ impl std::fmt::Display for CompileError {
             Self::MetadataConflict { field, detail } => {
                 write!(f, "Metadata conflict on `{field}`: {detail}")
             }
+            Self::AliasCollision { detail } => {
+                write!(f, "Tool alias collision: {detail}")
+            }
+            Self::UnsupportedMultimodalToolResult {
+                api_kind,
+                tool_call_id,
+                detail,
+            } => write!(
+                f,
+                "Unsupported multimodal tool result `{tool_call_id}` for {}: {detail}",
+                api_kind.as_str()
+            ),
+            Self::MultimodalLimitExceeded { detail } => {
+                write!(f, "Multimodal tool result limit exceeded: {detail}")
+            }
         }
     }
 }
@@ -258,6 +273,8 @@ pub struct CompileOptions {
     pub max_output_tokens: Option<u64>,
     /// Optional continuation state bound to this `(provider_id, api_kind)`.
     pub continuation: Option<ContinuationState>,
+    /// When `true`, reject lossy multimodal tool-result downgrades with a typed error (`P8`).
+    pub require_lossless_tool_results: bool,
 }
 
 /// Compiled provider HTTP request ready for `apply_auth` and dispatch.
@@ -271,6 +288,8 @@ pub struct CompiledProviderRequest {
     pub body: Value,
     /// Opaque blocks skipped because they belonged to another provider/API.
     pub omitted_blocks: Vec<OmittedBlock>,
+    /// Per-tool-result representation fidelity records (`P8`).
+    pub tool_result_representations: Vec<ToolResultRepresentation>,
     /// Deterministic bidirectional tool-name alias map bound to this compiled request.
     pub(crate) aliases: std::sync::Arc<alias::ToolAliasMap>,
     /// Optional owning connection identifier threaded to decoders for replay provenance.
@@ -595,14 +614,12 @@ impl ProviderAdapter {
         options: &CompileOptions,
         aliases: Option<&alias::ToolAliasMap>,
     ) -> Result<CompiledProviderRequest, CompileError> {
+        let conn_id = target::normalize_connection_id(options.connection_id.as_deref());
         let compatibility = ProviderCompatibility::none();
         let provenance = TargetProvenance {
             provider_id: &target.provider_id,
             api_kind: target.api_kind,
-            connection_id: options
-                .connection_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty()),
+            connection_id: conn_id.as_deref(),
             model_id: Some(target.model_id.as_str()),
         };
         let prepared = prepare_conversation_for_provider_with_provenance(
@@ -612,23 +629,16 @@ impl ProviderAdapter {
         );
         validate_replay(&prepared.messages).map_err(CompileError::Replay)?;
         if let Some(cont) = &options.continuation {
-            cont.ensure_compatible(&target.provider_id, target.api_kind)
+            cont.ensure_compatible(&target.provider_id, target.api_kind, conn_id.as_deref())
                 .map_err(|err| {
                     CompileError::ConflictingOptions(format!(
                         "Incompatible continuation state: {err}"
                     ))
                 })?;
         }
-        let effective_aliases;
-        let alias_ref = if let Some(map) = aliases {
-            map
-        } else {
-            effective_aliases = alias::ToolAliasMap::build_from_tools_and_history(
-                &options.tools,
-                &prepared.messages,
-            );
-            &effective_aliases
-        };
+        let alias_arc =
+            target::resolve_compile_aliases(aliases, &options.tools, &prepared.messages)?;
+        let alias_ref = alias_arc.as_ref();
 
         let mut compiled = match self {
             Self::OpenAiChatCompletions => openai_chat::compile_request_checked(
@@ -656,13 +666,11 @@ impl ProviderAdapter {
                 Some(alias_ref),
             )?,
         };
-        compiled.omitted_blocks = prepared.omitted;
-        compiled.aliases = std::sync::Arc::new(alias_ref.clone());
-        compiled.connection_id = options
-            .connection_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned);
+        let mut omitted = prepared.omitted;
+        omitted.append(&mut compiled.omitted_blocks);
+        compiled.omitted_blocks = omitted;
+        compiled.aliases = alias_arc;
+        compiled.connection_id = conn_id;
         Ok(compiled)
     }
 
@@ -695,31 +703,29 @@ impl ProviderAdapter {
         connection_id: Option<&str>,
         id_seed: u64,
     ) -> Result<Vec<NormalizedStreamEvent>, limits::DecodeError> {
-        let mut events = match self {
+        let events = match self {
             Self::OpenAiChatCompletions => {
-                openai_chat::decode_completion_json(target, payload, limits, aliases)
+                openai_chat::decode_completion_json(target, payload, limits, aliases, connection_id)
             }
-            Self::OpenAiResponses => {
-                openai_responses::decode_completion_json(target, payload, limits, aliases)
-            }
+            Self::OpenAiResponses => openai_responses::decode_completion_json(
+                target,
+                payload,
+                limits,
+                aliases,
+                connection_id,
+            ),
             Self::AnthropicMessages => {
-                anthropic::decode_completion_json(target, payload, limits, aliases)
+                anthropic::decode_completion_json(target, payload, limits, aliases, connection_id)
             }
-            Self::GeminiGenerateContent => {
-                gemini::decode_completion_json(target, payload, limits, aliases, id_seed)
-            }
+            Self::GeminiGenerateContent => gemini::decode_completion_json(
+                target,
+                payload,
+                limits,
+                aliases,
+                connection_id,
+                id_seed,
+            ),
         }?;
-        if let Some(conn) = connection_id.filter(|s| !s.trim().is_empty()) {
-            let model_opt = (!target.model_id.trim().is_empty()).then(|| target.model_id.clone());
-            for ev in &mut events {
-                if let NormalizedStreamEvent::OpaqueBlockComplete(ob) = ev {
-                    ob.connection_id = Some(conn.to_owned());
-                    if ob.model_id.is_none() {
-                        ob.model_id.clone_from(&model_opt);
-                    }
-                }
-            }
-        }
         Ok(events)
     }
 

@@ -8,15 +8,17 @@ pub(crate) use decode::AnthropicStreamDecoder;
 pub use decode::decode_sse_json;
 
 use crate::gateway::alias::ToolAliasMap;
-use crate::gateway::schema::extract_function_tool;
+use crate::gateway::schema::{extract_function_tool, normalize_schema_for_api};
+use crate::gateway::target::{downgrade_multimodal_tool_result, track_turn_image_wire_bytes};
 use crate::gateway::url::normalize_provider_root;
 use crate::gateway::{
     CompileError, CompileOptions, CompiledProviderRequest, ProviderTarget, ReasoningMode,
-    ToolChoice, thinking_budget_for_effort,
+    ToolChoice, ToolResultRepresentation, thinking_budget_for_effort,
 };
 use openagent_protocol::EffortLevel;
 use openagent_protocol::messages::{
-    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource,
+    ApiKind, CanonicalMessage, CanonicalRole, ContentBlock, ImageSource, OmittedBlock,
+    ToolResultBlock, ToolResultContent, ToolResultPart,
 };
 use serde_json::{Value, json};
 
@@ -217,6 +219,73 @@ fn push_or_coalesce_turn(wire_messages: &mut Vec<Value>, role: &str, mut blocks:
     wire_messages.push(json!({ "role": role, "content": blocks }));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn encode_anthropic_tool_result(
+    tr: &ToolResultBlock,
+    target: &ProviderTarget,
+    options: &CompileOptions,
+    msg_idx: usize,
+    block_idx: usize,
+    turn_image_wire_bytes: &mut usize,
+    omitted_blocks: &mut Vec<OmittedBlock>,
+    representations: &mut Vec<ToolResultRepresentation>,
+) -> Result<Value, CompileError> {
+    track_turn_image_wire_bytes(turn_image_wire_bytes, tr)?;
+    let content_val = match &tr.content {
+        ToolResultContent::Text(s) => {
+            representations.push(ToolResultRepresentation::Complete);
+            Value::String(s.clone())
+        }
+        ToolResultContent::Blocks(parts) => {
+            if tr.content.has_images() && !target.capabilities.vision_input {
+                let downgraded = downgrade_multimodal_tool_result(
+                    tr,
+                    ApiKind::AnthropicMessages,
+                    target,
+                    options,
+                    msg_idx,
+                    block_idx,
+                    "target model does not advertise vision_input capability",
+                    omitted_blocks,
+                    representations,
+                )?;
+                Value::String(downgraded)
+            } else {
+                representations.push(ToolResultRepresentation::Complete);
+                let arr: Vec<Value> = parts
+                    .iter()
+                    .map(|p| match p {
+                        ToolResultPart::Text { text } => json!({ "type": "text", "text": text }),
+                        ToolResultPart::Image { media_type, data } => json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": media_type,
+                                "data": data,
+                            }
+                        }),
+                    })
+                    .collect();
+                Value::Array(arr)
+            }
+        }
+    };
+    let mut obj = json!({
+        "type": "tool_result",
+        "tool_use_id": tr.tool_call_id.as_str(),
+        "content": content_val,
+        "is_error": tr.is_error,
+    });
+    if !tr.is_error
+        && let Some(cc) = &tr.cache_control
+        && target.capabilities.prompt_caching
+        && let Ok(cc_val) = serde_json::to_value(cc)
+    {
+        obj["cache_control"] = cc_val;
+    }
+    Ok(obj)
+}
+
 /// Checked Anthropic Messages API request compiler.
 pub(crate) fn compile_request_checked(
     target: &ProviderTarget,
@@ -243,12 +312,15 @@ pub(crate) fn compile_request_checked(
         resolve_anthropic_thinking(target, options, gen_params.max_output_tokens)?;
 
     let mut wire_messages = Vec::new();
+    let mut omitted_blocks = Vec::new();
+    let mut tool_result_representations = Vec::new();
+    let mut turn_image_wire_bytes = 0usize;
     for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role {
             CanonicalRole::System => {}
             CanonicalRole::User => {
                 let mut content = Vec::new();
-                for block in &msg.blocks {
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
                     match block {
                         ContentBlock::Text(t) if !t.text.is_empty() => {
                             let mut obj = json!({ "type": "text", "text": t.text });
@@ -275,29 +347,35 @@ pub(crate) fn compile_request_checked(
                             content.push(json!({ "type": "image", "source": source }));
                         }
                         ContentBlock::ToolResult(tr) => {
-                            let mut tr_obj = json!({
-                                "type": "tool_result",
-                                "tool_use_id": tr.tool_call_id.as_str(),
-                                "content": tr.content,
-                                "is_error": tr.is_error,
-                            });
-                            if !tr.is_error
-                                && let Some(cc) = &tr.cache_control
-                                && target.capabilities.prompt_caching
-                                && let Ok(cc_val) = serde_json::to_value(cc)
-                            {
-                                tr_obj["cache_control"] = cc_val;
-                            }
+                            let tr_obj = encode_anthropic_tool_result(
+                                tr,
+                                target,
+                                options,
+                                msg_idx,
+                                block_idx,
+                                &mut turn_image_wire_bytes,
+                                &mut omitted_blocks,
+                                &mut tool_result_representations,
+                            )?;
                             content.push(tr_obj);
                         }
-                        _ => {}
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(msg_idx, block_idx, target));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 push_or_coalesce_turn(&mut wire_messages, "user", content);
             }
             CanonicalRole::Assistant => {
                 let mut content = Vec::new();
-                for block in &msg.blocks {
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
                     match block {
                         ContentBlock::Opaque(ob)
                             if ob.api_kind == ApiKind::AnthropicMessages
@@ -310,6 +388,11 @@ pub(crate) fn compile_request_checked(
                         }
                         ContentBlock::Text(t) if !t.text.is_empty() => {
                             content.push(json!({ "type": "text", "text": t.text }));
+                        }
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(msg_idx, block_idx, target));
+                            }
                         }
                         ContentBlock::ToolCall(tc) => {
                             if tc.raw_arguments.is_some() {
@@ -337,36 +420,44 @@ pub(crate) fn compile_request_checked(
                                 "input": tc.arguments.clone(),
                             }));
                         }
-                        _ => {}
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolResult(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
                     }
                 }
                 push_or_coalesce_turn(&mut wire_messages, "assistant", content);
             }
             CanonicalRole::Tool => {
-                let content: Vec<Value> = msg
-                    .blocks
-                    .iter()
-                    .filter_map(|block| {
-                        if let ContentBlock::ToolResult(tr) = block {
-                            let mut obj = json!({
-                                "type": "tool_result",
-                                "tool_use_id": tr.tool_call_id.as_str(),
-                                "content": tr.content,
-                                "is_error": tr.is_error,
-                            });
-                            if !tr.is_error
-                                && let Some(cc) = &tr.cache_control
-                                && target.capabilities.prompt_caching
-                                && let Ok(cc_val) = serde_json::to_value(cc)
-                            {
-                                obj["cache_control"] = cc_val;
-                            }
-                            Some(obj)
-                        } else {
-                            None
+                let mut content = Vec::new();
+                for (block_idx, block) in msg.blocks.iter().enumerate() {
+                    match block {
+                        ContentBlock::ToolResult(tr) => {
+                            let obj = encode_anthropic_tool_result(
+                                tr,
+                                target,
+                                options,
+                                msg_idx,
+                                block_idx,
+                                &mut turn_image_wire_bytes,
+                                &mut omitted_blocks,
+                                &mut tool_result_representations,
+                            )?;
+                            content.push(obj);
                         }
-                    })
-                    .collect();
+                        ContentBlock::Refusal(r) => {
+                            if !r.refusal.is_empty() {
+                                omitted_blocks.push(refusal_omission(msg_idx, block_idx, target));
+                            }
+                        }
+                        ContentBlock::Text(_)
+                        | ContentBlock::Image(_)
+                        | ContentBlock::ToolCall(_)
+                        | ContentBlock::Reasoning(_)
+                        | ContentBlock::Opaque(_) => {}
+                    }
+                }
                 push_or_coalesce_turn(&mut wire_messages, "user", content);
             }
         }
@@ -414,10 +505,12 @@ pub(crate) fn compile_request_checked(
                 })?,
                 None => name,
             };
+            let normalized =
+                normalize_schema_for_api(name, &params, ApiKind::AnthropicMessages, false)?;
             tools.push(json!({
                 "name": wire_name,
                 "description": desc,
-                "input_schema": params,
+                "input_schema": normalized,
             }));
         }
         body["tools"] = Value::Array(tools);
@@ -482,10 +575,28 @@ pub(crate) fn compile_request_checked(
         url,
         headers,
         body,
-        omitted_blocks: Vec::new(),
+        omitted_blocks,
+        tool_result_representations,
         aliases: std::sync::Arc::default(),
         connection_id: None,
     })
+}
+
+fn refusal_omission(
+    message_index: usize,
+    block_index: usize,
+    target: &ProviderTarget,
+) -> OmittedBlock {
+    OmittedBlock {
+        message_index,
+        block_index,
+        provider_id: target.provider_id.clone(),
+        api_kind: ApiKind::AnthropicMessages,
+        block_type: "refusal".to_owned(),
+        notice:
+            "refusal block omitted: Anthropic Messages API does not accept refusal replay blocks"
+                .to_owned(),
+    }
 }
 
 /// Compiles a canonical conversation into an Anthropic Messages API request.
@@ -506,6 +617,7 @@ pub fn compile_request(
                 "stream": options.stream,
             }),
             omitted_blocks: Vec::new(),
+            tool_result_representations: Vec::new(),
             aliases: std::sync::Arc::default(),
             connection_id: None,
         }

@@ -72,9 +72,84 @@ impl OpenAgentShell {
         )
     }
 
-    pub(super) fn read_session_transcript(&self, sid: &SessionId) -> Option<String> {
-        let dir = self.store.freehand_session_dir(sid.as_str()).ok()?;
-        std::fs::read_to_string(dir.join("transcript.json")).ok()
+    pub(super) fn schedule_transcript_refresh(&mut self, sid: &SessionId, cx: &mut Context<Self>) {
+        if self.transcript_refresh_in_flight.as_ref() == Some(sid) {
+            return;
+        }
+        let Ok(dir) = self.store.freehand_session_dir(sid.as_str()) else {
+            self.cached_transcript_raw = Some((sid.clone(), None));
+            return;
+        };
+        let path = dir.join("transcript.json");
+        let sid_owned = sid.clone();
+        self.transcript_refresh_in_flight = Some(sid.clone());
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let raw = cx
+                .background_executor()
+                .spawn(async move { std::fs::read_to_string(&path).ok() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.transcript_refresh_in_flight.as_ref() == Some(&sid_owned) {
+                    this.transcript_refresh_in_flight = None;
+                }
+                if this.active_session_id.as_ref() != Some(&sid_owned) {
+                    return;
+                }
+                let changed =
+                    this.cached_transcript_raw.as_ref() != Some(&(sid_owned.clone(), raw.clone()));
+                this.cached_transcript_raw = Some((sid_owned, raw));
+                if changed {
+                    let metrics = this.active_context_metrics();
+                    this.context_metrics = metrics.clone();
+                    this.chat.update(cx, |chat, cx| {
+                        chat.set_context_metrics(metrics, cx);
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn schedule_workspace_instructions_refresh(
+        &mut self,
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let root_buf = root.to_path_buf();
+        if self.instructions_refresh_in_flight.as_ref() == Some(&root_buf) {
+            return;
+        }
+        self.instructions_refresh_in_flight = Some(root_buf.clone());
+        let root_bg = root_buf.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { Self::build_workspace_instructions(Some(&root_bg)) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.instructions_refresh_in_flight.as_ref() == Some(&root_buf) {
+                    this.instructions_refresh_in_flight = None;
+                }
+                if this.active_workspace_dir().as_ref() != Some(&root_buf) {
+                    return;
+                }
+                let changed = this.cached_workspace_instructions.as_ref()
+                    != Some(&(root_buf.clone(), loaded.clone()));
+                this.cached_workspace_instructions = Some((root_buf, loaded));
+                if changed {
+                    let metrics = this.active_context_metrics();
+                    this.context_metrics = metrics.clone();
+                    this.chat.update(cx, |chat, cx| {
+                        chat.set_context_metrics(metrics, cx);
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn build_memory_context(&self, _ws_path: Option<&Path>) -> Option<String> {
@@ -135,16 +210,24 @@ impl OpenAgentShell {
         let mut memory = self
             .build_memory_context(ws_path.as_deref())
             .unwrap_or_default();
-        if let Some(instructions) = Self::build_workspace_instructions(ws_path.as_deref()) {
+        if let Some(root) = ws_path.as_ref()
+            && let Some((cached_root, Some(instructions))) = &self.cached_workspace_instructions
+            && cached_root == root
+        {
             memory.push_str("\n\n");
-            memory.push_str(&instructions);
+            memory.push_str(instructions);
         }
         let has_enabled_skills = self.discovered_skills.iter().any(|s| s.enabled);
         let (ext_tools, _) =
             build_extension_tool_definitions(&self.mcp_statuses, has_enabled_skills);
         let tool_schemas = serde_json::to_string(&ext_tools).unwrap_or_default();
         let sid = self.active_session_id.as_ref();
-        let transcript_raw = sid.and_then(|id| self.read_session_transcript(id));
+        let transcript_raw = sid.and_then(|id| {
+            self.cached_transcript_raw
+                .as_ref()
+                .and_then(|(cached_id, raw)| (cached_id == id).then_some(raw.as_deref()))
+                .flatten()
+        });
         let (active_provider_id, provider_last_ctx) = sid
             .and_then(|id| self.store.data().sessions.iter().find(|s| &s.id == id))
             .map_or((None, 0), |s| {
@@ -159,7 +242,7 @@ impl OpenAgentShell {
             FREEHAND_SYSTEM_PROMPT,
             &memory,
             &tool_schemas,
-            transcript_raw.as_deref(),
+            transcript_raw,
             &self.active_messages,
             provider_last_ctx,
             limit,
@@ -207,6 +290,23 @@ impl OpenAgentShell {
     }
 
     pub(crate) fn sync_views(&mut self, cx: &mut Context<Self>) {
+        self.schedule_write_lease_refresh(cx);
+        if let Some(sid) = self.active_session_id.clone()
+            && self
+                .cached_transcript_raw
+                .as_ref()
+                .is_none_or(|(cached_id, _)| cached_id != &sid)
+        {
+            self.schedule_transcript_refresh(&sid, cx);
+        }
+        if let Some(root) = self.active_workspace_dir()
+            && self
+                .cached_workspace_instructions
+                .as_ref()
+                .is_none_or(|(cached_root, _)| cached_root != &root)
+        {
+            self.schedule_workspace_instructions_refresh(&root, cx);
+        }
         let configured = self.provider_configured();
         let active_model = self.active_session_model();
         let model_label = if active_model.is_empty() {
@@ -302,15 +402,22 @@ impl OpenAgentShell {
             )
         });
         let write_lease_owner = self.active_write_lease_owner();
-        let active_effort = self
+        let active_session = self
             .active_session_id
             .as_ref()
-            .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid))
-            .map_or(settings.default_effort, |s| s.effort);
-        let reasoning_supported = models
-            .iter()
-            .find(|m| m.id == model_label)
-            .is_some_and(|m| m.capabilities.reasoning);
+            .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid));
+        let active_effort = active_session.map_or(settings.default_effort, |s| s.effort);
+        let active_provider_id = active_session
+            .and_then(|s| s.provider_id.as_ref())
+            .cloned()
+            .or_else(|| {
+                super::catalog::resolve_provider_for_model(&providers, &models, &model_label, None)
+                    .map(|r| r.provider.id)
+            });
+        let reasoning_supported = active_provider_id.as_ref().is_some_and(|pid| {
+            super::turn::lookup_model_for_provider(&models, pid, &model_label)
+                .is_some_and(|m| m.capabilities.reasoning)
+        });
         self.chat.update(cx, |chat, cx| {
             chat.set_provider_configured(configured, cx);
             chat.set_workspace_untrusted(workspace_untrusted, cx);
@@ -323,14 +430,14 @@ impl OpenAgentShell {
             chat.set_send_on_enter(send_on_enter, cx);
             chat.set_auto_scroll(auto_scroll, cx);
             chat.set_harness_mode(harness_mode, cx);
-            chat.set_execution_state(self.execution_state, cx);
+            chat.set_execution_state(self.run_coord.execution_state, cx);
             chat.set_context_metrics(ctx_metrics, cx);
             chat.set_active_skills(active_skill_names, cx);
             chat.set_subagents(chat_subagents, cx);
             chat.set_messages(
                 self.active_messages.clone(),
                 self.active_plan.clone(),
-                self.streaming,
+                self.run_coord.streaming,
                 cx,
             );
         });

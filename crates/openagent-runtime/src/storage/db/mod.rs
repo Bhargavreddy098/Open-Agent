@@ -22,7 +22,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use sha2::{Digest, Sha256};
 
 /// Schema version understood by this application build.
-pub const APP_SCHEMA_VERSION: u32 = 3;
+pub const APP_SCHEMA_VERSION: u32 = 4;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -31,15 +31,20 @@ mod billing;
 mod error;
 mod leases;
 mod migrations;
+mod reconcile;
 mod recovery;
 mod types;
+mod writer;
 
 pub use error::SqliteError;
+pub use migrations::restore_operational_backup;
+pub use reconcile::{ReconcileDiagnostic, ReconcileOutcome, StartupReconcileReport};
 pub use types::{
-    AttemptRecord, AttemptState, BilledTotals, BilledUsage, LeaseOwner, LeaseRequest, LeaseState,
-    LivenessEvidence, RecoveryTransaction, RecoveryTxnState, RetryClass, UsageSource,
-    WorkspaceWriteLease,
+    AttemptExecutionKey, AttemptRecord, AttemptState, BilledTotals, BilledUsage, LeaseOwner,
+    LeaseRequest, LeaseState, LivenessEvidence, RecoveryTransaction, RecoveryTxnState, RetryClass,
+    UsageSource, WorkspaceWriteLease,
 };
+pub use writer::{ArtifactExists, MAX_SQLITE_WRITER_QUEUE, SqliteWriter, SqliteWriterHandle};
 
 use leases::conversion_err;
 use migrations::{
@@ -64,6 +69,17 @@ pub struct SqliteStore {
 /// Convenience alias for [`SqliteStore`].
 pub type Db = SqliteStore;
 
+#[cfg(test)]
+impl SqliteStore {
+    pub(crate) fn from_raw_for_test(conn: Connection, path: Option<PathBuf>) -> Self {
+        Self {
+            conn,
+            path,
+            last_migration_backup: None,
+        }
+    }
+}
+
 impl SqliteStore {
     /// Open (or create) a file-backed database, verify migration history, back up before
     /// upgrading an existing database, and apply pending forward-only migrations.
@@ -82,13 +98,45 @@ impl SqliteStore {
         } else {
             0
         };
+        if existed_before && existing_size > 0 {
+            let mut wal_path = path.as_os_str().to_os_string();
+            wal_path.push("-wal");
+            let has_wal = Path::new(&wal_path).exists();
+            match Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+                Ok(ro_conn) => {
+                    ro_conn.busy_timeout(BUSY_TIMEOUT)?;
+                    match integrity_check_conn(&ro_conn) {
+                        Ok(()) => {}
+                        // Healthy WAL crash-recovery DBs may reject read-only recovery until
+                        // opened read-write; verify immediately below before any migration.
+                        Err(SqliteError::Sqlite(ref err))
+                            if has_wal
+                                && matches!(
+                                    err.sqlite_error_code(),
+                                    Some(rusqlite::ErrorCode::ReadOnly)
+                                ) => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+                Err(ref err)
+                    if has_wal
+                        && matches!(
+                            err.sqlite_error_code(),
+                            Some(rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen)
+                        ) => {}
+                Err(err) => return Err(SqliteError::Sqlite(err)),
+            }
+        }
         let mut conn = Connection::open(&path)?;
+        if existed_before && existing_size > 0 {
+            // Verify integrity with `busy_timeout` only BEFORE any mutating PRAGMA
+            // (such as `journal_mode = WAL` or `secure_delete = ON`) or DDL runs.
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            integrity_check_conn(&conn)?;
+        }
         configure_connection(&conn, true)?;
         let applied = load_or_bootstrap_migrations(&conn)?;
         let current = verify_migration_history(&applied)?;
-        if existed_before && existing_size > 0 {
-            integrity_check_conn(&conn)?;
-        }
         let backup = if current < APP_SCHEMA_VERSION && existed_before && existing_size > 0 {
             Some(backup_before_migration(&conn, &path, current)?)
         } else {

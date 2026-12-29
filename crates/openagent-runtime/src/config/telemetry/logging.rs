@@ -5,8 +5,233 @@ use super::{LOG_DIR_NAME, LOG_FILE_PREFIX};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_subscriber::prelude::*;
+
+/// Maximum retention age in days for local rolling log files (`GRC-5`).
+pub const MAX_LOG_RETENTION_DAYS: u64 = 14;
+/// Maximum cumulative disk size in bytes for local rolling log files (`64 MiB`, `GRC-5`).
+pub const MAX_LOG_DISK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Numeric token counts recorded on a structured [`TraceEvent`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TraceUsage {
+    /// Input/prompt tokens.
+    pub input_tokens: u64,
+    /// Output/completion tokens.
+    pub output_tokens: u64,
+    /// Cached input tokens.
+    pub cached_input_tokens: u64,
+    /// Reasoning tokens.
+    pub reasoning_tokens: u64,
+}
+
+/// Structured redacted local trace event carrying all 12 correlation fields (`GRC-4`).
+///
+/// Intentionally omits raw prompts, tool arguments, tool results, authorization headers,
+/// and base64 media payloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceEvent {
+    /// Owning session identifier.
+    pub session_id: String,
+    /// Owning run identifier.
+    pub run_id: String,
+    /// Monotonic logical turn identifier.
+    pub logical_turn_id: u64,
+    /// Agent execution scope (`"main"` or exact subagent identifier).
+    pub agent_scope: String,
+    /// Durable attempt identifier.
+    pub attempt_id: String,
+    /// Optional tool call identifier.
+    pub tool_call_id: Option<String>,
+    /// Optional provider connection identifier.
+    pub connection_id: Option<String>,
+    /// Execution phase label.
+    pub phase: String,
+    /// Optional redacted error class label.
+    pub error_class: Option<String>,
+    /// Optional recovery decision label.
+    pub recovery_decision: Option<String>,
+    /// Duration in milliseconds.
+    pub duration_ms: u64,
+    /// Optional numeric token usage counts.
+    pub usage: Option<TraceUsage>,
+}
+
+/// Summary returned by [`prune_log_dir`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogPruneReport {
+    /// Number of expired or over-cap log files deleted.
+    pub deleted_files: usize,
+    /// Total bytes removed from disk.
+    pub deleted_bytes: u64,
+    /// Remaining cumulative log bytes in the directory.
+    pub remaining_bytes: u64,
+}
+
+/// Emits a structured redacted local trace event with all 12 correlation fields.
+///
+/// Every string metadata field is scrubbed via [`redact_for_log`]. Raw prompts,
+/// tool arguments, tool results, authorization headers, and base64 payloads are
+/// never included.
+pub fn emit_trace_event(event: &TraceEvent) {
+    let session_id = redact_for_log(&event.session_id);
+    let run_id = redact_for_log(&event.run_id);
+    let agent_scope = redact_for_log(&event.agent_scope);
+    let attempt_id = redact_for_log(&event.attempt_id);
+    let tool_call_id = event
+        .tool_call_id
+        .as_deref()
+        .map(redact_for_log)
+        .unwrap_or_default();
+    let connection_id = event
+        .connection_id
+        .as_deref()
+        .map(redact_for_log)
+        .unwrap_or_default();
+    let phase = redact_for_log(&event.phase);
+    let error_class = event
+        .error_class
+        .as_deref()
+        .map(redact_for_log)
+        .unwrap_or_default();
+    let recovery_decision = event
+        .recovery_decision
+        .as_deref()
+        .map(redact_for_log)
+        .unwrap_or_default();
+    let usage = event.usage.unwrap_or_default();
+    tracing::info!(
+        target: "openagent.trace",
+        session_id = %session_id,
+        run_id = %run_id,
+        logical_turn_id = event.logical_turn_id,
+        agent_scope = %agent_scope,
+        attempt_id = %attempt_id,
+        tool_call_id = %tool_call_id,
+        connection_id = %connection_id,
+        phase = %phase,
+        error_class = %error_class,
+        recovery_decision = %recovery_decision,
+        duration_ms = event.duration_ms,
+        input_tokens = usage.input_tokens,
+        output_tokens = usage.output_tokens,
+        cached_input_tokens = usage.cached_input_tokens,
+        reasoning_tokens = usage.reasoning_tokens,
+        "structured trace event"
+    );
+}
+
+#[cfg(unix)]
+pub(super) fn set_private_log_dir_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+pub(super) fn set_private_log_dir_mode(_path: &Path) {
+    // On Windows, %APPDATA%\openagent\logs inherits the per-user profile ACL.
+}
+
+#[cfg(unix)]
+pub(super) fn set_private_log_file_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+pub(super) fn set_private_log_file_mode(_path: &Path) {}
+
+/// Returns `true` only when `path` is a regular, non-symlink, non-reparse-point
+/// rolling log file matching `openagent.log.*`.
+pub(super) fn is_safe_rolling_log_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.starts_with("openagent.log.") {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() || !ft.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Deletes log files older than `max_age` and oldest-first beyond `max_bytes`.
+///
+/// On Unix, tightens directory permissions to `0o700` and file permissions to `0o600`.
+/// On Windows, `%APPDATA%\openagent\logs` inherits the per-user profile ACL.
+///
+/// # Errors
+///
+/// Returns a redacted error string if the directory cannot be scanned or pruned.
+pub fn prune_log_dir(
+    dir: &Path,
+    now: SystemTime,
+    max_age: Duration,
+    max_bytes: u64,
+) -> Result<LogPruneReport, String> {
+    if !dir.exists() {
+        return Ok(LogPruneReport::default());
+    }
+    set_private_log_dir_mode(dir);
+    let entries = std::fs::read_dir(dir)
+        .map_err(|err| redact_for_log(&format!("failed to read log directory: {err}")))?;
+    let mut files: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_safe_rolling_log_file(&path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        files.push((mtime, path, meta.len()));
+    }
+    // Sort oldest-first with deterministic path tie-breaker.
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut report = LogPruneReport::default();
+    let mut surviving: Vec<(SystemTime, PathBuf, u64)> = Vec::with_capacity(files.len());
+    for (mtime, path, len) in files {
+        let age = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+        if age > max_age && std::fs::remove_file(&path).is_ok() {
+            report.deleted_files = report.deleted_files.saturating_add(1);
+            report.deleted_bytes = report.deleted_bytes.saturating_add(len);
+            continue;
+        }
+        surviving.push((mtime, path, len));
+    }
+    let mut total_bytes: u64 = surviving
+        .iter()
+        .map(|(_, _, len)| *len)
+        .fold(0u64, u64::saturating_add);
+    for (_, path, len) in surviving {
+        if total_bytes > max_bytes && std::fs::remove_file(&path).is_ok() {
+            report.deleted_files = report.deleted_files.saturating_add(1);
+            report.deleted_bytes = report.deleted_bytes.saturating_add(len);
+            total_bytes = total_bytes.saturating_sub(len);
+        } else {
+            set_private_log_file_mode(&path);
+        }
+    }
+    report.remaining_bytes = total_bytes;
+    Ok(report)
+}
 
 const DEFAULT_LOG_LEVEL: &str = "info";
 const ENV_TELEMETRY: &str = "OPENAGENT_TELEMETRY";
@@ -184,6 +409,12 @@ fn install_subscriber(log_dir: &Path, level: &str) -> InstallOutcome {
             )),
         };
     }
+    let _ = prune_log_dir(
+        log_dir,
+        SystemTime::now(),
+        Duration::from_secs(MAX_LOG_RETENTION_DAYS * 86_400),
+        MAX_LOG_DISK_BYTES,
+    );
     let appender = tracing_appender::rolling::daily(log_dir, LOG_FILE_PREFIX);
     let (non_blocking, worker) = tracing_appender::non_blocking(appender);
     let filter = match tracing_subscriber::EnvFilter::try_new(level.trim()) {

@@ -38,7 +38,10 @@ fn system_prompt_and_only_three_builtin_tools() {
         .flatten()
         .filter_map(|item| item.pointer("/function/name").and_then(Value::as_str))
         .collect();
-    assert_eq!(names, vec!["bash", "update_plan", "spawn_subagent"]);
+    assert_eq!(
+        names,
+        vec!["bash", "update_plan", "spawn_subagent", "read_artifact"]
+    );
 }
 
 #[test]
@@ -81,10 +84,12 @@ fn cancel_flag_aborts_bash_promptly() -> std::io::Result<()> {
     let server = MockServer::start(vec![MockResponse::ok(sse_bash_call(
         "call_1", "sleep", None, None,
     ))])?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_exec = Arc::clone(&cancel);
+    let cancel = CancelHandle::new();
+    let cancel_exec = cancel.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (tx, rx) = std::sync::mpsc::channel();
     let executor = MockExecutor::new(move |_, _, flag| {
+        let _ = ready_tx.try_send(());
         let started = Instant::now();
         while !flag.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(10));
@@ -102,9 +107,11 @@ fn cancel_flag_aborts_bash_promptly() -> std::io::Result<()> {
         let (_perm_tx, perm_rx) = std::sync::mpsc::channel();
         run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel_exec);
     });
-    std::thread::sleep(Duration::from_millis(80));
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::TimedOut, e))?;
     let started = Instant::now();
-    cancel.store(true, Ordering::Relaxed);
+    cancel.cancel();
     let _ = handle.join();
     assert!(started.elapsed() < Duration::from_secs(1));
     let events: Vec<AgentEvent> = rx.try_iter().collect();
@@ -220,7 +227,7 @@ fn malformed_transcript_edit_reverts_and_reports_feedback() -> std::io::Result<(
 }
 
 #[test]
-fn http_400_transcript_rejection_reverts_and_redacts_error() -> std::io::Result<()> {
+fn http_400_transcript_rejection_preserves_history_and_redacts_error() -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
     let transcript_path = session.join("transcript.json");
     let edit_path = transcript_path.clone();
@@ -246,21 +253,37 @@ fn http_400_transcript_rejection_reverts_and_redacts_error() -> std::io::Result<
             400,
             json!({ "error": { "message": format!("invalid image schema {secret}") } }).to_string(),
         ),
-        MockResponse::ok(json_final("recovered after 400", None)),
     ])?;
     let cfg = config(server.base_url.clone(), workspace, session);
     let events = run_events(&cfg, &executor);
     let requests = server.finish();
     let (ok, error, _) = finished_outcome(&events);
-    assert!(ok, "unexpected error: {error:?}");
-    assert_eq!(requests.len(), 3);
+    assert!(
+        !ok,
+        "post-tool HTTP 400 must fail instead of auto-rolling back"
+    );
+    assert_eq!(requests.len(), 2);
     let second_request = requests[1].to_string();
     assert!(second_request.contains("EDIT_MARKER_BEFORE_400"));
-    let third_request = requests[2].to_string();
-    assert!(!third_request.contains("EDIT_MARKER_BEFORE_400"));
-    assert!(third_request.contains("HTTP 400"));
-    assert!(third_request.contains("[REDACTED]"));
-    assert!(!third_request.contains(&secret));
+    let err_text = error.unwrap_or_default();
+    assert!(
+        err_text.contains("HTTP 400"),
+        "unexpected error: {err_text}"
+    );
+    assert!(
+        err_text.contains("preserved"),
+        "expected preserved notice in error: {err_text}"
+    );
+    assert!(
+        err_text.contains("[REDACTED]"),
+        "expected redaction marker in error: {err_text}"
+    );
+    assert!(!err_text.contains(&secret), "secret leaked: {err_text}");
+    let persisted = load_transcript(&transcript_path)
+        .map_err(std::io::Error::other)?
+        .to_string();
+    assert!(persisted.contains("EDIT_MARKER_BEFORE_400"));
+    assert!(!persisted.contains("Harness revert"));
     Ok(())
 }
 
@@ -441,4 +464,41 @@ fn host_token_and_cost_budgets_stop_the_loop() -> std::io::Result<()> {
     assert_eq!(requests2.len(), 1);
     assert_eq!(executor2.calls(), [] as [(std::string::String, u64); 0]);
     Ok(())
+}
+
+#[test]
+fn tool_execution_key_distinguishes_parallel_subagent_scopes() {
+    use std::collections::HashSet;
+
+    let main_key = ToolExecutionKey {
+        run_id: "run_1".to_owned(),
+        agent_scope: "main".to_owned(),
+        logical_turn_id: 1,
+        tool_call_id: "call_1".to_owned(),
+    };
+    let sub_a = ToolExecutionKey {
+        run_id: "run_1".to_owned(),
+        agent_scope: "sub_a".to_owned(),
+        logical_turn_id: 1,
+        tool_call_id: "call_1".to_owned(),
+    };
+    let sub_b = ToolExecutionKey {
+        run_id: "run_1".to_owned(),
+        agent_scope: "sub_b".to_owned(),
+        logical_turn_id: 1,
+        tool_call_id: "call_1".to_owned(),
+    };
+    let next_turn = ToolExecutionKey {
+        run_id: "run_1".to_owned(),
+        agent_scope: "sub_a".to_owned(),
+        logical_turn_id: 2,
+        tool_call_id: "call_1".to_owned(),
+    };
+
+    let mut seen = HashSet::new();
+    assert!(seen.insert(main_key));
+    assert!(seen.insert(sub_a));
+    assert!(seen.insert(sub_b));
+    assert!(seen.insert(next_turn));
+    assert_eq!(seen.len(), 4);
 }

@@ -62,7 +62,7 @@ fn anthropic_coalesces_parallel_tool_results_and_puts_tool_results_first() {
                 ContentBlock::ToolResult(ToolResultBlock {
                     tool_call_id: ToolCallId::new("c1"),
                     tool_name: Some("bash".to_owned()),
-                    content: "ok1".to_owned(),
+                    content: "ok1".into(),
                     is_error: false,
                     cache_control: None,
                     extra: BTreeMap::default(),
@@ -76,7 +76,7 @@ fn anthropic_coalesces_parallel_tool_results_and_puts_tool_results_first() {
             blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
                 tool_call_id: ToolCallId::new("c2"),
                 tool_name: Some("bash".to_owned()),
-                content: "ok2".to_owned(),
+                content: "ok2".into(),
                 is_error: false,
                 cache_control: None,
                 extra: BTreeMap::default(),
@@ -279,6 +279,7 @@ fn anthropic_missing_stop_reason_is_incomplete_and_dup_start_rejected() {
         &target,
         &json!({ "type": "message", "id": "msg_1", "content": [{ "type": "text", "text": "partial" }] }),
         &limits,
+        None,
         None,
     );
     assert!(ns.is_ok_and(|evs| {

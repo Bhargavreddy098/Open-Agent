@@ -158,7 +158,7 @@ fn pending_grant_denied_when_live_generation_revoked() -> std::io::Result<()> {
     let executor = MockExecutor::successful();
     let (tx, rx) = std::sync::mpsc::channel();
     let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancelHandle::new();
     let mut events: Vec<AgentEvent> = Vec::new();
     let cfg_ref = &cfg;
     let executor_ref = &executor;
@@ -235,7 +235,7 @@ fn stale_generation_approval_is_rejected() -> std::io::Result<()> {
     let executor = MockExecutor::successful();
     let (tx, rx) = std::sync::mpsc::channel();
     let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancelHandle::new();
     let _ = perm_tx.send(PermissionResponse::new(
         PermissionDecision::AllowOnce,
         Some(PolicyGeneration::new(999)),
@@ -283,16 +283,11 @@ fn unconfirmed_allow_always_does_not_persist_rule() -> std::io::Result<()> {
     cfg.permission_mode = PermissionMode::Ask;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _ = perm_tx.send(PermissionResponse::new(
-        PermissionDecision::AllowAlways,
-        None,
-    ));
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events = run_events_with_decisions(
+        &cfg,
+        &executor,
+        vec![(PermissionDecision::AllowAlways, false)],
+    );
     let _ = server.finish();
     assert_eq!(executor.calls().len(), 1);
     let rules = events.iter().rev().find_map(|event| match event {
@@ -319,16 +314,11 @@ fn confirmed_allow_always_persists_rule() -> std::io::Result<()> {
     cfg.permission_mode = PermissionMode::Ask;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _ = perm_tx.send(PermissionResponse::user_confirmed(
-        PermissionDecision::AllowAlways,
-        None,
-    ));
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events = run_events_with_decisions(
+        &cfg,
+        &executor,
+        vec![(PermissionDecision::AllowAlways, true)],
+    );
     let _ = server.finish();
     assert_eq!(executor.calls().len(), 1);
     let rules = events.iter().rev().find_map(|event| match event {
@@ -338,7 +328,7 @@ fn confirmed_allow_always_persists_rule() -> std::io::Result<()> {
         } => Some(new_permanent_rules.clone()),
         _ => None,
     });
-    assert_eq!(rules, Some(vec!["bash:cargo*".to_owned()]));
+    assert_eq!(rules, Some(vec!["bash:cargo check".to_owned()]));
     let (ok, error, _) = finished_outcome(&events);
     assert!(ok, "unexpected error: {error:?}");
     Ok(())

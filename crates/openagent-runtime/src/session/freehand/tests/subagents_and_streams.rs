@@ -440,8 +440,8 @@ fn mid_stream_sse_error_and_retry_cancel_exit_cleanly() -> std::io::Result<()> {
     let server2 = MockServer::start(vec![MockResponse::status(503, "busy")])?;
     let mut cfg2 = config(server2.base_url.clone(), workspace, session);
     cfg2.max_retries = 3;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_bg = Arc::clone(&cancel);
+    let cancel = CancelHandle::new();
+    let cancel_bg = cancel.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
         let (_ptx, prx) = std::sync::mpsc::channel();
@@ -449,7 +449,7 @@ fn mid_stream_sse_error_and_retry_cancel_exit_cleanly() -> std::io::Result<()> {
     });
     std::thread::sleep(Duration::from_millis(120));
     let t0 = Instant::now();
-    cancel.store(true, Ordering::Relaxed);
+    cancel.cancel();
     let _ = handle.join();
     let _ = server2.finish();
     assert!(t0.elapsed() < Duration::from_millis(500));

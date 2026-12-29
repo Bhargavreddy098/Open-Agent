@@ -7,7 +7,15 @@ use std::collections::BTreeMap;
 
 #[test]
 fn anthropic_preserves_signed_thinking_and_omits_on_openai_switch() -> Result<(), String> {
-    let stored = sample_anthropic_conversation("prov-ant");
+    let mut stored = sample_anthropic_conversation("prov-ant");
+    for msg in &mut stored {
+        for block in &mut msg.blocks {
+            if let ContentBlock::Opaque(ob) = block {
+                ob.connection_id = Some("test-conn".to_owned());
+                ob.model_id = Some("claude-sonnet-4-20250514".to_owned());
+            }
+        }
+    }
     let ant = target_for(
         "prov-ant",
         ApiKind::AnthropicMessages,
@@ -19,6 +27,7 @@ fn anthropic_preserves_signed_thinking_and_omits_on_openai_switch() -> Result<()
         stream: true,
         stream_reasoning: true,
         reasoning_effort: Some(EffortLevel::Medium),
+        connection_id: Some("test-conn".to_owned()),
         ..Default::default()
     };
 
@@ -61,6 +70,7 @@ fn responses_adapter_preserves_previous_response_id_and_reasoning_item() -> Resu
         target.provider_id.clone(),
         ApiKind::OpenAiResponses,
     );
+    cont.connection_id = Some("test-conn".to_owned());
     cont.response_ids.push("resp_prev_99".to_owned());
     let stored = vec![CanonicalMessage {
         id: MessageId::new("m1"),
@@ -73,6 +83,7 @@ fn responses_adapter_preserves_previous_response_id_and_reasoning_item() -> Resu
         stream: true,
         stream_reasoning: true,
         reasoning_effort: Some(EffortLevel::High),
+        connection_id: Some("test-conn".to_owned()),
         continuation: Some(cont),
         ..Default::default()
     };

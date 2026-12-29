@@ -18,6 +18,7 @@ const DATA_LINES_RESET_THRESHOLD: usize = 256;
 
 /// Error returned by [`BoundedSse::push_chunk_with`].
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum DecodeLoopError<E> {
     /// SSE framing or limit violation returned by the decoder.
     Decode(GatewayError),
@@ -182,6 +183,7 @@ pub(crate) struct BoundedSse {
 impl BoundedSse {
     /// Creates a bounded SSE decoder with the given line and frame byte caps
     /// and [`DEFAULT_MAX_SSE_DATA_LINES`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(max_line_bytes: usize, max_frame_bytes: usize) -> Self {
         Self::with_data_line_limit(max_line_bytes, max_frame_bytes, DEFAULT_MAX_SSE_DATA_LINES)
     }
@@ -247,6 +249,7 @@ impl BoundedSse {
     /// Incrementally decodes `chunk` in bounded UTF-8 slices, invoking
     /// `on_frame` for each completed frame as soon as it is ready. Stops
     /// immediately without decoding remaining bytes if `on_frame` returns `Err`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn push_chunk_with<F, E>(
         &mut self,
         chunk: &[u8],
@@ -274,6 +277,7 @@ impl BoundedSse {
     }
 
     /// Feeds raw transport bytes into the decoder and returns completed frames.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn push_chunk(&mut self, chunk: &[u8]) -> Result<Vec<SseFrame>, GatewayError> {
         let mut frames = Vec::new();
         match self.push_chunk_with::<_, std::convert::Infallible>(chunk, |frame| {
@@ -411,6 +415,7 @@ impl BoundedSse {
 }
 
 /// Copies `body` into an owned buffer when its byte length does not exceed `cap`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn bounded_body(body: &[u8], cap: usize) -> Result<Vec<u8>, GatewayError> {
     if body.len() > cap {
         return Err(GatewayError::protocol(&format!(

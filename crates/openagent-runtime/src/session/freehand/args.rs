@@ -2,7 +2,94 @@
 
 use openagent_protocol::SubagentMode;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Borrowed tool-call descriptor validated atomically before batch dispatch.
+pub(super) struct BatchToolCallRef<'a> {
+    pub(super) id: &'a str,
+    pub(super) name: &'a str,
+    pub(super) arguments: &'a str,
+    pub(super) raw_arguments: Option<&'a str>,
+}
+
+/// Failure category returned by [`validate_tool_batch`].
+pub(super) enum BatchValidationError {
+    /// Slot overflow, empty/whitespace/duplicate ID, or empty/whitespace tool name.
+    /// These batches cannot safely be persisted as `assistant.tool_calls`.
+    Structural(String),
+    /// All IDs and names are valid and unique, but at least one slot has malformed or
+    /// non-object JSON arguments (or preserved `raw_arguments`).
+    Arguments { bad_slot: usize, error: String },
+}
+
+/// Performs two-pass atomic pre-dispatch validation across an entire tool-call batch.
+///
+/// Pass 1 rejects slot overflow, empty/whitespace IDs, duplicate IDs, and empty/whitespace tool
+/// names. Pass 2 verifies every slot has no preserved `raw_arguments` and parses strictly as a
+/// JSON object. On success, returns parsed argument maps aligned 1:1 with `calls`.
+pub(super) fn validate_tool_batch(
+    calls: &[BatchToolCallRef<'_>],
+    max_slots: usize,
+) -> Result<Vec<BTreeMap<String, Value>>, BatchValidationError> {
+    if calls.len() > max_slots {
+        return Err(BatchValidationError::Structural(format!(
+            "Tool batch rejected: {} tool calls exceeds maximum of {max_slots} slots.",
+            calls.len()
+        )));
+    }
+    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    for (idx, call) in calls.iter().enumerate() {
+        let id = call.id.trim();
+        if id.is_empty() {
+            return Err(BatchValidationError::Structural(format!(
+                "Tool batch rejected: tool call slot {idx} has an empty or whitespace-only id."
+            )));
+        }
+        if !seen_ids.insert(id) {
+            return Err(BatchValidationError::Structural(format!(
+                "Tool batch rejected: duplicate tool call id `{id}` at slot {idx}."
+            )));
+        }
+        if call.name.trim().is_empty() {
+            return Err(BatchValidationError::Structural(format!(
+                "Tool batch rejected: tool call slot {idx} (`{id}`) has an empty tool name."
+            )));
+        }
+    }
+    let mut parsed_args = Vec::with_capacity(calls.len());
+    for (idx, call) in calls.iter().enumerate() {
+        if call.raw_arguments.is_some() {
+            return Err(BatchValidationError::Arguments {
+                bad_slot: idx,
+                error: format!(
+                    "Invalid arguments for tool `{}`: raw malformed arguments cannot be executed.",
+                    call.name
+                ),
+            });
+        }
+        match crate::gateway::decoder::parse_tool_args_strict(call.arguments, true) {
+            crate::gateway::ToolCallArguments::Parsed(Value::Object(map)) => {
+                parsed_args.push(map.into_iter().collect());
+            }
+            crate::gateway::ToolCallArguments::InvalidRaw { error, .. } => {
+                return Err(BatchValidationError::Arguments {
+                    bad_slot: idx,
+                    error: format!("Invalid arguments for tool `{}`: {error}.", call.name),
+                });
+            }
+            crate::gateway::ToolCallArguments::Parsed(_) => {
+                return Err(BatchValidationError::Arguments {
+                    bad_slot: idx,
+                    error: format!(
+                        "Invalid arguments for tool `{}`: expected a valid JSON object.",
+                        call.name
+                    ),
+                });
+            }
+        }
+    }
+    Ok(parsed_args)
+}
 
 /// Resolves the optional bash timeout argument with default and `1..=86_400` clamping.
 // Values are clamped to `1..=86_400` before casting to `u64`, preventing sign loss.

@@ -327,3 +327,106 @@ fn telemetry_crash_report_uses_registered_schema_and_recovery_txns() -> Result<(
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn imp30_prune_diagnostics_and_crash_ignore_non_log_files_and_symlinks() -> Result<(), String> {
+    let dir = temp_dir("imp30-filter")?;
+    let log_dir = dir.join(LOG_DIR_NAME);
+    std::fs::create_dir_all(&log_dir).map_err(|err| err.to_string())?;
+    let non_log = log_dir.join("notes.txt");
+    let valid_log = log_dir.join("openagent.log.2026-12-21");
+    let outside_secret = dir.join("outside-secret.txt");
+    std::fs::write(&non_log, vec![b'n'; 1024]).map_err(|err| err.to_string())?;
+    std::fs::write(&valid_log, b"valid log line\n").map_err(|err| err.to_string())?;
+    std::fs::write(&outside_secret, b"OUTSIDE_CANARY_999\n").map_err(|err| err.to_string())?;
+
+    let symlink_path = log_dir.join("openagent.log.link");
+    #[cfg(unix)]
+    let symlink_created = std::os::unix::fs::symlink(&outside_secret, &symlink_path).is_ok();
+    #[cfg(windows)]
+    let symlink_created =
+        std::os::windows::fs::symlink_file(&outside_secret, &symlink_path).is_ok();
+
+    let bundle = export_diagnostics(&dir, &DiagnosticsInput::new("2.0.0", 1))?;
+    assert!(
+        !bundle.join("logs").join("notes.txt").exists(),
+        "non-log file must not be copied into diagnostics bundle"
+    );
+    if symlink_created {
+        assert!(
+            !bundle.join("logs").join("openagent.log.link").exists(),
+            "symlink must not be copied into diagnostics bundle"
+        );
+    }
+
+    let newest = crash::newest_log_file(&log_dir);
+    assert_eq!(
+        newest.as_deref(),
+        Some(valid_log.as_path()),
+        "newest_log_file must ignore non-log files and symlinks"
+    );
+
+    let report = prune_log_dir(
+        &log_dir,
+        std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+        std::time::Duration::from_secs(1),
+        0,
+    )?;
+    assert!(
+        non_log.exists(),
+        "prune_log_dir must never delete non-log files"
+    );
+    assert!(
+        !valid_log.exists(),
+        "prune_log_dir should delete expired openagent.log.* file"
+    );
+    assert!(outside_secret.exists(), "symlink target must remain intact");
+    assert_eq!(report.deleted_files, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn imp30_diagnostics_tail_cut_drops_partial_leading_line_and_caps_post_redaction()
+-> Result<(), String> {
+    let dir = temp_dir("imp30-tail")?;
+    let log_dir = dir.join(LOG_DIR_NAME);
+    std::fs::create_dir_all(&log_dir).map_err(|err| err.to_string())?;
+    let log_name = "openagent.log.boundary";
+    let limit = usize::try_from(MAX_DIAGNOSTICS_LOG_FILE_BYTES)
+        .map_err(|err| format!("log limit does not fit usize: {err}"))?;
+
+    // Place a line whose secret starts just before the tail-cut offset so naive
+    // tail slicing leaves a raw suffix fragment (e.g. `BoundarySecretTail9999`).
+    let secret_tail = "BoundarySecretTail9999";
+    let full_secret = format!("sk-or-v1-{secret_tail}");
+    let prefix_len = 256usize;
+    let tail_line = format!("prefix {full_secret} suffix\n");
+    let safe_after = "clean trailing line\n";
+    let mut content = vec![b'x'; prefix_len];
+    content.extend_from_slice(tail_line.as_bytes());
+    let pad_len = limit
+        .saturating_sub(safe_after.len())
+        .saturating_sub(secret_tail.len() + 10);
+    content.extend(std::iter::repeat_n(b'y', pad_len));
+    content.push(b'\n');
+    content.extend_from_slice(safe_after.as_bytes());
+    std::fs::write(log_dir.join(log_name), &content).map_err(|err| err.to_string())?;
+
+    let bundle = export_diagnostics(&dir, &DiagnosticsInput::new("2.0.0", 1))?;
+    let copied = std::fs::read_to_string(bundle.join("logs").join(log_name))
+        .map_err(|err| err.to_string())?;
+    assert!(
+        !copied.contains(secret_tail),
+        "partial leading line after tail cut leaked secret tail fragment"
+    );
+    assert!(
+        copied.len() <= limit,
+        "copied log exceeded post-redaction byte budget: {} > {limit}",
+        copied.len()
+    );
+    assert!(copied.contains(safe_after));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

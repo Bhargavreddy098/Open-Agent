@@ -84,9 +84,15 @@ fn attempt_retry_policy_flags() -> Result<(), SqliteError> {
     let outcome = db
         .attempt_by_id("outcome")?
         .ok_or_else(|| test_failure("missing outcome attempt"))?;
-    assert!(safe.allows_automatic_retry(false));
+    let prep = attempt("prep", "run-r", RetryClass::NonIdempotent, 100);
+    assert!(prep.allows_automatic_retry(false));
+    let mut pre_fail = attempt("pre-fail", "run-r", RetryClass::NonIdempotent, 100);
+    pre_fail.state = AttemptState::FailedPreDispatch;
+    assert!(pre_fail.allows_automatic_retry(false));
+    assert!(!safe.allows_automatic_retry(true));
+    assert!(!safe.allows_automatic_retry(false));
     assert!(!idem.allows_automatic_retry(false));
-    assert!(idem.allows_automatic_retry(true));
+    assert!(!idem.allows_automatic_retry(true));
     assert!(!nonidem.allows_automatic_retry(true));
     assert!(!unknown.allows_automatic_retry(true));
     assert!(!outcome.allows_automatic_retry(true));
@@ -299,7 +305,7 @@ fn recovery_commit_is_atomic_with_domain_update() -> Result<(), SqliteError> {
     let failed =
         db.commit_with_recovery_transaction("txn-1", RecoveryTxnState::FilesApplied, 200, |tx| {
             tx.execute(
-                "UPDATE attempt_records SET state = 'dispatched', updated_at = 200 \
+                "UPDATE attempt_records SET state = 'dispatched', dispatch_count = 1, updated_at = 200 \
                  WHERE attempt_id = 'attempt-1'",
                 [],
             )?;
@@ -320,7 +326,7 @@ fn recovery_commit_is_atomic_with_domain_update() -> Result<(), SqliteError> {
     );
     db.commit_with_recovery_transaction("txn-1", RecoveryTxnState::FilesApplied, 210, |tx| {
         tx.execute(
-            "UPDATE attempt_records SET state = 'dispatched', updated_at = 210 \
+            "UPDATE attempt_records SET state = 'dispatched', dispatch_count = 1, updated_at = 210 \
                  WHERE attempt_id = 'attempt-1'",
             [],
         )?;

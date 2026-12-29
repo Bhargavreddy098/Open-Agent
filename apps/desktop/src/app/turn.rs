@@ -3,29 +3,132 @@
 use super::catalog::resolve_provider_for_model;
 use super::{MAX_ATTACH_BYTES, OpenAgentShell};
 use gpui_kit::Context;
-use openagent_protocol::policy::PolicyGeneration;
 use openagent_protocol::{
-    AgentExecutionState, ChatMessage, MessageId, MessageRole, ModelCapabilities, PermissionMode,
-    SettingsSection,
+    ChatMessage, MessageId, MessageRole, ModelCapabilities, PermissionMode, SettingsSection,
 };
-use openagent_runtime::{FreehandTurnConfig, HostShellExecutor, new_id, now_ms, run_freehand_turn};
+use openagent_runtime::{
+    AgentEvent, CancelHandle, ExecutionMode, FreehandTurnConfig, GatewayRuntimeHandle,
+    HostShellExecutor, MAX_BRIDGE_BYTES, MAX_CONTROL_ITEMS, PushOutcome, RunEnvelope,
+    RunEventBridge, TerminalEvent, new_id, now_ms, redact_secrets, run_freehand_turn,
+};
+use std::any::Any;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
+
+pub(super) fn format_worker_panic(payload: &(dyn Any + Send)) -> String {
+    let raw = if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_owned()
+    };
+    format!("Agent worker panicked: {}", redact_secrets(&raw))
+}
+
+pub(super) fn run_worker_with_catch_unwind<F>(
+    bridge: &RunEventBridge,
+    env: &RunEnvelope<()>,
+    cancel: &CancelHandle,
+    worker_done_tx: &Sender<()>,
+    work: F,
+) where
+    F: FnOnce(&Sender<AgentEvent>) + Send,
+{
+    struct WorkerDoneGuard<'a>(&'a Sender<()>);
+    impl Drop for WorkerDoneGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let _done_guard = WorkerDoneGuard(worker_done_tx);
+    let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|s| {
+            let (local_tx, local_rx) = mpsc::channel();
+            let handle = s.spawn(move || {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(&local_tx);
+                }));
+                drop(local_tx);
+                res
+            });
+            for ev in local_rx {
+                if bridge.send_agent_event_outcome(env, ev) == PushOutcome::ClosedOrCancelled {
+                    break;
+                }
+            }
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(payload)) | Err(payload) => {
+                    cancel.cancel_no_unwind();
+                    let message = format_worker_panic(&*payload);
+                    let _ =
+                        bridge.push_terminal(env.with_payload(TerminalEvent::Failed { message }));
+                }
+            }
+        });
+    }));
+    if let Err(payload) = outer {
+        cancel.cancel_no_unwind();
+        let message = format_worker_panic(&*payload);
+        let _ = bridge.push_terminal(env.with_payload(TerminalEvent::Failed { message }));
+    }
+    bridge.close();
+}
+
+/// Strict `(provider_id, model_id)` catalog lookup with no cross-provider fallback.
+pub(super) fn lookup_model_for_provider<'a>(
+    models: &'a [openagent_protocol::ModelConfig],
+    provider_id: &openagent_protocol::ProviderId,
+    model_id: &str,
+) -> Option<&'a openagent_protocol::ModelConfig> {
+    models
+        .iter()
+        .find(|m| &m.provider_id == provider_id && m.id == model_id)
+}
+
+/// Wire reasoning effort depends strictly on model capability, never the UI `stream_reasoning` toggle.
+pub(super) const fn resolve_reasoning_effort(
+    capabilities: &ModelCapabilities,
+    active_effort: openagent_protocol::EffortLevel,
+) -> Option<openagent_protocol::EffortLevel> {
+    if capabilities.reasoning {
+        Some(active_effort)
+    } else {
+        None
+    }
+}
+
+/// Resolves replay provenance `connection_id`, returning `None` for legacy or
+/// blank records without falling back to mutable `provider.id` (`P1`, IMP-3).
+pub(super) fn resolve_provider_connection_id(
+    provider: &openagent_protocol::ProviderConnection,
+) -> Option<String> {
+    provider
+        .connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
 
 impl OpenAgentShell {
     pub(super) fn send_prompt(&mut self, raw_prompt: String, cx: &mut Context<Self>) {
-        if self.streaming {
+        if let Err(msg) = self.run_coord.check_session_action_allowed() {
+            self.report_notice(msg, cx);
             return;
         }
-        let session_id = self.ensure_active_session(&raw_prompt, cx);
-
-        // Expand attached text file contents and surface skipped attachments explicitly.
-        let mut enriched_prompt = raw_prompt.clone();
-        let mut skipped_notes = Vec::new();
+        if self.run_coord.streaming {
+            return;
+        }
+        if let Some(reason) = self.sqlite_mutating_blocked.clone() {
+            self.report_store_error(reason, cx);
+            return;
+        }
         let attached_paths: Vec<PathBuf> = self
             .chat
             .read(cx)
@@ -33,37 +136,43 @@ impl OpenAgentShell {
             .iter()
             .map(|f| f.path().clone())
             .collect();
-        for path in attached_paths {
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.len() > MAX_ATTACH_BYTES => {
-                    skipped_notes.push(format!(
-                        "Skipped attachment `{}` ({} bytes exceeds {} byte limit).",
-                        path.display(),
-                        meta.len(),
-                        MAX_ATTACH_BYTES
-                    ));
-                }
-                Ok(_) => match std::fs::read_to_string(&path) {
-                    Ok(text) => {
-                        let _ = write!(
-                            enriched_prompt,
-                            "\n\n--- File: {} ---\n{}\n--- End File ---",
-                            path.display(),
-                            text
-                        );
-                    }
-                    Err(_) => {
-                        skipped_notes.push(format!(
-                            "Skipped attachment `{}` (binary or non-UTF-8 file).",
-                            path.display()
-                        ));
-                    }
-                },
-                Err(err) => {
-                    skipped_notes.push(format!("Skipped attachment `{}` ({err}).", path.display()));
-                }
-            }
+        if attached_paths.is_empty() {
+            self.dispatch_prompt(raw_prompt.clone(), raw_prompt, &[], cx);
+            return;
         }
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let prompt_bg = raw_prompt.clone();
+            let (enriched_prompt, skipped_notes) = cx
+                .background_executor()
+                .spawn(async move { read_prompt_attachments(prompt_bg, attached_paths) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.dispatch_prompt(raw_prompt, enriched_prompt, &skipped_notes, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn dispatch_prompt(
+        &mut self,
+        raw_prompt: String,
+        enriched_prompt: String,
+        skipped_notes: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(msg) = self.run_coord.check_session_action_allowed() {
+            self.report_notice(msg, cx);
+            return;
+        }
+        if self.run_coord.streaming {
+            return;
+        }
+        if let Some(reason) = self.sqlite_mutating_blocked.clone() {
+            self.report_store_error(reason, cx);
+            return;
+        }
+        let session_id = self.ensure_active_session(&raw_prompt, cx);
 
         let user_msg = ChatMessage {
             id: MessageId::new(new_id("msg")),
@@ -185,14 +294,8 @@ impl OpenAgentShell {
         let workspace_path = self.active_workspace_dir();
         let gw_settings = self.store.data().settings.gateway.clone();
         let max_retries = gw_settings.max_retries;
-        let active_model_cfg = self
-            .store
-            .data()
-            .models
-            .iter()
-            .find(|m| m.provider_id == provider.id && m.id == model)
-            .or_else(|| self.store.data().models.iter().find(|m| m.id == model))
-            .cloned();
+        let active_model_cfg =
+            lookup_model_for_provider(&self.store.data().models, &provider.id, &model).cloned();
         let active_capabilities = active_model_cfg.as_ref().map_or_else(
             || ModelCapabilities::conservative_for(provider.api_kind, &model),
             |m| m.capabilities,
@@ -256,6 +359,8 @@ impl OpenAgentShell {
                                 ),
                             },
                             api_key: f_key,
+                            source_kind: fp.effective_source_kind(),
+                            connection_id: resolve_provider_connection_id(fp),
                             pricing: fm.and_then(|m| m.pricing),
                         },
                     )
@@ -267,14 +372,11 @@ impl OpenAgentShell {
             .and_then(|sid| self.store.data().sessions.iter().find(|s| &s.id == sid))
             .map_or(self.store.data().settings.default_effort, |s| s.effort);
         let mut freehand_config = self.store.data().settings.freehand.clone();
-        if active_capabilities.reasoning && gw_settings.stream_reasoning {
-            freehand_config.reasoning_effort = Some(active_effort);
-        } else {
-            freehand_config.reasoning_effort = None;
-        }
+        freehand_config.reasoning_effort =
+            resolve_reasoning_effort(&active_capabilities, active_effort);
         let gateway_exec_cfg = openagent_runtime::gateway::transport::GatewayExecutionConfig {
             provider_id: provider.id.clone(),
-            connection_id: Some(provider.id.as_str().to_owned()),
+            connection_id: resolve_provider_connection_id(&provider),
             api_kind: provider.api_kind,
             provider_preset: provider.provider_preset.clone(),
             capabilities: active_capabilities,
@@ -317,19 +419,15 @@ impl OpenAgentShell {
                 return;
             }
         };
-        if let Err(err) = std::fs::create_dir_all(&session_dir) {
-            self.push_transcript_error(
-                &session_id,
-                format!("Failed to create FREEHAND session directory: {err}"),
-                cx,
-            );
-            return;
-        }
         let permission_mode = self.chat.read(cx).permission_mode();
         let bypass_enabled = self.store.data().settings.bypass_enabled
             || matches!(permission_mode, PermissionMode::Bypass);
         let memory_context = self.build_memory_context(Some(&ws_root));
-        let workspace_instructions = Self::build_workspace_instructions(Some(&ws_root));
+        let workspace_instructions = self
+            .cached_workspace_instructions
+            .as_ref()
+            .and_then(|(cached_root, text)| (cached_root == &ws_root).then_some(text.clone()))
+            .flatten();
         let initial_session_usage = self
             .store
             .data()
@@ -342,16 +440,28 @@ impl OpenAgentShell {
             self.resolve_context_window_limit(Some(provider.id.as_str()), &model);
         let data_dir = self.store.data_dir().to_path_buf();
 
-        let (event_tx, event_rx) = mpsc::channel();
         let (perm_tx, perm_rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_worker = Arc::clone(&cancel);
+        let (worker_done_tx, worker_done_rx) = mpsc::channel();
+        let cancel = CancelHandle::new();
+        let cancel_worker = cancel.clone();
+        let run_id = new_id("run");
+        let pinned_gen = self.run_coord.policy_epoch.live_generation();
+        let bridge = Arc::new(RunEventBridge::with_limits(
+            self.run_coord.bridge_budget.clone(),
+            MAX_CONTROL_ITEMS,
+            MAX_BRIDGE_BYTES,
+            Some(cancel.observer()),
+        ));
 
-        self.streaming = true;
-        self.execution_state = AgentExecutionState::Preparing;
-        self.cancel_flag = Some(cancel);
-        self.permission_tx = Some(perm_tx);
-        self.pending_permission_generation = None;
+        self.run_coord.start_run(
+            session_id.clone(),
+            run_id.clone(),
+            pinned_gen.value(),
+            cancel,
+            perm_tx,
+            worker_done_rx,
+        );
+        self.run_coord.set_active_bridge(Arc::clone(&bridge));
         self.sync_views(cx);
 
         let executor = HostShellExecutor::new(
@@ -367,7 +477,11 @@ impl OpenAgentShell {
             .flatten()
             .cloned()
             .unwrap_or_default();
-        let config = FreehandTurnConfig {
+        let execution_mode = self
+            .gateway_handle
+            .as_ref()
+            .map_or_else(ExecutionMode::default, GatewayRuntimeHandle::execution_mode);
+        let mut config = FreehandTurnConfig {
             session_id: session_id.clone(),
             workspace_root: ws_root,
             base_url,
@@ -379,7 +493,7 @@ impl OpenAgentShell {
             bypass_enabled,
             persistent_rules: self.store.data().allow_rules.clone(),
             deny_rules: self.store.data().deny_rules.clone(),
-            session_allowed: self.session_allowed_tools.clone(),
+            session_allowed: self.run_coord.session_allowed_tools.clone(),
             workspace_trust,
             freehand: freehand_config,
             session_dir: Some(session_dir),
@@ -388,70 +502,116 @@ impl OpenAgentShell {
             memory_context,
             workspace_instructions,
             initial_session_usage,
-            run_id: Some(new_id("run")),
+            run_id: Some(run_id.clone()),
             context_window_limit,
             data_dir: Some(data_dir),
-            pinned_policy_generation: Some(PolicyGeneration::new(
-                self.live_policy_generation.load(Ordering::Relaxed),
-            )),
-            live_policy_generation: Some(Arc::clone(&self.live_policy_generation)),
+            pinned_policy_generation: Some(pinned_gen),
+            live_policy_generation: Some(Arc::clone(&self.run_coord.live_policy_generation)),
             extensions: Some(self.build_freehand_extensions()),
             sqlite_store: self.sqlite_store.clone(),
             boot_id: Some(self.boot_id.clone()),
             gateway: Some(gateway_exec_cfg),
+            gateway_handle: (execution_mode == ExecutionMode::Unified)
+                .then(|| self.gateway_handle.clone())
+                .flatten(),
+            policy_epoch: Some(self.run_coord.policy_epoch.clone()),
+            execution_mode,
         };
+        let bridge_worker = Arc::clone(&bridge);
+        let cancel_for_unwind = cancel_worker.clone();
+        let env_worker =
+            RunEnvelope::new(session_id.as_str(), run_id.clone(), pinned_gen.value(), ());
         std::thread::spawn(move || {
-            run_freehand_turn(&config, &executor, &event_tx, &perm_rx, &cancel_worker);
+            run_worker_with_catch_unwind(
+                &bridge_worker,
+                &env_worker,
+                &cancel_for_unwind,
+                &worker_done_tx,
+                move |event_tx| {
+                    if let Some(dir) = config.session_dir.as_ref()
+                        && let Err(err) = std::fs::create_dir_all(dir)
+                    {
+                        let _ = event_tx.send(AgentEvent::Finished {
+                            ok: false,
+                            error: Some(format!(
+                                "Failed to create FREEHAND session directory: {err}"
+                            )),
+                            session_allowed: std::collections::BTreeSet::new(),
+                            new_permanent_rules: Vec::new(),
+                            run_usage: openagent_protocol::RunUsage::default(),
+                        });
+                        return;
+                    }
+                    config.workspace_instructions =
+                        Self::build_workspace_instructions(Some(&config.workspace_root));
+                    run_freehand_turn(&config, &executor, event_tx, &perm_rx, &cancel_worker);
+                },
+            );
         });
 
+        let bridge_ui = Arc::clone(&bridge);
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                let mut drained = Vec::new();
-                let mut disconnected = false;
-                loop {
-                    match event_rx.try_recv() {
-                        Ok(ev) => drained.push(ev),
-                        Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
-                        }
-                    }
+                let batch = bridge_ui.drain();
+                if batch.items.is_empty()
+                    && batch.approval.is_none()
+                    && batch.terminal.is_none()
+                    && !batch.closed
+                {
+                    continue;
                 }
                 let mut done = false;
-                if !drained.is_empty() || disconnected {
-                    let updated = weak.update(cx, |this, cx| {
-                        for ev in drained {
-                            if this.apply_agent_event(&session_id, ev, cx) {
-                                done = true;
-                            }
-                        }
-                        if disconnected && !done {
-                            if this.active_session_id.as_ref() == Some(&session_id) {
-                                this.streaming = false;
-                                this.cancel_flag = None;
-                                this.permission_tx = None;
-                                this.pending_permission_generation = None;
-                                this.chat
-                                    .update(cx, |c, cx| c.set_pending_permission(None, cx));
-                            }
-                            done = true;
-                        }
-                        this.sync_views(cx);
-                    });
-                    if updated.is_err() {
-                        break;
-                    }
-                }
-                if done {
+                let updated = weak.update(cx, |this, cx| {
+                    done = this.apply_bridge_batch(&session_id, &run_id, batch, cx);
+                });
+                if updated.is_err() || done {
                     break;
                 }
             }
         })
         .detach();
     }
+}
+
+fn read_prompt_attachments(
+    mut enriched_prompt: String,
+    attached_paths: Vec<PathBuf>,
+) -> (String, Vec<String>) {
+    let mut skipped_notes = Vec::new();
+    for path in attached_paths {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > MAX_ATTACH_BYTES => {
+                skipped_notes.push(format!(
+                    "Skipped attachment `{}` ({} bytes exceeds {} byte limit).",
+                    path.display(),
+                    meta.len(),
+                    MAX_ATTACH_BYTES
+                ));
+            }
+            Ok(_) => match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let _ = write!(
+                        enriched_prompt,
+                        "\n\n--- File: {} ---\n{}\n--- End File ---",
+                        path.display(),
+                        text
+                    );
+                }
+                Err(_) => {
+                    skipped_notes.push(format!(
+                        "Skipped attachment `{}` (binary or non-UTF-8 file).",
+                        path.display()
+                    ));
+                }
+            },
+            Err(err) => {
+                skipped_notes.push(format!("Skipped attachment `{}` ({err}).", path.display()));
+            }
+        }
+    }
+    (enriched_prompt, skipped_notes)
 }

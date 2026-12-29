@@ -1,9 +1,6 @@
-//! Streaming presentation helpers: layout-stable live status lane, quiet
-//! assistant action bar, interrupted vs failed response styling, calm notice
-//! callouts, and row-reveal animation gating.
-//!
-//! Adapts pinned `OpenCode` patterns (`turn_errors.rs`, `working.rs`,
-//! `run_state.rs`, `compaction.rs`, `cli-rs/.../messages/errors.rs`).
+//! Streaming presentation helpers: layout-stable live status lane, quiet assistant
+//! action bar, interrupted vs failed response styling, calm notice callouts, and row-reveal gating.
+//! Adapts pinned `OpenCode` patterns (`turn_errors.rs`, `working.rs`, `run_state.rs`, `compaction.rs`).
 
 use super::SendCallback;
 use gpui_kit::assets::IconName;

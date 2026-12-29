@@ -140,15 +140,27 @@ fn golden_conversation_round_trips_losslessly() -> Result<(), String> {
 
 #[test]
 fn provider_switch_omits_incompatible_opaque_and_restores_on_switch_back() -> Result<(), String> {
-    let stored = golden_conversation()?;
+    let mut stored = golden_conversation()?;
+    for msg in &mut stored {
+        for block in &mut msg.blocks {
+            if let ContentBlock::Opaque(ob) = block {
+                ob.connection_id = Some("test-conn".to_owned());
+                ob.model_id = Some("test-model".to_owned());
+            }
+        }
+    }
     let compatibility = ProviderCompatibility::none();
     let openai = ProviderId::from("openai-primary");
     let anthropic = ProviderId::from("anthropic-primary");
 
-    let openai_prepared = prepare_conversation_for_provider(
+    let openai_prepared = prepare_conversation_for_provider_with_provenance(
         &stored,
-        &openai,
-        ApiKind::OpenAiResponses,
+        &TargetProvenance {
+            provider_id: &openai,
+            api_kind: ApiKind::OpenAiResponses,
+            connection_id: Some("test-conn"),
+            model_id: Some("test-model"),
+        },
         &compatibility,
     );
     assert!(openai_prepared.has_omissions());
@@ -179,10 +191,14 @@ fn provider_switch_omits_incompatible_opaque_and_restores_on_switch_back() -> Re
     };
     assert!(find_opaque(stored_tool, "server_tool_use").is_some());
 
-    let anthropic_prepared = prepare_conversation_for_provider(
+    let anthropic_prepared = prepare_conversation_for_provider_with_provenance(
         &stored,
-        &anthropic,
-        ApiKind::AnthropicMessages,
+        &TargetProvenance {
+            provider_id: &anthropic,
+            api_kind: ApiKind::AnthropicMessages,
+            connection_id: Some("test-conn"),
+            model_id: Some("test-model"),
+        },
         &compatibility,
     );
     assert_eq!(anthropic_prepared.omitted.len(), 1);
@@ -214,10 +230,14 @@ fn provider_switch_omits_incompatible_opaque_and_restores_on_switch_back() -> Re
         to_json(&stored_thinking.raw_json)?
     );
 
-    let chat_prepared = prepare_conversation_for_provider(
+    let chat_prepared = prepare_conversation_for_provider_with_provenance(
         &stored,
-        &openai,
-        ApiKind::OpenAiChatCompletions,
+        &TargetProvenance {
+            provider_id: &openai,
+            api_kind: ApiKind::OpenAiChatCompletions,
+            connection_id: Some("test-conn"),
+            model_id: Some("test-model"),
+        },
         &compatibility,
     );
     assert_eq!(chat_prepared.omitted.len(), 4);
@@ -245,7 +265,16 @@ fn provider_switch_omits_incompatible_opaque_and_restores_on_switch_back() -> Re
         &proxy,
         ApiKind::OpenAiResponses
     ));
-    let proxy_prepared = declared.prepare_conversation(&stored, &proxy, ApiKind::OpenAiResponses);
+    let proxy_prepared = prepare_conversation_for_provider_with_provenance(
+        &stored,
+        &TargetProvenance {
+            provider_id: &proxy,
+            api_kind: ApiKind::OpenAiResponses,
+            connection_id: Some("test-conn"),
+            model_id: Some("test-model"),
+        },
+        &declared,
+    );
     assert_eq!(proxy_prepared.omitted.len(), 1);
     let Some(proxy_assistant) = proxy_prepared.messages.get(1) else {
         return Err("missing proxy assistant message".to_owned());
@@ -256,5 +285,63 @@ fn provider_switch_omits_incompatible_opaque_and_restores_on_switch_back() -> Re
         return Err("missing proxy tool message".to_owned());
     };
     assert!(find_opaque(proxy_tool, "server_tool_use").is_some());
+    Ok(())
+}
+
+#[test]
+fn refusal_block_roundtrips_and_validates() -> Result<(), String> {
+    let mut block = RefusalBlock::new("I cannot comply with that request.");
+    block
+        .extra
+        .insert("reasonCode".to_owned(), serde_json::json!("safety"));
+    block.validate().map_err(|error| error.to_string())?;
+
+    let wrapped = ContentBlock::Refusal(block.clone());
+    let encoded = to_json(&wrapped)?;
+    let encoded_value: Value = from_json(&encoded)?;
+    assert_eq!(
+        encoded_value.get("type").and_then(Value::as_str),
+        Some("refusal")
+    );
+    assert_eq!(
+        encoded_value.get("refusal").and_then(Value::as_str),
+        Some("I cannot comply with that request.")
+    );
+    assert_eq!(
+        encoded_value.get("reasonCode").and_then(Value::as_str),
+        Some("safety")
+    );
+
+    let reparsed: ContentBlock = from_json(&encoded)?;
+    assert_eq!(reparsed, wrapped);
+
+    assert_eq!(
+        ContentBlock::Refusal(RefusalBlock::new("")).validate(),
+        Err(BlockValidationError::EmptyRefusal)
+    );
+    assert_eq!(
+        ContentBlock::Refusal(RefusalBlock::new("   \t\n")).validate(),
+        Err(BlockValidationError::EmptyRefusal)
+    );
+
+    let mut bad_extra = std::collections::BTreeMap::new();
+    bad_extra.insert("refusal".to_owned(), serde_json::json!("conflict"));
+    let conflict = RefusalBlock {
+        refusal: "primary".to_owned(),
+        extra: bad_extra,
+    };
+    assert!(matches!(
+        conflict.validate(),
+        Err(BlockValidationError::MetadataConflict {
+            field: "refusal",
+            ..
+        })
+    ));
+
+    let dup_key = r#"{"refusal":"first","refusal":"second"}"#;
+    assert!(serde_json::from_str::<RefusalBlock>(dup_key).is_err());
+
+    let dup_extra = r#"{"refusal":"ok","meta":1,"meta":2}"#;
+    assert!(serde_json::from_str::<RefusalBlock>(dup_extra).is_err());
     Ok(())
 }

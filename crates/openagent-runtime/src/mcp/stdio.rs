@@ -1,57 +1,37 @@
-//! Stdio MCP child session management and JSON-RPC framing (line-delimited and
-//! `Content-Length`).
+//! Stdio MCP child session management and bounded JSON-RPC framing
+//! (line-delimited and ASCII case-insensitive `Content-Length`).
 
 use super::config::{
     config_fingerprint, effective_timeout, interpolate_env_template, resolve_secret_var,
 };
-use super::{McpCapabilities, PREFERRED_PROTOCOL_VERSION, parse_initialize_capabilities};
-use crate::policy::baseline_host_env_allowlist;
-use crate::process_service::{PipedProcess, ProcessRequest, ProcessService};
-use openagent_protocol::McpServerConfig;
-use openagent_protocol::policy::{
-    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
-    WorkspaceRoot,
+use super::limits::{
+    MAX_MCP_HEADER_LINE_BYTES, MAX_MCP_HEADERS, MAX_MCP_JSON_DEPTH, MAX_MCP_MESSAGE_BYTES,
+    McpResponseBudget, McpResponseReservation, McpRpcError, check_json_depth,
+    parse_content_length_header, parse_header_name_value,
 };
+use super::{McpCapabilities, PREFERRED_PROTOCOL_VERSION, parse_initialize_capabilities};
+use crate::gateway::handle::CancelHandle;
+use crate::policy::{
+    PolicyRequest, UserPolicySettings, baseline_host_env_allowlist, resolve_policy,
+};
+use crate::process_service::{
+    ChildKillHandle, PipedProcess, PipedStdin, PipedStdout, ProcessRequest, ProcessService,
+};
+use crate::session::freehand::policy_gate::PolicyEpochGate;
+use openagent_protocol::policy::{
+    CapabilitySet, NetworkPolicy, PolicyGeneration, WorkspaceRoot, WorkspaceTrust,
+};
+use openagent_protocol::{McpServerConfig, PermissionMode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::process::{ChildStdin, ChildStdout};
+use std::io::{BufReader, Read as _, Write as _};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub(super) enum McpRpcError {
-    /// Failed before any request bytes were written to the child pipe (safe to respawn once).
-    PreWriteTransport(String),
-    /// Failed after request bytes were dispatched (never auto-retry; outcome is unknown).
-    Transport(String),
-    Timeout(String),
-    Remote(String),
-}
-
-impl McpRpcError {
-    pub(super) fn is_retryable(&self) -> bool {
-        matches!(self, Self::PreWriteTransport(_))
-    }
-
-    pub(super) fn is_timeout(&self) -> bool {
-        matches!(self, Self::Timeout(_))
-    }
-
-    pub(super) fn is_transport(&self) -> bool {
-        matches!(self, Self::Transport(_))
-    }
-
-    pub(super) fn message(self) -> String {
-        match self {
-            Self::PreWriteTransport(msg)
-            | Self::Transport(msg)
-            | Self::Timeout(msg)
-            | Self::Remote(msg) => msg,
-        }
-    }
-}
+const READ_CHUNK_BYTES: usize = 8 * 1024;
+const CANCEL_POLL_SLICE: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FramingMode {
@@ -62,8 +42,9 @@ enum FramingMode {
 pub(super) struct McpStdioSession {
     pub(super) fingerprint: String,
     child: PipedProcess,
-    stdin: ChildStdin,
-    rx: Receiver<Result<Value, String>>,
+    kill_handle: ChildKillHandle,
+    stdin: PipedStdin,
+    rx: Receiver<Result<Value, McpRpcError>>,
     framing: FramingMode,
     pub(super) protocol_version: String,
     pub(super) capabilities: McpCapabilities,
@@ -74,16 +55,43 @@ impl McpStdioSession {
     pub(super) fn spawn(
         config: &McpServerConfig,
         secrets: &BTreeMap<String, String>,
-    ) -> Result<Self, String> {
-        let (child, stdin, stdout) = spawn_stdio(config, secrets)?;
-        let (tx, rx) = mpsc::channel();
+        trust: WorkspaceTrust,
+        budget: &McpResponseBudget,
+    ) -> Result<Self, McpRpcError> {
+        Self::spawn_with_policy(
+            config,
+            secrets,
+            trust,
+            PolicyGeneration::initial(),
+            budget,
+            None,
+        )
+    }
+
+    pub(super) fn spawn_with_policy(
+        config: &McpServerConfig,
+        secrets: &BTreeMap<String, String>,
+        trust: WorkspaceTrust,
+        policy_generation: PolicyGeneration,
+        budget: &McpResponseBudget,
+        cancel: Option<&CancelHandle>,
+    ) -> Result<Self, McpRpcError> {
+        if !matches!(trust, WorkspaceTrust::Trusted { .. }) {
+            return Err(McpRpcError::PreWriteConnect {
+                msg: "MCP stdio server blocked: workspace is untrusted.".to_owned(),
+            });
+        }
+        let (child, stdin, stdout) = spawn_stdio(config, secrets, trust, policy_generation)?;
+        let kill_handle = child.kill_handle();
+        let (tx, rx) = mpsc::sync_channel(16);
         let framing_cell = Arc::new(Mutex::new(FramingMode::LineDelimited));
         let framing_reader = Arc::clone(&framing_cell);
+        let reader_budget = budget.clone();
 
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
-                match read_next_message(&mut reader) {
+                match read_next_message(&mut reader, &reader_budget) {
                     Ok(Some((msg, detected))) => {
                         if let Ok(mut guard) = framing_reader.lock() {
                             *guard = detected;
@@ -93,8 +101,9 @@ impl McpStdioSession {
                         }
                     }
                     Ok(None) => {
-                        let _ =
-                            tx.send(Err("MCP server closed stdout before replying.".to_owned()));
+                        let _ = tx.send(Err(McpRpcError::PostWriteTransportClosed {
+                            msg: "MCP server closed stdout before replying.".to_owned(),
+                        }));
                         break;
                     }
                     Err(err) => {
@@ -110,6 +119,7 @@ impl McpStdioSession {
         let mut session = Self {
             fingerprint: config_fingerprint(config, secrets),
             child,
+            kill_handle,
             stdin,
             rx,
             framing: FramingMode::LineDelimited,
@@ -117,7 +127,7 @@ impl McpStdioSession {
             capabilities: McpCapabilities::default(),
             next_id: 1,
         };
-        let init_payload = session.initialize(init_timeout)?;
+        let init_payload = session.initialize(init_timeout, cancel, &framing_cell)?;
         if let Some(result) = init_payload.get("result") {
             session.capabilities = parse_initialize_capabilities(result);
             if let Some(proto) = result
@@ -128,37 +138,49 @@ impl McpStdioSession {
                 proto.clone_into(&mut session.protocol_version);
             }
         }
-        if let Ok(guard) = framing_cell.lock() {
-            session.framing = *guard;
-        }
         Ok(session)
     }
 
-    fn initialize(&mut self, timeout: Duration) -> Result<Value, String> {
+    pub(super) fn kill_handle(&self) -> ChildKillHandle {
+        self.kill_handle.clone()
+    }
+
+    fn initialize(
+        &mut self,
+        timeout: Duration,
+        cancel: Option<&CancelHandle>,
+        framing_cell: &Arc<Mutex<FramingMode>>,
+    ) -> Result<Value, McpRpcError> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        let payload = self
-            .roundtrip(
-                id,
-                "initialize",
-                &json!({
-                    "protocolVersion": PREFERRED_PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": { "name": "openagent", "version": "2.0.0" }
-                }),
-                timeout,
-            )
-            .map_err(McpRpcError::message)?;
-        write_message(
-            &mut self.stdin,
+        let payload = self.roundtrip_checked(
+            id,
+            "initialize",
             &json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/initialized",
-                "params": {}
+                "protocolVersion": PREFERRED_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "openagent", "version": "2.0.0" }
             }),
-            self.framing,
-        )
-        .map_err(McpRpcError::message)?;
+            timeout,
+            PolicyGeneration::initial(),
+            None,
+            cancel,
+            || Ok(()),
+        )?;
+        // Update framing BEFORE sending `notifications/initialized` so Content-Length
+        // stdio servers receive the notification in their detected framing mode.
+        if let Ok(guard) = framing_cell.lock() {
+            self.framing = *guard;
+        }
+        let notify = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        });
+        let encoded = serde_json::to_vec(&notify).map_err(|e| McpRpcError::PreWriteSerialize {
+            msg: format!("MCP serialize error: {e}"),
+        })?;
+        write_message_bytes(&mut self.stdin, &encoded, self.framing)?;
         Ok(payload)
     }
 
@@ -173,61 +195,137 @@ impl McpStdioSession {
         params: &Value,
         timeout: Duration,
     ) -> Result<Value, McpRpcError> {
+        self.roundtrip_checked(
+            id,
+            method,
+            params,
+            timeout,
+            PolicyGeneration::initial(),
+            None,
+            None,
+            || Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn roundtrip_checked(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+        pinned_generation: PolicyGeneration,
+        policy_gate: Option<&PolicyEpochGate>,
+        cancel: Option<&CancelHandle>,
+        on_before_dispatch: impl FnOnce() -> Result<(), McpRpcError>,
+    ) -> Result<Value, McpRpcError> {
         let req = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
         });
-        write_message(&mut self.stdin, &req, self.framing).map_err(|err| match err {
-            McpRpcError::Transport(msg) | McpRpcError::PreWriteTransport(msg) => {
-                McpRpcError::PreWriteTransport(msg)
-            }
-            other => other,
+        let encoded = serde_json::to_vec(&req).map_err(|e| McpRpcError::PreWriteSerialize {
+            msg: format!("MCP serialize error: {e}"),
         })?;
+
+        if cancel.is_some_and(CancelHandle::is_cancelled) {
+            return Err(McpRpcError::Cancelled);
+        }
+
+        // Linearizable revocation check immediately before pipe write (HPC-3).
+        let _policy_ticket = if let Some(gate) = policy_gate {
+            let local_cancel;
+            let cancel_ref = if let Some(c) = cancel {
+                c
+            } else {
+                local_cancel = CancelHandle::new();
+                &local_cancel
+            };
+            let ticket = gate
+                .authorize_and_enter(pinned_generation, cancel_ref)
+                .map_err(|_| McpRpcError::Cancelled)?;
+            Some(ticket)
+        } else {
+            None
+        };
+
+        // Commit T2 Dispatched strictly after connect/serialize/policy checks and
+        // immediately before pipe bytes are written.
+        on_before_dispatch()?;
+
+        write_message_bytes(&mut self.stdin, &encoded, self.framing)?;
         let deadline = Instant::now() + timeout;
         loop {
+            if cancel.is_some_and(CancelHandle::is_cancelled) {
+                self.child.kill_tree();
+                return Err(McpRpcError::Cancelled);
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(McpRpcError::Timeout(format!(
-                    "MCP timed out waiting for response to `{method}` after {} ms.",
-                    timeout.as_millis()
-                )));
-            }
-            match self.rx.recv_timeout(remaining) {
-                Ok(Ok(val)) => {
-                    if val.get("id").and_then(Value::as_u64) == Some(id) {
-                        if let Some(err) = val.get("error") {
-                            return Err(McpRpcError::Remote(format!("MCP error: {err}")));
-                        }
-                        return Ok(val);
-                    }
-                }
-                Ok(Err(err)) => return Err(McpRpcError::Transport(err)),
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(McpRpcError::Timeout(format!(
+                self.child.kill_tree();
+                return Err(McpRpcError::PostWriteTimeout {
+                    msg: format!(
                         "MCP timed out waiting for response to `{method}` after {} ms.",
                         timeout.as_millis()
-                    )));
+                    ),
+                });
+            }
+            let slice = remaining.min(CANCEL_POLL_SLICE);
+            match self.rx.recv_timeout(slice) {
+                Ok(Ok(val)) => {
+                    if is_jsonrpc_notification(&val) {
+                        continue;
+                    }
+                    let Some(resp_id) = val.get("id").and_then(Value::as_u64) else {
+                        return Err(McpRpcError::PostWriteProtocolError {
+                            msg: format!(
+                                "MCP response for `{method}` is missing a valid integer id (expected {id})."
+                            ),
+                        });
+                    };
+                    if resp_id != id {
+                        return Err(McpRpcError::PostWriteProtocolError {
+                            msg: format!(
+                                "MCP response id mismatch for `{method}`: expected {id}, got {resp_id}."
+                            ),
+                        });
+                    }
+                    if let Some(err) = val.get("error") {
+                        let code = err.get("code").and_then(Value::as_i64);
+                        let msg = err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| err.to_string(), str::to_owned);
+                        return Err(McpRpcError::RemoteError { code, msg });
+                    }
+                    return Ok(val);
                 }
+                Ok(Err(err)) => return Err(err),
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(McpRpcError::Transport(
-                        "MCP server stdout reader disconnected.".to_owned(),
-                    ));
+                    return Err(McpRpcError::PostWriteTransportClosed {
+                        msg: "MCP server stdout reader disconnected.".to_owned(),
+                    });
                 }
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn call_tool(
         &mut self,
         tool_name: &str,
         arguments: &Value,
         timeout: Duration,
+        pinned_generation: PolicyGeneration,
+        policy_gate: Option<&PolicyEpochGate>,
+        cancel: Option<&CancelHandle>,
+        on_before_dispatch: impl FnOnce() -> Result<(), McpRpcError>,
     ) -> Result<Value, McpRpcError> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        self.roundtrip(
+        self.roundtrip_checked(
             id,
             "tools/call",
             &json!({
@@ -235,12 +333,15 @@ impl McpStdioSession {
                 "arguments": arguments,
             }),
             timeout,
+            pinned_generation,
+            policy_gate,
+            cancel,
+            on_before_dispatch,
         )
     }
 
     pub(super) fn shutdown(&mut self) {
-        self.child.kill_tree();
-        let _ = self.child.wait();
+        self.child.shutdown();
     }
 }
 
@@ -250,14 +351,22 @@ impl Drop for McpStdioSession {
     }
 }
 
+fn is_jsonrpc_notification(val: &Value) -> bool {
+    val.get("method").is_some() && val.get("id").is_none()
+}
+
 fn spawn_stdio(
     config: &McpServerConfig,
     secrets: &BTreeMap<String, String>,
-) -> Result<(PipedProcess, ChildStdin, ChildStdout), String> {
-    let cwd = std::env::current_dir()
-        .map_err(|e| format!("Failed to determine working directory for MCP server: {e}"))?;
-    let root = WorkspaceRoot::new(&cwd)
-        .map_err(|e| format!("Invalid working directory for MCP server: {e}"))?;
+    trust: WorkspaceTrust,
+    policy_generation: PolicyGeneration,
+) -> Result<(PipedProcess, PipedStdin, PipedStdout), McpRpcError> {
+    let cwd = std::env::current_dir().map_err(|e| McpRpcError::PreWriteConnect {
+        msg: format!("Failed to determine working directory for MCP server: {e}"),
+    })?;
+    let root = WorkspaceRoot::new(&cwd).map_err(|e| McpRpcError::PreWriteConnect {
+        msg: format!("Invalid working directory for MCP server: {e}"),
+    })?;
     let mut extra_env = BTreeMap::new();
     for (k, v) in &config.env {
         extra_env.insert(k.clone(), interpolate_env_template(v, config, secrets));
@@ -267,15 +376,17 @@ fn spawn_stdio(
             extra_env.insert(env_var.trim().to_owned(), val);
         }
     }
-    let policy = EffectivePolicy {
-        generation: PolicyGeneration::initial(),
-        fs_read_roots: vec![root],
-        fs_write_roots: Vec::new(),
+    let mut policy_req =
+        PolicyRequest::new(trust, PermissionMode::Ask, CapabilitySet::host_process());
+    policy_req.user_settings = UserPolicySettings {
+        env_allowlist: baseline_host_env_allowlist(),
         network: NetworkPolicy::Deny,
-        env: baseline_host_env_allowlist(),
-        host_execution: HostExecution::Allowed,
-        sandbox_required: SandboxRequirement::NotRequired,
+        ..UserPolicySettings::default()
     };
+    policy_req.workspace_root = Some(root);
+    let mut policy = resolve_policy(&policy_req);
+    policy.generation = policy_generation;
+
     let request = ProcessRequest {
         program: config.command.trim().to_owned(),
         args: config.args.clone(),
@@ -285,15 +396,22 @@ fn spawn_stdio(
         extra_env,
     };
     let service = ProcessService::new();
-    let mut child = service
-        .spawn_piped(&request, &policy)
-        .map_err(|e| format!("Failed to spawn `{}`: {e}", config.command))?;
+    let mut child =
+        service
+            .spawn_piped(&request, &policy)
+            .map_err(|e| McpRpcError::PreWriteConnect {
+                msg: format!("Failed to spawn `{}`: {e}", config.command),
+            })?;
     let stdin = child
         .take_stdin()
-        .ok_or_else(|| "MCP child stdin unavailable".to_owned())?;
+        .ok_or_else(|| McpRpcError::PreWriteConnect {
+            msg: "MCP child stdin unavailable".to_owned(),
+        })?;
     let stdout = child
         .take_stdout()
-        .ok_or_else(|| "MCP child stdout unavailable".to_owned())?;
+        .ok_or_else(|| McpRpcError::PreWriteConnect {
+            msg: "MCP child stdout unavailable".to_owned(),
+        })?;
     if let Some(mut stderr) = child.take_stderr() {
         thread::spawn(move || {
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
@@ -302,75 +420,234 @@ fn spawn_stdio(
     Ok((child, stdin, stdout))
 }
 
-fn write_message(
-    stdin: &mut ChildStdin,
-    msg: &Value,
+fn write_message_bytes(
+    stdin: &mut PipedStdin,
+    encoded: &[u8],
     framing: FramingMode,
 ) -> Result<(), McpRpcError> {
-    let json = serde_json::to_string(msg)
-        .map_err(|e| McpRpcError::Transport(format!("MCP serialize error: {e}")))?;
     match framing {
         FramingMode::ContentLength => {
-            write!(stdin, "Content-Length: {}\r\n\r\n{json}", json.len())
-                .map_err(|e| McpRpcError::Transport(format!("MCP write error: {e}")))?;
+            write!(stdin, "Content-Length: {}\r\n\r\n", encoded.len()).map_err(|e| {
+                McpRpcError::WritePartialOrFlush {
+                    msg: format!("MCP write error: {e}"),
+                }
+            })?;
+            stdin
+                .write_all(encoded)
+                .map_err(|e| McpRpcError::WritePartialOrFlush {
+                    msg: format!("MCP write error: {e}"),
+                })?;
         }
         FramingMode::LineDelimited => {
-            writeln!(stdin, "{json}")
-                .map_err(|e| McpRpcError::Transport(format!("MCP write error: {e}")))?;
+            stdin
+                .write_all(encoded)
+                .and_then(|()| stdin.write_all(b"\n"))
+                .map_err(|e| McpRpcError::WritePartialOrFlush {
+                    msg: format!("MCP write error: {e}"),
+                })?;
         }
     }
-    stdin
-        .flush()
-        .map_err(|e| McpRpcError::Transport(format!("MCP flush error: {e}")))
+    stdin.flush().map_err(|e| McpRpcError::WritePartialOrFlush {
+        msg: format!("MCP flush error: {e}"),
+    })
+}
+
+fn read_bounded_line<R: std::io::BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    limit_name: &'static str,
+    lease: &mut McpResponseReservation,
+    out: &mut Vec<u8>,
+) -> Result<bool, McpRpcError> {
+    out.clear();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(McpRpcError::PostWriteTransportClosed {
+                    msg: format!("MCP read error: {e}"),
+                });
+            }
+        };
+        if available.is_empty() {
+            return Ok(!out.is_empty());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len().saturating_add(take) > max_bytes {
+                return Err(McpRpcError::ResourceLimitExceeded {
+                    limit: limit_name,
+                    max: max_bytes,
+                    post_write: true,
+                });
+            }
+            lease.try_grow(take, true)?;
+            out.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(true);
+        }
+        let len = available.len();
+        if out.len().saturating_add(len) > max_bytes {
+            return Err(McpRpcError::ResourceLimitExceeded {
+                limit: limit_name,
+                max: max_bytes,
+                post_write: true,
+            });
+        }
+        lease.try_grow(len, true)?;
+        out.extend_from_slice(available);
+        reader.consume(len);
+    }
 }
 
 fn read_next_message(
-    reader: &mut BufReader<ChildStdout>,
-) -> Result<Option<(Value, FramingMode)>, String> {
-    let mut line = String::new();
+    reader: &mut BufReader<PipedStdout>,
+    budget: &McpResponseBudget,
+) -> Result<Option<(Value, FramingMode)>, McpRpcError> {
+    let mut line = Vec::new();
     loop {
-        line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("MCP read error: {e}"))?;
-        if n == 0 {
+        let mut lease = budget.try_reserve(0, true)?;
+        if !read_bounded_line(
+            reader,
+            MAX_MCP_MESSAGE_BYTES,
+            "max_mcp_message_bytes",
+            &mut lease,
+            &mut line,
+        )? {
             return Ok(None);
         }
-        let trimmed = line.trim();
+        let trimmed = trim_ascii_whitespace(&line);
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(rest) = trimmed
-            .strip_prefix("Content-Length:")
-            .or_else(|| trimmed.strip_prefix("content-length:"))
+        if !trimmed.starts_with(b"{")
+            && !trimmed.starts_with(b"[")
+            && let Ok(header_str) = std::str::from_utf8(trimmed)
+            && parse_header_name_value(header_str).is_some()
         {
-            let len: usize = rest
-                .trim()
-                .parse()
-                .map_err(|e| format!("Invalid Content-Length header: {e}"))?;
-            // Drain remaining headers until blank line.
-            loop {
-                line.clear();
-                let h = reader
-                    .read_line(&mut line)
-                    .map_err(|e| format!("MCP header read error: {e}"))?;
-                if h == 0 {
-                    return Ok(None);
-                }
-                if line.trim().is_empty() {
-                    break;
-                }
+            if header_str.len() > MAX_MCP_HEADER_LINE_BYTES {
+                return Err(McpRpcError::ResourceLimitExceeded {
+                    limit: "max_mcp_header_line_bytes",
+                    max: MAX_MCP_HEADER_LINE_BYTES,
+                    post_write: true,
+                });
             }
-            let mut body = vec![0u8; len];
-            reader
-                .read_exact(&mut body)
-                .map_err(|e| format!("MCP framed body read error: {e}"))?;
-            let val = serde_json::from_slice::<Value>(&body)
-                .map_err(|e| format!("Invalid framed JSON-RPC payload: {e}"))?;
-            return Ok(Some((val, FramingMode::ContentLength)));
+            drop(lease);
+            return read_content_length_frame(reader, header_str, budget);
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+
+        check_json_depth(trimmed, MAX_MCP_JSON_DEPTH)?;
+        if let Ok(val) = serde_json::from_slice::<Value>(trimmed) {
             return Ok(Some((val, FramingMode::LineDelimited)));
         }
     }
+}
+
+fn read_content_length_frame(
+    reader: &mut BufReader<PipedStdout>,
+    first_header: &str,
+    budget: &McpResponseBudget,
+) -> Result<Option<(Value, FramingMode)>, McpRpcError> {
+    if first_header.len() > MAX_MCP_HEADER_LINE_BYTES {
+        return Err(McpRpcError::ResourceLimitExceeded {
+            limit: "max_mcp_header_line_bytes",
+            max: MAX_MCP_HEADER_LINE_BYTES,
+            post_write: true,
+        });
+    }
+    let mut header_count: usize = 1;
+    let mut content_length = parse_content_length_header(first_header, MAX_MCP_MESSAGE_BYTES)?;
+    let mut line = Vec::new();
+    loop {
+        let mut header_lease = budget.try_reserve(0, true)?;
+        if !read_bounded_line(
+            reader,
+            MAX_MCP_HEADER_LINE_BYTES,
+            "max_mcp_header_line_bytes",
+            &mut header_lease,
+            &mut line,
+        )? {
+            return Ok(None);
+        }
+        let trimmed = trim_ascii_whitespace(&line);
+        if trimmed.is_empty() {
+            break;
+        }
+        header_count = header_count.saturating_add(1);
+        if header_count > MAX_MCP_HEADERS {
+            return Err(McpRpcError::ResourceLimitExceeded {
+                limit: "max_mcp_headers",
+                max: MAX_MCP_HEADERS,
+                post_write: true,
+            });
+        }
+        let header_str =
+            std::str::from_utf8(trimmed).map_err(|_| McpRpcError::PostWriteProtocolError {
+                msg: "Non-UTF-8 MCP framing header.".to_owned(),
+            })?;
+        if let Some(len) = parse_content_length_header(header_str, MAX_MCP_MESSAGE_BYTES)? {
+            if content_length.is_some() {
+                return Err(McpRpcError::PostWriteProtocolError {
+                    msg: "Duplicate Content-Length header in MCP stdio frame.".to_owned(),
+                });
+            }
+            content_length = Some(len);
+        }
+    }
+
+    let Some(len) = content_length else {
+        return Err(McpRpcError::PostWriteProtocolError {
+            msg: "MCP header frame missing Content-Length.".to_owned(),
+        });
+    };
+    let mut lease = budget.try_reserve(0, true)?;
+    let mut body = Vec::new();
+    let mut limited = reader.take(len as u64);
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    while body.len() < len {
+        let wanted = (len - body.len()).min(chunk.len());
+        match limited.read(&mut chunk[..wanted]) {
+            Ok(0) => {
+                return Err(McpRpcError::PostWriteTransportClosed {
+                    msg: "MCP framed body ended prematurely.".to_owned(),
+                });
+            }
+            Ok(n) => {
+                lease.try_grow(n, true)?;
+                body.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(McpRpcError::PostWriteTransportClosed {
+                    msg: format!("MCP framed body read error: {e}"),
+                });
+            }
+        }
+    }
+    check_json_depth(&body, MAX_MCP_JSON_DEPTH)?;
+    let val = serde_json::from_slice::<Value>(&body).map_err(|e| {
+        McpRpcError::PostWriteProtocolError {
+            msg: format!("Invalid framed JSON-RPC payload: {e}"),
+        }
+    })?;
+    Ok(Some((val, FramingMode::ContentLength)))
+}
+
+fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
+    while let Some(first) = bytes.first() {
+        if first.is_ascii_whitespace() {
+            bytes = &bytes[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(last) = bytes.last() {
+        if last.is_ascii_whitespace() {
+            bytes = &bytes[..bytes.len() - 1];
+        } else {
+            break;
+        }
+    }
+    bytes
 }

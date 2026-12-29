@@ -397,6 +397,7 @@ pub(crate) fn decode_completion_json(
     payload: &Value,
     limits: &DecoderLimits,
     aliases: Option<&ToolAliasMap>,
+    connection_id: Option<&str>,
     id_seed: u64,
 ) -> Result<Vec<NormalizedStreamEvent>, DecodeError> {
     let has_error = payload.get("error").is_some_and(|e| !e.is_null());
@@ -414,7 +415,8 @@ pub(crate) fn decode_completion_json(
                 .to_owned(),
         ));
     }
-    let mut decoder = GeminiStreamDecoder::new(target.clone(), limits.clone(), id_seed);
+    let mut decoder = GeminiStreamDecoder::new(target.clone(), limits.clone(), id_seed)
+        .with_provenance(connection_id.map(str::to_owned));
     if let Some(map) = aliases {
         decoder = decoder.with_tool_aliases(Arc::new(map.clone()));
     }

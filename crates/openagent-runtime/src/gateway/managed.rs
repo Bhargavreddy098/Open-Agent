@@ -5,13 +5,34 @@
 //! are implemented. Activation is strictly opt-in via
 //! `OPENAGENT_MANAGED_GATEWAY_URL`.
 
-use crate::agent::build_client;
-use crate::gateway::discovery::parse_models_payload;
+use crate::agent::{build_client, parse_endpoint_url};
+use crate::gateway::discovery::{parse_models_payload, readiness_endpoint};
+use crate::gateway::handle::CancelHandle;
 use crate::secrets::redact_secrets;
 use openagent_protocol::messages::ApiKind;
-use openagent_protocol::{ModelConfig, ProviderId};
+use openagent_protocol::{ModelConfig, ProviderId, ProviderSourceKind};
 use serde::Deserialize;
 use serde_json::Value;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
+use std::time::Duration;
+
+const MAX_MANAGED_CONTROL_BODY_BYTES: u64 = 64 * 1024;
+
+fn validate_managed_origin(base_url: &str, target_url: &str) -> Result<(), ManagedGatewayError> {
+    let base = parse_endpoint_url(base_url)
+        .map_err(|err| ManagedGatewayError::new(ManagedGatewayErrorKind::InvalidResponse, err))?;
+    let target = parse_endpoint_url(target_url)
+        .map_err(|err| ManagedGatewayError::new(ManagedGatewayErrorKind::InvalidResponse, err))?;
+    if base.origin() != target.origin() {
+        return Err(ManagedGatewayError::new(
+            ManagedGatewayErrorKind::InvalidResponse,
+            "Managed gateway target URL origin does not match configured base URL.",
+        ));
+    }
+    Ok(())
+}
 
 /// Stable provider identifier for the centrally managed gateway.
 pub const MANAGED_PROVIDER_ID: &str = "managed";
@@ -136,6 +157,7 @@ impl ManagedGatewayClient {
         let client = build_client(25)
             .map_err(|err| ManagedGatewayError::new(ManagedGatewayErrorKind::Unavailable, err))?;
         let url = format!("{}/auth/device", self.base_url);
+        validate_managed_origin(&self.base_url, &url)?;
         let response = client
             .post(&url)
             .json(&serde_json::json!({ "deviceId": device_id }))
@@ -149,6 +171,15 @@ impl ManagedGatewayClient {
                     ),
                 )
             })?;
+        if response.status().is_redirection() {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!(
+                    "Managed gateway enrollment rejected redirect HTTP {}.",
+                    response.status()
+                ),
+            ));
+        }
         if !response.status().is_success() {
             return Err(ManagedGatewayError::new(
                 ManagedGatewayErrorKind::Unavailable,
@@ -158,7 +189,14 @@ impl ManagedGatewayClient {
                 ),
             ));
         }
-        let payload: DeviceEnrollment = response.json().map_err(|err| {
+        let body_bytes = read_bounded_managed_bytes(response, MAX_MANAGED_CONTROL_BODY_BYTES)
+            .map_err(|err| {
+                ManagedGatewayError::new(
+                    ManagedGatewayErrorKind::InvalidResponse,
+                    format!("Managed gateway enrollment response read failed: {err}"),
+                )
+            })?;
+        let payload: DeviceEnrollment = serde_json::from_slice(&body_bytes).map_err(|err| {
             ManagedGatewayError::new(
                 ManagedGatewayErrorKind::InvalidResponse,
                 format!("Managed gateway returned an invalid enrollment response: {err}"),
@@ -184,6 +222,7 @@ impl ManagedGatewayClient {
         let client = build_client(25)
             .map_err(|err| ManagedGatewayError::new(ManagedGatewayErrorKind::Unavailable, err))?;
         let url = format!("{}/models", self.base_url);
+        validate_managed_origin(&self.base_url, &url)?;
         let response = client.get(&url).bearer_auth(token).send().map_err(|err| {
             ManagedGatewayError::new(
                 ManagedGatewayErrorKind::Unavailable,
@@ -194,6 +233,12 @@ impl ManagedGatewayClient {
             )
         })?;
         let status = response.status();
+        if status.is_redirection() {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!("Managed model sync rejected redirect HTTP {status}."),
+            ));
+        }
         if status.as_u16() == 401 || status.as_u16() == 403 {
             return Err(ManagedGatewayError::new(
                 ManagedGatewayErrorKind::Unauthorized,
@@ -242,10 +287,15 @@ impl ManagedGatewayClient {
     ///
     /// Returns an error when the backend is unreachable or the token is rejected.
     pub fn health(&self, token: &str) -> Result<(bool, Option<String>), ManagedGatewayError> {
+        let health_url = readiness_endpoint(ProviderSourceKind::ManagedBackend, &self.base_url)
+            .map_err(|err| {
+                ManagedGatewayError::new(ManagedGatewayErrorKind::InvalidResponse, err.to_string())
+            })?;
+        validate_managed_origin(&self.base_url, &health_url)?;
         let client = build_client(15)
             .map_err(|err| ManagedGatewayError::new(ManagedGatewayErrorKind::Unavailable, err))?;
         let response = client
-            .get(format!("{}/health", self.base_url))
+            .get(&health_url)
             .bearer_auth(token)
             .send()
             .map_err(|err| {
@@ -254,6 +304,15 @@ impl ManagedGatewayClient {
                     format!("Managed gateway health check failed: {err}"),
                 )
             })?;
+        if response.status().is_redirection() {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!(
+                    "Managed gateway health check rejected redirect HTTP {}.",
+                    response.status()
+                ),
+            ));
+        }
         if response.status().as_u16() == 401 || response.status().as_u16() == 403 {
             return Err(ManagedGatewayError::new(
                 ManagedGatewayErrorKind::Unauthorized,
@@ -263,7 +322,14 @@ impl ManagedGatewayClient {
         if !response.status().is_success() {
             return Ok((false, Some(format!("HTTP {}", response.status()))));
         }
-        let payload: Value = response.json().map_err(|err| {
+        let body_bytes = read_bounded_managed_bytes(response, MAX_MANAGED_CONTROL_BODY_BYTES)
+            .map_err(|err| {
+                ManagedGatewayError::new(
+                    ManagedGatewayErrorKind::InvalidResponse,
+                    format!("Managed health response read failed: {err}"),
+                )
+            })?;
+        let payload: Value = serde_json::from_slice(&body_bytes).map_err(|err| {
             ManagedGatewayError::new(
                 ManagedGatewayErrorKind::InvalidResponse,
                 format!("Invalid managed health response: {err}"),
@@ -304,6 +370,293 @@ impl ManagedGatewayClient {
         let sync = self.sync_catalog(&token)?;
         Ok((sync, token))
     }
+
+    /// Cancellable variant of [`Self::sync_with_enrollment`] that aborts in-flight
+    /// connects, requests, and streaming body reads immediately when `cancel` fires.
+    ///
+    /// # Errors
+    ///
+    /// Returns a secret-free error when cancelled, unreachable, or invalid.
+    pub fn sync_with_enrollment_cancellable(
+        &self,
+        device_id: &str,
+        existing_token: Option<&str>,
+        cancel: &CancelHandle,
+    ) -> Result<(ManagedCatalogSync, String), ManagedGatewayError> {
+        if cancel.is_cancelled() {
+            return Err(managed_cancelled_error());
+        }
+        let client = build_async_managed_client(25)?;
+        run_cancellable(cancel, async {
+            if let Some(token) = existing_token.filter(|t| !t.trim().is_empty()) {
+                match self.sync_catalog_async(&client, token, cancel).await {
+                    Ok(sync) => return Ok((sync, token.to_owned())),
+                    Err(err) if err.kind == ManagedGatewayErrorKind::Unauthorized => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            let token = self.enroll_device_async(&client, device_id, cancel).await?;
+            let sync = self.sync_catalog_async(&client, &token, cancel).await?;
+            Ok((sync, token))
+        })
+    }
+
+    async fn enroll_device_async(
+        &self,
+        client: &reqwest::Client,
+        device_id: &str,
+        cancel: &CancelHandle,
+    ) -> Result<String, ManagedGatewayError> {
+        let url = format!("{}/auth/device", self.base_url);
+        validate_managed_origin(&self.base_url, &url)?;
+        let resp = race_managed_cancel(
+            cancel,
+            client
+                .post(&url)
+                .json(&serde_json::json!({ "deviceId": device_id }))
+                .send(),
+        )
+        .await?
+        .map_err(|err| {
+            ManagedGatewayError::new(
+                ManagedGatewayErrorKind::Unavailable,
+                format!(
+                    "Managed gateway is unavailable at {}. Start the backend gateway and retry. ({err})",
+                    self.base_url
+                ),
+            )
+        })?;
+        if resp.status().is_redirection() {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!(
+                    "Managed gateway enrollment rejected redirect HTTP {}.",
+                    resp.status()
+                ),
+            ));
+        }
+        if !resp.status().is_success() {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::Unavailable,
+                format!(
+                    "Managed gateway enrollment failed with HTTP {}.",
+                    resp.status()
+                ),
+            ));
+        }
+        let body_bytes =
+            read_bounded_managed_bytes_async(resp, MAX_MANAGED_CONTROL_BODY_BYTES, cancel)
+                .await
+                .map_err(|err| {
+                    if err.kind == ManagedGatewayErrorKind::Unavailable && cancel.is_cancelled() {
+                        err
+                    } else {
+                        ManagedGatewayError::new(
+                            ManagedGatewayErrorKind::InvalidResponse,
+                            format!(
+                                "Managed gateway enrollment response read failed: {}",
+                                err.message
+                            ),
+                        )
+                    }
+                })?;
+        parse_enrollment_token(&body_bytes)
+    }
+
+    async fn sync_catalog_async(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+        cancel: &CancelHandle,
+    ) -> Result<ManagedCatalogSync, ManagedGatewayError> {
+        let url = format!("{}/models", self.base_url);
+        validate_managed_origin(&self.base_url, &url)?;
+        let resp = race_managed_cancel(cancel, client.get(&url).bearer_auth(token).send())
+            .await?
+            .map_err(|err| {
+                ManagedGatewayError::new(
+                    ManagedGatewayErrorKind::Unavailable,
+                    format!(
+                        "Managed model sync failed: cannot reach {} ({err}).",
+                        self.base_url
+                    ),
+                )
+            })?;
+        let status = resp.status();
+        if status.is_redirection() {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!("Managed model sync rejected redirect HTTP {status}."),
+            ));
+        }
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::Unauthorized,
+                "Managed gateway session expired.",
+            ));
+        }
+        if !status.is_success() {
+            let body = read_bounded_managed_bytes_async(resp, 64 * 1024, cancel)
+                .await
+                .map_or_else(
+                    |_| "[error body omitted: read failed or exceeded cap]".to_owned(),
+                    |b| String::from_utf8_lossy(&b).into_owned(),
+                );
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::Unavailable,
+                managed_error_message(status.as_u16(), &body),
+            ));
+        }
+        let body_bytes = read_bounded_managed_bytes_async(resp, 4 * 1024 * 1024, cancel)
+            .await
+            .map_err(|err| {
+                if cancel.is_cancelled() {
+                    err
+                } else {
+                    ManagedGatewayError::new(
+                        ManagedGatewayErrorKind::InvalidResponse,
+                        format!("Managed model catalog read failed: {}", err.message),
+                    )
+                }
+            })?;
+        parse_catalog_response(&self.base_url, &body_bytes)
+    }
+}
+
+fn managed_cancelled_error() -> ManagedGatewayError {
+    ManagedGatewayError::new(
+        ManagedGatewayErrorKind::Unavailable,
+        "Managed catalog sync cancelled.",
+    )
+}
+
+fn build_async_managed_client(timeout_secs: u64) -> Result<reqwest::Client, ManagedGatewayError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|e| {
+            ManagedGatewayError::new(
+                ManagedGatewayErrorKind::Unavailable,
+                format!("HTTP client error: {e}"),
+            )
+        })
+}
+
+fn run_cancellable<F, T>(cancel: &CancelHandle, fut: F) -> Result<T, ManagedGatewayError>
+where
+    F: Future<Output = Result<T, ManagedGatewayError>>,
+{
+    if cancel.is_cancelled() {
+        return Err(managed_cancelled_error());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|err| {
+            ManagedGatewayError::new(
+                ManagedGatewayErrorKind::Unavailable,
+                format!("Failed to initialize async managed sync runtime: {err}"),
+            )
+        })?;
+    rt.block_on(async { race_managed_cancel(cancel, fut).await? })
+}
+
+async fn race_managed_cancel<F, T>(cancel: &CancelHandle, fut: F) -> Result<T, ManagedGatewayError>
+where
+    F: Future<Output = T>,
+{
+    let token = cancel.token();
+    if token.is_cancelled() {
+        return Err(managed_cancelled_error());
+    }
+    let mut fut = pin!(fut);
+    let mut cancelled = pin!(token.cancelled());
+    poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(managed_cancelled_error()));
+        }
+        match fut.as_mut().poll(cx) {
+            Poll::Ready(out) => Poll::Ready(Ok(out)),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+async fn read_bounded_managed_bytes_async(
+    mut resp: reqwest::Response,
+    cap: u64,
+    cancel: &CancelHandle,
+) -> Result<Vec<u8>, ManagedGatewayError> {
+    if resp.content_length().is_some_and(|len| len > cap) {
+        return Err(ManagedGatewayError::new(
+            ManagedGatewayErrorKind::InvalidResponse,
+            format!("response exceeded {cap} bytes"),
+        ));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = race_managed_cancel(cancel, resp.chunk())
+        .await?
+        .map_err(|e| {
+            ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!("read failed: {e}"),
+            )
+        })?
+    {
+        if (buf.len() as u64).saturating_add(chunk.len() as u64) > cap {
+            return Err(ManagedGatewayError::new(
+                ManagedGatewayErrorKind::InvalidResponse,
+                format!("response exceeded {cap} bytes"),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn parse_enrollment_token(body_bytes: &[u8]) -> Result<String, ManagedGatewayError> {
+    let payload: DeviceEnrollment = serde_json::from_slice(body_bytes).map_err(|err| {
+        ManagedGatewayError::new(
+            ManagedGatewayErrorKind::InvalidResponse,
+            format!("Managed gateway returned an invalid enrollment response: {err}"),
+        )
+    })?;
+    if payload.token.trim().is_empty() {
+        return Err(ManagedGatewayError::new(
+            ManagedGatewayErrorKind::InvalidResponse,
+            "Managed gateway returned an empty device token.",
+        ));
+    }
+    Ok(payload.token)
+}
+
+fn parse_catalog_response(
+    base_url: &str,
+    body_bytes: &[u8],
+) -> Result<ManagedCatalogSync, ManagedGatewayError> {
+    let payload: Value = serde_json::from_slice(body_bytes).map_err(|err| {
+        ManagedGatewayError::new(
+            ManagedGatewayErrorKind::InvalidResponse,
+            format!("Managed model catalog is not valid JSON: {err}"),
+        )
+    })?;
+    let models = parse_models_payload(
+        MANAGED_PROVIDER_NAME,
+        &ProviderId::new(MANAGED_PROVIDER_ID),
+        ApiKind::OpenAiChatCompletions,
+        base_url,
+        &payload,
+    );
+    Ok(ManagedCatalogSync {
+        models,
+        gateway_available: true,
+        availability_message: None,
+    })
 }
 
 fn read_bounded_managed_bytes(
@@ -311,6 +664,9 @@ fn read_bounded_managed_bytes(
     cap: u64,
 ) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
+    if resp.content_length().is_some_and(|len| len > cap) {
+        return Err(format!("response exceeded {cap} bytes"));
+    }
     let mut buf = Vec::new();
     resp.by_ref()
         .take(cap.saturating_add(1))
@@ -341,113 +697,5 @@ fn managed_error_message(status: u16, body: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
-    fn spawn_mock(
-        responses: Vec<(u16, String)>,
-    ) -> Result<(String, thread::JoinHandle<()>), String> {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind mock: {e}"))?;
-        let addr = listener
-            .local_addr()
-            .map_err(|e| format!("mock addr: {e}"))?;
-        let handle = thread::spawn(move || {
-            for (status, body) in responses {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
-                let mut buf = [0_u8; 8192];
-                let _ = stream.read(&mut buf);
-                let response = format!(
-                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-        Ok((format!("http://{addr}"), handle))
-    }
-
-    #[test]
-    fn sync_with_enrollment_enrolls_then_discovers_models() -> Result<(), String> {
-        let (base, handle) = spawn_mock(vec![
-            (200, r#"{"token":"oa_dev_test_token"}"#.to_owned()),
-            (
-                200,
-                r#"{"data":[{"id":"openai/gpt-4o-mini","name":"GPT-4o mini","context_length":128000}]}"#
-                    .to_owned(),
-            ),
-        ])?;
-        let client = ManagedGatewayClient::new(&base);
-        let (sync, token) = client
-            .sync_with_enrollment("device-1", None)
-            .map_err(|e| format!("managed sync: {}", e.message))?;
-        handle
-            .join()
-            .map_err(|_| "mock server panicked".to_owned())?;
-        assert_eq!(token, "oa_dev_test_token");
-        assert!(sync.gateway_available);
-        assert_eq!(sync.models.len(), 1);
-        assert_eq!(sync.models[0].id, "openai/gpt-4o-mini");
-        assert_eq!(sync.models[0].provider_id.as_str(), MANAGED_PROVIDER_ID);
-        assert_eq!(sync.models[0].provider, MANAGED_PROVIDER_NAME);
-        Ok(())
-    }
-
-    #[test]
-    fn unauthorized_token_re_enrolls_and_reports_unavailable() -> Result<(), String> {
-        let (base, handle) = spawn_mock(vec![
-            (401, r#"{"error":{"message":"expired"}}"#.to_owned()),
-            (200, r#"{"token":"oa_dev_fresh"}"#.to_owned()),
-            (
-                200,
-                r#"{"data":[{"id":"anthropic/claude-sonnet-4"}]}"#.to_owned(),
-            ),
-        ])?;
-        let client = ManagedGatewayClient::new(&base);
-        let (sync, token) = client
-            .sync_with_enrollment("device-2", Some("stale-token"))
-            .map_err(|e| format!("re-enrolled sync: {}", e.message))?;
-        handle
-            .join()
-            .map_err(|_| "mock server panicked".to_owned())?;
-        assert_eq!(token, "oa_dev_fresh");
-        assert_eq!(sync.models.len(), 1);
-        assert_eq!(sync.models[0].id, "anthropic/claude-sonnet-4");
-
-        let dead = ManagedGatewayClient::new("http://127.0.0.1:1");
-        let Err(err) = dead.sync_with_enrollment("device-3", None) else {
-            return Err("expected unreachable backend error".to_owned());
-        };
-        assert_eq!(err.kind, ManagedGatewayErrorKind::Unavailable);
-        assert!(!err.message.contains("sk-bf"));
-        Ok(())
-    }
-
-    #[test]
-    fn normalizes_managed_base_url() {
-        assert_eq!(
-            normalize_managed_base_url("http://127.0.0.1:8787"),
-            "http://127.0.0.1:8787/v1"
-        );
-        assert_eq!(
-            normalize_managed_base_url("http://127.0.0.1:8787/v1/"),
-            "http://127.0.0.1:8787/v1"
-        );
-    }
-
-    #[test]
-    fn configured_managed_url_is_opt_in_only() {
-        assert_eq!(normalize_configured_managed_url(None), None);
-        assert_eq!(normalize_configured_managed_url(Some("")), None);
-        assert_eq!(normalize_configured_managed_url(Some("   ")), None);
-        assert_eq!(
-            normalize_configured_managed_url(Some("http://127.0.0.1:8787")),
-            Some("http://127.0.0.1:8787/v1".to_owned())
-        );
-    }
-}
+#[path = "managed_tests.rs"]
+mod tests;

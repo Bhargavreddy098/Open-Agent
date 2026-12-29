@@ -1,7 +1,7 @@
 //! Tests for Phase 2 Task 7 shared async HTTP transport, auth helpers,
 //! redirect rejection, endpoint validation, error body bounds, and deadlines.
 
-use crate::agent::{apply_auth, auth_header, openrouter_extra_headers};
+use crate::agent::{auth_header, openrouter_extra_headers, try_apply_auth};
 use crate::gateway::client::http::{
     ResponseStatusClass, build_async_client, classify_response_status, read_truncated_error_body,
     require_credential, send_with_deadlines, try_apply_auth_async, validate_request_endpoint,
@@ -25,14 +25,14 @@ fn header_map_for_blocking(
     mode: AuthHeaderMode,
     key: Option<&str>,
     base_url: &str,
-) -> Result<reqwest::header::HeaderMap, reqwest::Error> {
+) -> Result<reqwest::header::HeaderMap, Box<dyn std::error::Error>> {
     let client = reqwest::blocking::Client::new();
-    let req = apply_auth(
+    let req = try_apply_auth(
         client.get(format!("{base_url}/models")),
         key,
         mode,
         base_url,
-    );
+    )?;
     Ok(req.build()?.headers().clone())
 }
 
@@ -77,7 +77,7 @@ fn auth_header_table_matches_all_modes() -> Result<(), Box<dyn std::error::Error
     for (mode, want) in expected {
         assert_eq!(
             auth_header(mode, key),
-            want,
+            Ok(want.clone()),
             "auth_header mismatch for {mode:?}"
         );
 
@@ -394,7 +394,7 @@ fn error_body_is_capped_and_redacted() -> Result<(), Box<dyn std::error::Error>>
 
     let err = GatewayError::status(StatusCode::INTERNAL_SERVER_ERROR, &scrubbed);
     match &err {
-        GatewayError::Status { code, excerpt } => {
+        GatewayError::Status { code, excerpt, .. } => {
             assert_eq!(*code, StatusCode::INTERNAL_SERVER_ERROR);
             assert!(excerpt.chars().count() <= MAX_ERROR_EXCERPT_CHARS);
             assert!(!excerpt.contains(pattern_canary));
@@ -404,4 +404,33 @@ fn error_body_is_capped_and_redacted() -> Result<(), Box<dyn std::error::Error>>
     }
 
     Ok(())
+}
+
+#[test]
+fn auth_header_rejects_unknown_mode_instead_of_sending_bearer() {
+    let err = crate::agent::auth_header_for_mode_str("future_unknown_mtls", "sk-secret");
+    assert!(
+        err.is_err(),
+        "unknown auth mode must return Err(UnsupportedAuthMode), got {err:?}"
+    );
+    assert!(serde_json::from_str::<AuthHeaderMode>("\"future_unknown_mtls\"").is_err());
+}
+
+#[test]
+fn f_new_2_scrub_with_credential_uses_global_registry() {
+    let registered = "reg_fnew2_canary_value_987654";
+    crate::telemetry::register_redaction_value(registered);
+    let cred = Credential::Key(BearerToken::new("active_fnew2_cred_123456"));
+    let scrubbed = crate::gateway::client::http::scrub_with_credential(
+        &format!("err active_fnew2_cred_123456 and {registered}"),
+        &cred,
+    );
+    assert!(
+        !scrubbed.contains("active_fnew2_cred_123456"),
+        "active credential leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains(registered),
+        "global registry secret leaked via scrub_with_credential: {scrubbed}"
+    );
 }

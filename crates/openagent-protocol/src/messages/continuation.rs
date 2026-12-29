@@ -22,6 +22,9 @@ pub struct ContinuationState {
     pub provider_id: ProviderId,
     /// Wire API family that issued the continuation state.
     pub api_kind: ApiKind,
+    /// Optional owning connection identifier for replay provenance (`P1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     /// Provider-issued response identifiers in arrival order.
     #[serde(default)]
     pub response_ids: Vec<String>,
@@ -50,6 +53,7 @@ impl ContinuationState {
             run_id: run_id.into(),
             provider_id: provider_id.into(),
             api_kind,
+            connection_id: None,
             response_ids: Vec::new(),
             continuation_token: None,
             encrypted_reasoning: Vec::new(),
@@ -71,6 +75,13 @@ impl ContinuationState {
         if self.provider_id.is_empty() {
             return Err(ContinuationStateError::EmptyProviderId);
         }
+        if self
+            .connection_id
+            .as_deref()
+            .is_some_and(|conn| conn.trim().is_empty())
+        {
+            return Err(ContinuationStateError::EmptyConnectionId);
+        }
         if let Some((index, _)) = self
             .response_ids
             .iter()
@@ -89,22 +100,29 @@ impl ContinuationState {
         Ok(())
     }
 
-    /// Validates this state and refuses use with a different provider or API kind.
+    /// Validates this state and refuses use with a different provider, API kind,
+    /// or non-matching `connection_id` (`P1`: requires `(Some(a), Some(b)) && a == b`).
     pub fn ensure_compatible(
         &self,
         target_provider_id: &ProviderId,
         target_api_kind: ApiKind,
+        target_connection_id: Option<&str>,
     ) -> Result<(), ContinuationStateError> {
         self.validate()?;
-        if self.is_for(target_provider_id, target_api_kind) {
-            Ok(())
-        } else {
-            Err(ContinuationStateError::ProviderMismatch {
+        if !self.is_for(target_provider_id, target_api_kind) {
+            return Err(ContinuationStateError::ProviderMismatch {
                 stored_provider_id: self.provider_id.clone(),
                 stored_api_kind: self.api_kind,
                 target_provider_id: target_provider_id.clone(),
                 target_api_kind,
-            })
+            });
+        }
+        match (self.connection_id.as_deref(), target_connection_id) {
+            (Some(a), Some(b)) if !a.trim().is_empty() && a == b => Ok(()),
+            _ => Err(ContinuationStateError::ConnectionMismatch {
+                stored_connection_id: self.connection_id.clone(),
+                target_connection_id: target_connection_id.map(str::to_owned),
+            }),
         }
     }
 }
@@ -116,6 +134,8 @@ pub enum ContinuationStateError {
     EmptyRunId,
     /// The provider identifier is empty.
     EmptyProviderId,
+    /// The optional connection identifier is present but empty.
+    EmptyConnectionId,
     /// A response identifier at `index` is empty.
     EmptyResponseId {
         /// Index of the empty response identifier.
@@ -134,6 +154,13 @@ pub enum ContinuationStateError {
         /// API kind attempting to consume the state.
         target_api_kind: ApiKind,
     },
+    /// The state lacks matching `connection_id` provenance (`P1`).
+    ConnectionMismatch {
+        /// Connection identifier stored on the continuation state.
+        stored_connection_id: Option<String>,
+        /// Connection identifier supplied by the target.
+        target_connection_id: Option<String>,
+    },
 }
 
 impl fmt::Display for ContinuationStateError {
@@ -141,6 +168,7 @@ impl fmt::Display for ContinuationStateError {
         match self {
             Self::EmptyRunId => f.write_str("continuation state run_id is empty"),
             Self::EmptyProviderId => f.write_str("continuation state provider_id is empty"),
+            Self::EmptyConnectionId => f.write_str("continuation state connection_id is empty"),
             Self::EmptyResponseId { index } => {
                 write!(f, "continuation state response_ids[{index}] is empty")
             }
@@ -155,6 +183,15 @@ impl fmt::Display for ContinuationStateError {
             } => write!(
                 f,
                 "continuation state belongs to provider `{stored_provider_id}` ({stored_api_kind}), not `{target_provider_id}` ({target_api_kind})"
+            ),
+            Self::ConnectionMismatch {
+                stored_connection_id,
+                target_connection_id,
+            } => write!(
+                f,
+                "continuation state connection `{}` does not match target connection `{}`",
+                stored_connection_id.as_deref().unwrap_or("<none>"),
+                target_connection_id.as_deref().unwrap_or("<none>")
             ),
         }
     }

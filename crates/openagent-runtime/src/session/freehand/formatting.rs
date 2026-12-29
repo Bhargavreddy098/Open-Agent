@@ -158,6 +158,24 @@ pub(super) fn cap_tool_result_content(content: &str, max_chars: usize) -> String
     if max_chars == 0 || total <= max_chars {
         return content.to_owned();
     }
+    // GRA-6: never silently slice valid structured JSON objects/arrays into invalid JSON.
+    let trimmed = content.trim();
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<Value>(trimmed).is_ok()
+    {
+        let meta = serde_json::json!({
+            "truncated": true,
+            "original_bytes": content.len(),
+            "original_chars": total,
+            "limit_chars": max_chars,
+            "error": "structured_json_output_exceeds_cap"
+        });
+        let encoded = meta.to_string();
+        if encoded.chars().count() <= max_chars {
+            return encoded;
+        }
+        return serde_json::json!({ "truncated": true }).to_string();
+    }
     let fallback = "[harness] tool output truncated.";
     let mut omitted = total.saturating_sub(max_chars);
     let mut marker = format_truncation_marker(omitted, total, max_chars);

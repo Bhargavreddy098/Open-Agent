@@ -1,7 +1,9 @@
 //! Tests for the MCP stdio/HTTP client, connection pool, and capability parsing.
 
 mod capabilities;
+mod hardening;
 mod http;
+mod r3_safety;
 mod stdio;
 
 use crate::store::new_id;

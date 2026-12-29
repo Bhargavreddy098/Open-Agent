@@ -3,7 +3,7 @@
 use super::limits::GatewayLimits;
 use crate::gateway::{CompiledProviderRequest, ProviderTarget};
 use openagent_protocol::messages::ApiKind;
-use openagent_protocol::{AuthHeaderMode, BearerToken, ProviderSourceKind};
+use openagent_protocol::{AuthHeaderMode, BearerToken, ProviderId, ProviderSourceKind};
 use std::fmt;
 use std::time::Duration;
 
@@ -168,6 +168,10 @@ impl fmt::Debug for GatewayRequest {
 /// Model-discovery request submitted to the gateway client.
 #[derive(Clone)]
 pub(crate) struct DiscoveryRequest {
+    /// Stable provider identifier threaded onto discovered models and spans.
+    pub(crate) provider_id: ProviderId,
+    /// Provider display name threaded onto discovered models and spans.
+    pub(crate) provider_name: String,
     /// Provider ownership/source classification.
     pub(crate) source_kind: ProviderSourceKind,
     /// Wire API family used to select the discovery endpoint and decoder.
@@ -185,6 +189,8 @@ pub(crate) struct DiscoveryRequest {
 impl fmt::Debug for DiscoveryRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DiscoveryRequest")
+            .field("provider_id", &self.provider_id)
+            .field("provider_name", &self.provider_name)
             .field("source_kind", &self.source_kind)
             .field("api_kind", &self.api_kind)
             .field("base_url", &redact_url_for_debug(&self.base_url))

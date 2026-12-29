@@ -117,6 +117,31 @@ pub enum SqliteError {
         /// Duplicate attempt ID.
         attempt_id: String,
     },
+    /// Another active attempt already owns this execution key.
+    AlreadyClaimed {
+        /// Owning run identifier.
+        run_id: String,
+        /// Agent scope.
+        agent_scope: String,
+        /// Logical turn identifier.
+        logical_turn_id: i64,
+        /// Tool call identifier.
+        tool_call_id: String,
+    },
+    /// Attempt cannot be retried sequentially because it is not a proven pre-dispatch failure.
+    NotRetryable {
+        /// Attempt ID rejected for retry.
+        attempt_id: String,
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// Caller does not own the active claim for this attempt.
+    ClaimOwnershipLost {
+        /// Attempt ID involved.
+        attempt_id: String,
+        /// Claim owner presented by the caller.
+        claim_owner: String,
+    },
     /// Attempt state transition is not allowed.
     InvalidAttemptTransition {
         /// Attempt ID.
@@ -125,6 +150,13 @@ pub enum SqliteError {
         from: AttemptState,
         /// Rejected target state.
         to: AttemptState,
+    },
+    /// Attempt identifier or metadata field failed validation.
+    InvalidAttemptInput {
+        /// Field that failed validation.
+        field: &'static str,
+        /// Validation failure reason.
+        reason: &'static str,
     },
     /// Billed usage row failed validation.
     InvalidBilledUsage {
@@ -178,6 +210,8 @@ pub enum SqliteError {
         /// Actual stored state.
         actual: RecoveryTxnState,
     },
+    /// Shared `SQLite` writer actor panicked, disconnected, or was shut down.
+    WriterStopped,
 }
 
 impl fmt::Display for SqliteError {
@@ -263,6 +297,29 @@ impl fmt::Display for SqliteError {
             Self::DuplicateAttemptId { attempt_id } => {
                 write!(formatter, "attempt id '{attempt_id}' already exists")
             }
+            Self::AlreadyClaimed {
+                run_id,
+                agent_scope,
+                logical_turn_id,
+                tool_call_id,
+            } => write!(
+                formatter,
+                "execution key ({run_id}, {agent_scope}, {logical_turn_id}, {tool_call_id}) \
+                 already has an active attempt claim"
+            ),
+            Self::NotRetryable { attempt_id, reason } => {
+                write!(
+                    formatter,
+                    "attempt '{attempt_id}' is not retryable: {reason}"
+                )
+            }
+            Self::ClaimOwnershipLost {
+                attempt_id,
+                claim_owner,
+            } => write!(
+                formatter,
+                "worker '{claim_owner}' lost claim ownership for attempt '{attempt_id}'"
+            ),
             Self::InvalidAttemptTransition {
                 attempt_id,
                 from,
@@ -273,6 +330,9 @@ impl fmt::Display for SqliteError {
                 from.as_str(),
                 to.as_str()
             ),
+            Self::InvalidAttemptInput { field, reason } => {
+                write!(formatter, "invalid attempt field '{field}': {reason}")
+            }
             Self::InvalidBilledUsage { reason } => {
                 write!(formatter, "invalid billed usage row: {reason}")
             }
@@ -316,6 +376,7 @@ impl fmt::Display for SqliteError {
                 actual.as_str(),
                 expected.as_str()
             ),
+            Self::WriterStopped => write!(formatter, "sqlite writer actor stopped"),
         }
     }
 }

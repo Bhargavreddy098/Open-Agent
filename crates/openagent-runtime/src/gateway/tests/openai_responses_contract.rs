@@ -90,6 +90,30 @@ fn responses_stateless_compile_sets_store_false_and_encrypted_include() {
 }
 
 #[test]
+fn responses_compile_sets_stateless_store_false() -> Result<(), Box<dyn std::error::Error>> {
+    let target = target_for(
+        "prov-oa",
+        ApiKind::OpenAiResponses,
+        "https://api.openai.com/v1",
+        "gpt-4o",
+    );
+    let msgs = vec![CanonicalMessage {
+        id: MessageId::new("m1"),
+        role: CanonicalRole::User,
+        blocks: vec![ContentBlock::Text(TextBlock::new("hello"))],
+        extra: BTreeMap::default(),
+    }];
+    let compiled = ProviderAdapter::OpenAiResponses.compile_checked(
+        &target,
+        &msgs,
+        &CompileOptions::default(),
+        None,
+    )?;
+    assert_eq!(compiled.body.get("store"), Some(&json!(false)));
+    Ok(())
+}
+
+#[test]
 fn responses_decoder_handles_h4_lazy_delta_defer_and_missing_reasoning_id() {
     let target = target_for(
         "prov-oa",
@@ -161,6 +185,7 @@ fn responses_decoder_handles_h4_lazy_delta_defer_and_missing_reasoning_id() {
         &json!({ "id": "resp_f", "status": "failed", "error": { "message": "boom" } }),
         &crate::gateway::limits::DecoderLimits::default(),
         None,
+        None,
     );
     assert!(failed.is_ok_and(|evs| {
         evs.iter()
@@ -224,6 +249,7 @@ fn responses_non_streaming_rejects_missing_reasoning_id_and_enforces_slot_cap() 
             &json!({ "output": [{ "type": "reasoning", "encrypted_content": "abc" }] }),
             &limits,
             None,
+            None,
         )
         .is_err()
     );
@@ -238,7 +264,54 @@ fn responses_non_streaming_rejects_missing_reasoning_id_and_enforces_slot_cap() 
             }),
             &limits,
             None,
+            None,
         )
         .is_err()
     );
+}
+
+#[test]
+fn min18_responses_seen_reasoning_ids_bounded_without_output_index() {
+    let target = target_for(
+        "prov-oa",
+        ApiKind::OpenAiResponses,
+        "https://api.openai.com/v1",
+        "o3-mini",
+    );
+    let limits = crate::gateway::limits::DecoderLimits {
+        max_opaque_blocks: 2,
+        ..Default::default()
+    };
+    let mut dec = openai_responses::ResponsesStreamDecoder::new(target, limits);
+
+    for idx in 0..2 {
+        let frame = json!({
+            "type": "response.output_item.done",
+            "item": { "type": "reasoning", "id": format!("rs_{idx}"), "encrypted_content": "abc" }
+        })
+        .to_string();
+        assert!(dec.push_frame(None, &frame).is_ok());
+    }
+
+    // Duplicate of an already-accepted reasoning ID remains an idempotent no-op at cap.
+    let dup_frame = json!({
+        "type": "response.output_item.done",
+        "item": { "type": "reasoning", "id": "rs_0", "encrypted_content": "abc" }
+    })
+    .to_string();
+    assert_eq!(dec.push_frame(None, &dup_frame), Ok(vec![]));
+
+    // A distinct reasoning ID beyond max_opaque_blocks must fail BEFORE inserting into seen_reasoning_ids.
+    let over_frame = json!({
+        "type": "response.output_item.done",
+        "item": { "type": "reasoning", "id": "rs_overflow", "encrypted_content": "abc" }
+    })
+    .to_string();
+    let expected = Err(crate::gateway::limits::DecodeError::LimitExceeded {
+        limit: "max_opaque_blocks",
+        max: 2,
+    });
+    assert_eq!(dec.push_frame(None, &over_frame), expected);
+    // Replaying the rejected ID must STILL return LimitExceeded (proving it was not inserted).
+    assert_eq!(dec.push_frame(None, &over_frame), expected);
 }

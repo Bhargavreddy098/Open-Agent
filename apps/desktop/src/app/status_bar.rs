@@ -43,7 +43,7 @@ impl OpenAgentShell {
                     .text_color(status_fg)
                     .child(agent_state_pill(
                         "status-agent-state",
-                        self.execution_state,
+                        self.run_coord.execution_state,
                         cx,
                     ))
                     .child(

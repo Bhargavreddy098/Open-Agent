@@ -165,6 +165,8 @@ fn r7_c7_blocking_transport_oversized_line_is_not_retried() -> Result<(), Box<dy
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: None,
             api_key: None,
             pricing: None,
         },
@@ -443,6 +445,8 @@ fn r7_q1_preseeded_continuation_json_file_is_preserved() -> Result<(), Box<dyn s
             text: "prev".to_owned(),
             cache_control: None,
             thought_signature: None,
+            connection_id: None,
+            model_id: None,
             extra: BTreeMap::new(),
         })],
         extra: BTreeMap::new(),
@@ -500,6 +504,8 @@ fn r7_c4_gateway_path_length_blocks_tool_execution() -> Result<(), Box<dyn std::
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: None,
             api_key: None,
             pricing: None,
         },

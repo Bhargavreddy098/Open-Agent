@@ -173,13 +173,16 @@ impl RetryClass {
 pub enum AttemptState {
     /// Recorded before execution.
     Prepared,
-    /// Dispatch has started; bytes may have reached the target.
+    /// Proven failure before dispatch; nothing reached the target (`dispatch_count == 0`).
+    FailedPreDispatch,
+    /// Dispatch has started; bytes may have reached the target (`dispatch_count >= 1`).
     Dispatched,
-    /// Target confirmed completion.
+    /// Target confirmed completion (`dispatch_count >= 1`).
     Confirmed,
-    /// Outcome is unknown after dispatch and must not be replayed automatically.
+    /// Outcome is unknown after dispatch and must not be replayed automatically
+    /// (`dispatch_count >= 1`).
     OutcomeUnknown,
-    /// Target reported failure.
+    /// Executed target reported a confirmed failure (`dispatch_count >= 1`).
     Failed,
 }
 
@@ -189,6 +192,7 @@ impl AttemptState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Prepared => "prepared",
+            Self::FailedPreDispatch => "failed_pre_dispatch",
             Self::Dispatched => "dispatched",
             Self::Confirmed => "confirmed",
             Self::OutcomeUnknown => "outcome_unknown",
@@ -199,6 +203,7 @@ impl AttemptState {
     pub(super) fn parse(value: &str) -> Result<Self, SqliteError> {
         match value {
             "prepared" => Ok(Self::Prepared),
+            "failed_pre_dispatch" => Ok(Self::FailedPreDispatch),
             "dispatched" => Ok(Self::Dispatched),
             "confirmed" => Ok(Self::Confirmed),
             "outcome_unknown" => Ok(Self::OutcomeUnknown),
@@ -214,13 +219,26 @@ impl AttemptState {
     pub(super) fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),
-            (Self::Prepared, Self::Dispatched)
+            (Self::Prepared, Self::Dispatched | Self::FailedPreDispatch)
                 | (
                     Self::Dispatched,
                     Self::Confirmed | Self::Failed | Self::OutcomeUnknown
                 )
         )
     }
+}
+
+/// Durable execution key identifying a single logical tool invocation inside `attempt_records`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AttemptExecutionKey {
+    /// Owning run identifier.
+    pub run_id: String,
+    /// Agent scope (`"main"` for top-level runs, or a subagent scope identifier).
+    pub agent_scope: String,
+    /// Monotonic logical turn identifier within `(run_id, agent_scope)`.
+    pub logical_turn_id: i64,
+    /// Tool call identifier within the turn.
+    pub tool_call_id: String,
 }
 
 /// Durable attempt record.
@@ -230,14 +248,32 @@ pub struct AttemptRecord {
     pub attempt_id: String,
     /// Run that owns the attempt.
     pub run_id: String,
+    /// Agent scope (`"main"` for top-level runs, or a subagent scope identifier).
+    pub agent_scope: String,
+    /// Logical turn identifier within the run, or `None` for legacy rows.
+    pub logical_turn_id: Option<i64>,
     /// Tool call ID, when the attempt is a tool call.
     pub tool_call_id: Option<String>,
+    /// Monotonic retry sequence number for the same execution key (starts at 1).
+    pub attempt_seq: i64,
+    /// Whether this row is the latest attempt for its execution key.
+    pub is_latest: bool,
+    /// Worker identifier holding the current pre-dispatch claim, if any.
+    pub claim_owner: Option<String>,
+    /// Unix seconds when the current claim was acquired, if any.
+    pub claimed_at: Option<i64>,
     /// Target tool, MCP server, or provider.
     pub target: String,
     /// Retry classification.
     pub class: RetryClass,
     /// Current state.
     pub state: AttemptState,
+    /// Number of times dispatch has been committed for this attempt.
+    pub dispatch_count: i64,
+    /// Stable idempotency key sent to the target, when available.
+    pub idempotency_key: Option<String>,
+    /// Machine-readable outcome status (for example `"stranded_prepared"`), if set.
+    pub outcome_status: Option<String>,
     /// Unix seconds when the attempt was prepared.
     pub created_at: i64,
     /// Unix seconds of the last transition.
@@ -247,19 +283,19 @@ pub struct AttemptRecord {
 impl AttemptRecord {
     /// Whether automatic retry is permitted for this attempt.
     ///
-    /// Prepared attempts have not been dispatched. Dispatched or failed attempts may only be
-    /// retried when `Safe`, or when `Idempotent` and the target supports idempotency keys.
-    /// `OutcomeUnknown` and `Confirmed` attempts are never replayed automatically.
+    /// Automatic retry is permitted only for attempts that have not been dispatched
+    /// ([`AttemptState::Prepared`] or [`AttemptState::FailedPreDispatch`] with
+    /// `dispatch_count == 0`). `Dispatched`, `Confirmed`, `OutcomeUnknown`, and post-dispatch
+    /// `Failed` attempts are never replayed automatically, even for [`RetryClass::Safe`].
     #[must_use]
     pub fn allows_automatic_retry(&self, idempotency_supported: bool) -> bool {
+        let _ = idempotency_supported;
         match self.state {
-            AttemptState::Prepared => true,
-            AttemptState::Dispatched | AttemptState::Failed => match self.class {
-                RetryClass::Safe => true,
-                RetryClass::Idempotent => idempotency_supported,
-                RetryClass::NonIdempotent | RetryClass::Unknown => false,
-            },
-            AttemptState::Confirmed | AttemptState::OutcomeUnknown => false,
+            AttemptState::Prepared | AttemptState::FailedPreDispatch => self.dispatch_count == 0,
+            AttemptState::Dispatched
+            | AttemptState::Confirmed
+            | AttemptState::OutcomeUnknown
+            | AttemptState::Failed => false,
         }
     }
 }

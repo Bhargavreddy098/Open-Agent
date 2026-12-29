@@ -1,9 +1,108 @@
 //! Orchestration loop and phase helpers for [`run_freehand_turn`].
 
 mod state;
-mod stream;
+pub(in crate::session::freehand) mod stream;
 mod tool;
 mod usage_billing;
+
+#[cfg(test)]
+pub(super) use stream::gateway::emit_omitted_block_notices;
+
+#[cfg(test)]
+pub(super) fn run_tool_batch_for_test(
+    config: &FreehandTurnConfig,
+    executor: &dyn BashExecutor,
+    tool_calls: &[StreamedToolCall],
+) -> (bool, Vec<AgentEvent>, Value) {
+    let run_id = "run_batch_test";
+    let session_dir = config.resolved_session_dir();
+    let _ = std::fs::create_dir_all(&session_dir);
+    let (transcript_path, backup_path) = transcript_paths(&session_dir);
+    let initial = json!([{ "role": "user", "content": "test batch" }]);
+    let _ = atomic_write_json(&transcript_path, &initial);
+    let (events_tx, events_rx) = std::sync::mpsc::channel();
+    let (_perm_tx, perm_rx) = std::sync::mpsc::channel();
+    let cancel_handle = crate::gateway::handle::CancelHandle::new();
+    let active_subagents = Mutex::new(BTreeMap::new());
+    let policy_request = build_policy_request(config, run_id, &config.session_allowed, now_ms());
+    let initial_policy = resolve_policy(&policy_request);
+    let pinned_generation = config
+        .pinned_policy_generation
+        .unwrap_or(initial_policy.generation);
+    let bundle = expected_trusted_inputs(config).assemble();
+    let tools = freehand_tool_definitions();
+    let client = reqwest::blocking::Client::new();
+    let initial_session_usage = SessionUsage::default();
+    let endpoint = "http://127.0.0.1:0/v1/chat/completions";
+    let ctx = TurnRunContext {
+        config,
+        executor,
+        events: &events_tx,
+        decisions: &perm_rx,
+        cancel_handle: &cancel_handle,
+        cancel: cancel_handle.legacy_flag_ref(),
+        client: Some(&client),
+        endpoint,
+        run_id,
+        pinned_generation,
+        initial_session_usage: &initial_session_usage,
+        active_subagents: &active_subagents,
+        session_dir: &session_dir,
+        transcript_path: &transcript_path,
+        backup_path: &backup_path,
+        bundle: &bundle,
+        tools: &tools,
+        resolved_mcp_tools: &[],
+        secret_values_owned: &[],
+        max_retries: 0,
+        context_limit: DEFAULT_CONTEXT_WINDOW_LIMIT,
+        started: Instant::now(),
+        run_recovery_budget: None,
+        budget_ledger: None,
+    };
+    let mut state = TurnState {
+        policy_request,
+        session_allowed: config.session_allowed.clone(),
+        new_permanent_rules: Vec::new(),
+        run_usage: RunUsage {
+            run_id: run_id.to_owned(),
+            ..Default::default()
+        },
+        transcript: initial,
+        turn: 1,
+        last_batch_tool_ids: Vec::new(),
+        stream_options_disabled: false,
+        reasoning_content_stripped: false,
+        overflow_compact_retried: false,
+        emergency_compacted_this_turn: false,
+        last_prompt_tokens_if_unmodified: None,
+        transcript_revision: 1,
+        logical_turn_id: 1,
+        committer: IncrementalToolCommitter::new(1, bundle.bundle_id().to_owned()),
+        consecutive_tool_failures: 0,
+        last_tool_signature: None,
+        repeated_tool_calls: 0,
+        run_lease: None,
+    };
+    let accum = StreamAccum::new();
+    let msg_id = MessageId::new("msg_batch_test");
+    let outcome = batch::execute_tool_batch(
+        &ctx,
+        &mut state,
+        &msg_id,
+        tool_calls,
+        &accum,
+        "[harness] turn 1",
+        Instant::now(),
+    );
+    drop(events_tx);
+    let events = events_rx.try_iter().collect();
+    (
+        matches!(outcome, batch::BatchOutcome::Continue),
+        events,
+        state.transcript,
+    )
+}
 
 use super::*;
 use state::{
@@ -23,8 +122,13 @@ pub fn run_freehand_turn(
     executor: &dyn BashExecutor,
     events: &Sender<AgentEvent>,
     decisions: &Receiver<PermissionResponse>,
-    cancel: &Arc<AtomicBool>,
+    cancel: &crate::gateway::handle::CancelHandle,
 ) {
+    let execution_mode = config.execution_mode;
+    if execution_mode == crate::gateway::handle::ExecutionMode::Unified {
+        stream::unified::run_unified_turn(config, executor, events, decisions, cancel);
+        return;
+    }
     let span = tracing::info_span!(
         "run_freehand_turn",
         session_id = %config.session_id.as_str(),
@@ -121,17 +225,25 @@ pub fn run_freehand_turn(
         }
         _ => (freehand_tool_definitions(), Vec::new()),
     };
-    let secret_values_owned: Vec<String> = ext_ref
+    let mut secret_values_owned: Vec<String> = ext_ref
         .map(|ext| ext.secret_snapshot.values().cloned().collect())
         .unwrap_or_default();
+    if let Some(key) = config.api_key.as_ref().filter(|s| !s.is_empty()) {
+        secret_values_owned.push(key.clone());
+    }
     let transcript_revision = read_transcript_revision(&transcript_path).max(1);
+    let next_logical_turn_id =
+        initial_logical_turn_id(&transcript, config.sqlite_store.as_ref(), &run_id);
+    let committer =
+        IncrementalToolCommitter::new(transcript_revision, bundle.bundle_id().to_owned());
     let ctx = TurnRunContext {
         config,
         executor,
         events,
         decisions,
-        cancel,
-        client: &client,
+        cancel_handle: cancel,
+        cancel: cancel.legacy_flag_ref(),
+        client: Some(&client),
         endpoint: &endpoint,
         run_id: &run_id,
         pinned_generation,
@@ -147,6 +259,8 @@ pub fn run_freehand_turn(
         max_retries: config.max_retries.min(4),
         context_limit: config.resolved_context_window_limit(),
         started: Instant::now(),
+        run_recovery_budget: None,
+        budget_ledger: None,
     };
     let mut state = TurnState {
         policy_request,
@@ -156,15 +270,14 @@ pub fn run_freehand_turn(
         transcript,
         turn: 0,
         last_batch_tool_ids: Vec::new(),
-        last_turn_footer: None,
-        backup_available: false,
-        just_reverted: false,
         stream_options_disabled: false,
         reasoning_content_stripped: false,
         overflow_compact_retried: false,
         emergency_compacted_this_turn: false,
         last_prompt_tokens_if_unmodified: None,
         transcript_revision,
+        logical_turn_id: next_logical_turn_id,
+        committer,
         consecutive_tool_failures: 0,
         last_tool_signature: None,
         repeated_tool_calls: 0,
@@ -273,6 +386,10 @@ pub fn run_freehand_turn(
                     cancel_run(&ctx, state, Some(msg_id));
                     return;
                 }
+                HttpStreamOutcome::PostToolRejected(rejected) => {
+                    fail_run(&ctx, state, msg_id, rejected.to_user_message(), false);
+                    return;
+                }
                 HttpStreamOutcome::Failed(err) => {
                     fail_run(&ctx, state, msg_id, err, false);
                     return;
@@ -334,14 +451,7 @@ pub fn run_freehand_turn(
                 message_id: msg_id.clone(),
                 error: None,
             });
-            finish_without_tool_calls(
-                &ctx,
-                state,
-                msg_id,
-                &accum.content,
-                &accum.opaque_blocks,
-                &accum.output_blocks,
-            );
+            finish_without_tool_calls(&ctx, state, msg_id, &accum);
             return;
         }
         if let Some(reason) = check_turn_guards(&ctx, turn_token_total, turn_started) {
@@ -366,5 +476,6 @@ pub fn run_freehand_turn(
         ) {
             return;
         }
+        state.logical_turn_id = state.logical_turn_id.saturating_add(1);
     }
 }

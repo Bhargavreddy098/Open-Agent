@@ -4,9 +4,10 @@ use super::*;
 fn write_lease_blocks_second_session_and_names_owner() -> std::io::Result<()> {
     let (workspace, session_one) = temp_dirs()?;
     let (_, session_two) = temp_dirs()?;
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
+    )
+    .map_err(std::io::Error::other)?;
     let server_one = MockServer::start(vec![
         MockResponse::ok(sse_bash_call("call_1", "touch owner.txt", None, None)),
         MockResponse::ok(json_final("owner done", None)),
@@ -18,7 +19,7 @@ fn write_lease_blocks_second_session_and_names_owner() -> std::io::Result<()> {
     );
     cfg_one.session_id = SessionId::new("sess-owner");
     cfg_one.run_id = Some("run-owner".to_owned());
-    cfg_one.sqlite_store = Some(Arc::clone(&store));
+    cfg_one.sqlite_store = Some(store.clone());
     cfg_one.boot_id = Some("boot-a".to_owned());
 
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
@@ -38,7 +39,7 @@ fn write_lease_blocks_second_session_and_names_owner() -> std::io::Result<()> {
 
     let (ev1_tx, ev1_rx) = std::sync::mpsc::channel();
     let (_p1_tx, p1_rx) = std::sync::mpsc::channel();
-    let cancel_one = Arc::new(AtomicBool::new(false));
+    let cancel_one = CancelHandle::new();
     let handle_one = std::thread::spawn(move || {
         run_freehand_turn(&cfg_one, &exec_one, &ev1_tx, &p1_rx, &cancel_one);
     });
@@ -48,10 +49,9 @@ fn write_lease_blocks_second_session_and_names_owner() -> std::io::Result<()> {
         .map_err(|_| std::io::Error::other("run 1 did not acquire lease in time"))?;
 
     let workspace_key = normalize_lease_workspace_id(&workspace);
+    let wk_active = workspace_key.clone();
     let active = store
-        .lock()
-        .map_err(|_| std::io::Error::other("store lock failed"))?
-        .active_lease(&workspace_key)
+        .exec(move |db| db.active_lease(&wk_active))
         .map_err(std::io::Error::other)?;
     let active = active.ok_or_else(|| std::io::Error::other("expected active lease"))?;
     assert_eq!(active.owner_session_id, "sess-owner");
@@ -67,7 +67,7 @@ fn write_lease_blocks_second_session_and_names_owner() -> std::io::Result<()> {
     let mut cfg_two = config(server_two.base_url.clone(), workspace.clone(), session_two);
     cfg_two.session_id = SessionId::new("sess-contender");
     cfg_two.run_id = Some("run-contender".to_owned());
-    cfg_two.sqlite_store = Some(Arc::clone(&store));
+    cfg_two.sqlite_store = Some(store.clone());
     cfg_two.boot_id = Some("boot-a".to_owned());
     let exec_two = MockExecutor::successful();
     let events_two = run_events(&cfg_two, &exec_two);
@@ -106,9 +106,7 @@ fn write_lease_blocks_second_session_and_names_owner() -> std::io::Result<()> {
 
     // Guard drop released the lease when run 1 exited.
     let after = store
-        .lock()
-        .map_err(|_| std::io::Error::other("store lock failed"))?
-        .active_lease(&workspace_key)
+        .exec(move |db| db.active_lease(&workspace_key))
         .map_err(std::io::Error::other)?;
     assert!(after.is_none(), "expected lease to be released after run 1");
     Ok(())
@@ -191,15 +189,15 @@ fn write_lease_stale_reclaim_vs_live_owner() -> std::io::Result<()> {
 fn non_idempotent_tool_records_dispatched_before_exec_and_outcome_unknown_on_transport_err()
 -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
-    let store_in_exec = Arc::clone(&store);
+    )
+    .map_err(std::io::Error::other)?;
+    let store_in_exec = store.clone();
     let observed_state = Arc::new(Mutex::new(None::<AttemptState>));
     let observed_in_exec = Arc::clone(&observed_state);
     let exec = MockExecutor::new(move |_, _, _| {
-        if let Ok(guard) = store_in_exec.lock()
-            && let Ok(rows) = guard.attempts_for_run("run-attempt-bash")
+        if let Ok(rows) = store_in_exec.exec(|guard| guard.attempts_for_run("run-attempt-bash"))
             && let Some(first) = rows.first()
             && let Ok(mut slot) = observed_in_exec.lock()
         {
@@ -213,7 +211,7 @@ fn non_idempotent_tool_records_dispatched_before_exec_and_outcome_unknown_on_tra
     ])?;
     let mut cfg = config(server.base_url.clone(), workspace, session);
     cfg.run_id = Some("run-attempt-bash".to_owned());
-    cfg.sqlite_store = Some(Arc::clone(&store));
+    cfg.sqlite_store = Some(store.clone());
     let events = run_events(&cfg, &exec);
     let _ = server.finish();
     let (ok, error, _) = finished_outcome(&events);
@@ -230,9 +228,7 @@ fn non_idempotent_tool_records_dispatched_before_exec_and_outcome_unknown_on_tra
         "attempt must be Dispatched before executor runs"
     );
     let attempts = store
-        .lock()
-        .map_err(|_| std::io::Error::other("store lock failed"))?
-        .attempts_for_run("run-attempt-bash")
+        .exec(|guard| guard.attempts_for_run("run-attempt-bash"))
         .map_err(std::io::Error::other)?;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].target, "bash");
@@ -292,12 +288,13 @@ if (m.method === 'initialize') {{
         default_policy: ToolApprovalDefault::Allow,
         cached_tools: Vec::new(),
     };
-    let status = crate::mcp::probe_mcp_server(&mcp_cfg);
+    let status = crate::mcp::probe_mcp_server(&mcp_cfg, WorkspaceTrust::trusted(0));
     assert_eq!(status.tools.len(), 1);
 
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
+    )
+    .map_err(std::io::Error::other)?;
     let server = MockServer::start(vec![
         MockResponse::ok(sse_tool_call(
             "call_mcp_drop",
@@ -309,7 +306,7 @@ if (m.method === 'initialize') {{
     ])?;
     let mut cfg = config(server.base_url.clone(), workspace.clone(), session.clone());
     cfg.run_id = Some("run-attempt-mcp".to_owned());
-    cfg.sqlite_store = Some(Arc::clone(&store));
+    cfg.sqlite_store = Some(store.clone());
     cfg.extensions = Some(FreehandExtensions {
         mcp_servers: vec![mcp_cfg],
         mcp_statuses: vec![status],
@@ -329,9 +326,7 @@ if (m.method === 'initialize') {{
     assert_eq!(call_count, 1, "MCP call must execute exactly once");
 
     let attempts = store
-        .lock()
-        .map_err(|_| std::io::Error::other("store lock failed"))?
-        .attempts_for_run("run-attempt-mcp")
+        .exec(|guard| guard.attempts_for_run("run-attempt-mcp"))
         .map_err(std::io::Error::other)?;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].target, "mcp__srv_drop__drop");
@@ -349,9 +344,10 @@ if (m.method === 'initialize') {{
 #[test]
 fn billed_usage_records_every_provider_request_and_dedupes_request_id() -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
+    )
+    .map_err(std::io::Error::other)?;
     let server = MockServer::start(vec![
         MockResponse::ok(sse_bash_call(
             "call_bill_1",
@@ -375,35 +371,24 @@ fn billed_usage_records_every_provider_request_and_dedupes_request_id() -> std::
     let mut cfg = config(server.base_url.clone(), workspace.clone(), session.clone());
     cfg.session_id = SessionId::new("sess-billing-1");
     cfg.run_id = Some("run-billing-1".to_owned());
-    cfg.sqlite_store = Some(Arc::clone(&store));
+    cfg.sqlite_store = Some(store.clone());
     let exec = MockExecutor::successful();
     let events = run_events(&cfg, &exec);
     let _ = server.finish();
     let (ok, error, _) = finished_outcome(&events);
     assert!(ok, "unexpected error: {error:?}");
 
-    let (rows, totals_before, inserted_dup, rows_after, totals_after) = {
-        let mut guard = store
-            .lock()
-            .map_err(|_| std::io::Error::other("store lock failed"))?;
-        let rows = guard
-            .usage_rows_for_session("sess-billing-1")
-            .map_err(std::io::Error::other)?;
-        let totals_before = guard
-            .usage_totals_for_session("sess-billing-1")
-            .map_err(std::io::Error::other)?;
-        let dup = rows[0].clone();
-        let inserted_dup = guard
-            .insert_billed_usage(&dup)
-            .map_err(std::io::Error::other)?;
-        let rows_after = guard
-            .usage_rows_for_session("sess-billing-1")
-            .map_err(std::io::Error::other)?;
-        let totals_after = guard
-            .usage_totals_for_session("sess-billing-1")
-            .map_err(std::io::Error::other)?;
-        (rows, totals_before, inserted_dup, rows_after, totals_after)
-    };
+    let (rows, totals_before, inserted_dup, rows_after, totals_after) = store
+        .exec(|guard| {
+            let rows = guard.usage_rows_for_session("sess-billing-1")?;
+            let totals_before = guard.usage_totals_for_session("sess-billing-1")?;
+            let dup = rows[0].clone();
+            let inserted_dup = guard.insert_billed_usage(&dup)?;
+            let rows_after = guard.usage_rows_for_session("sess-billing-1")?;
+            let totals_after = guard.usage_totals_for_session("sess-billing-1")?;
+            Ok((rows, totals_before, inserted_dup, rows_after, totals_after))
+        })
+        .map_err(std::io::Error::other)?;
 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].request_id, "run-billing-1:turn-1");

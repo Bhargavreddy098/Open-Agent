@@ -1,4 +1,5 @@
 use super::*;
+use crate::policy::resolver::TRUSTED_APPCONTAINER_ENABLED;
 
 #[test]
 fn unavailable_mandatory_sandbox_sets_effective_policy_and_decision() {
@@ -69,11 +70,12 @@ fn unavailable_mandatory_sandbox_sets_effective_policy_and_decision() {
         let resolved = resolve(&req, &action);
         assert_eq!(resolved.decision, expected, "{name}");
         let sandbox_available = req.sandbox_capabilities.mandatory_sandbox_available();
-        let expected_requirement = if req.trust.is_trusted() && !sandbox_available {
-            SandboxRequirement::NotRequired
-        } else {
-            SandboxRequirement::Required
-        };
+        let expected_requirement =
+            if req.trust.is_trusted() && !(TRUSTED_APPCONTAINER_ENABLED && sandbox_available) {
+                SandboxRequirement::NotRequired
+            } else {
+                SandboxRequirement::Required
+            };
         assert_eq!(
             resolved.effective.sandbox_required, expected_requirement,
             "{name}"

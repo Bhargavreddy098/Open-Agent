@@ -113,18 +113,41 @@ impl AttemptRecord {
         Ok(())
     }
 
-    /// Records a failure before any bytes reached the target.
+    /// Records a proven failure before any bytes reached the target.
     ///
     /// Only valid from [`AttemptState::Prepared`] with a zero dispatch count.
-    /// A post-dispatch failure must use [`Self::mark_outcome_unknown`].
+    /// A post-dispatch failure must use [`Self::mark_failed`] (when confirmed)
+    /// or [`Self::mark_outcome_unknown`] (when ambiguous).
     ///
     /// # Errors
     ///
     /// Returns [`AttemptError::InvalidTransition`] when not prepared or when
     /// the dispatch count is non-zero.
+    pub fn mark_failed_pre_dispatch(&mut self, now: i64) -> Result<(), AttemptError> {
+        self.validate_transition(AttemptState::FailedPreDispatch)?;
+        if self.dispatch_count != 0 {
+            return Err(AttemptError::InvalidTransition {
+                from: self.state,
+                to: AttemptState::FailedPreDispatch,
+            });
+        }
+        self.state = AttemptState::FailedPreDispatch;
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Records a confirmed failure from an executed target.
+    ///
+    /// Only valid from [`AttemptState::Dispatched`] with `dispatch_count >= 1`.
+    /// Failures before dispatch must use [`Self::mark_failed_pre_dispatch`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttemptError::InvalidTransition`] when not dispatched or when
+    /// `dispatch_count == 0`.
     pub fn mark_failed(&mut self, now: i64) -> Result<(), AttemptError> {
         self.validate_transition(AttemptState::Failed)?;
-        if self.dispatch_count != 0 {
+        if self.dispatch_count == 0 {
             return Err(AttemptError::InvalidTransition {
                 from: self.state,
                 to: AttemptState::Failed,
@@ -137,8 +160,7 @@ impl AttemptRecord {
 
     /// Records that dispatch happened but the outcome is unknown.
     ///
-    /// Only valid from [`AttemptState::Dispatched`]; post-dispatch failures are
-    /// never recorded as [`AttemptState::Failed`].
+    /// Only valid from [`AttemptState::Dispatched`].
     ///
     /// # Errors
     ///
@@ -153,12 +175,14 @@ impl AttemptRecord {
 
     /// Returns an attempt to [`AttemptState::Prepared`] for another dispatch.
     ///
-    /// An [`AttemptState::Failed`] attempt (pre-dispatch failure with a zero
-    /// dispatch count) may always begin a retry. An
-    /// [`AttemptState::OutcomeUnknown`] attempt may only begin a retry when
-    /// this is an explicit [`RetryInitiator::UserInitiated`] request and
+    /// An [`AttemptState::FailedPreDispatch`] attempt (with a zero dispatch
+    /// count) may always begin a retry. An [`AttemptState::OutcomeUnknown`]
+    /// attempt may only begin a retry when this is an explicit
+    /// [`RetryInitiator::UserInitiated`] request and
     /// [`RetryClass::may_retry_after_dispatch`] holds for the recorded
-    /// idempotency key and target support.
+    /// idempotency key and target support. Post-dispatch
+    /// [`AttemptState::Failed`] and [`AttemptState::Confirmed`] attempts are
+    /// terminal.
     ///
     /// # Errors
     ///
@@ -172,7 +196,7 @@ impl AttemptRecord {
         server_support: ServerIdempotency,
     ) -> Result<(), AttemptError> {
         match self.state {
-            AttemptState::Failed => {
+            AttemptState::FailedPreDispatch if self.dispatch_count == 0 => {
                 self.state = AttemptState::Prepared;
                 self.updated_at = now;
                 Ok(())
@@ -193,12 +217,14 @@ impl AttemptRecord {
                     })
                 }
             }
-            AttemptState::Prepared | AttemptState::Dispatched | AttemptState::Confirmed => {
-                Err(AttemptError::InvalidTransition {
-                    from: self.state,
-                    to: AttemptState::Prepared,
-                })
-            }
+            AttemptState::FailedPreDispatch
+            | AttemptState::Failed
+            | AttemptState::Prepared
+            | AttemptState::Dispatched
+            | AttemptState::Confirmed => Err(AttemptError::InvalidTransition {
+                from: self.state,
+                to: AttemptState::Prepared,
+            }),
         }
     }
 
@@ -206,18 +232,17 @@ impl AttemptRecord {
     /// explicit user-initiated retry request.
     ///
     /// Automatic retry is only permitted for attempts that never reached the
-    /// target: [`AttemptState::Prepared`] and a pre-dispatch
-    /// [`AttemptState::Failed`] with a zero dispatch count. In-flight,
-    /// outcome-unknown, and confirmed attempts are never replayed
-    /// automatically; post-dispatch retry requires [`Self::begin_retry`] with
-    /// [`RetryInitiator::UserInitiated`] and the class/idempotency rule.
+    /// target: [`AttemptState::Prepared`] and
+    /// [`AttemptState::FailedPreDispatch`] with a zero dispatch count.
+    /// In-flight, outcome-unknown, confirmed, and post-dispatch failed attempts
+    /// are never replayed automatically.
     pub const fn allows_automatic_retry(&self) -> bool {
         match self.state {
-            AttemptState::Prepared => true,
-            AttemptState::Failed => self.dispatch_count == 0,
-            AttemptState::Dispatched | AttemptState::OutcomeUnknown | AttemptState::Confirmed => {
-                false
-            }
+            AttemptState::Prepared | AttemptState::FailedPreDispatch => self.dispatch_count == 0,
+            AttemptState::Dispatched
+            | AttemptState::OutcomeUnknown
+            | AttemptState::Confirmed
+            | AttemptState::Failed => false,
         }
     }
 

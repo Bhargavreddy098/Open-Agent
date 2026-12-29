@@ -1,4 +1,5 @@
 use super::*;
+use crate::policy::resolver::resolve_policy_with_appcontainer_gate;
 
 #[test]
 fn precedence_order_matches_the_plan() {
@@ -39,7 +40,7 @@ fn resolve_policy_maps_trust_and_capabilities() -> Result<(), String> {
             WorkspaceTrust::trusted(1),
             sandboxed(),
             HostExecution::Allowed,
-            SandboxRequirement::Required,
+            SandboxRequirement::NotRequired,
         ),
         (
             WorkspaceTrust::trusted(1),
@@ -89,6 +90,12 @@ fn resolve_policy_maps_trust_and_capabilities() -> Result<(), String> {
     assert_eq!(empty.fs_write_roots, Vec::new());
     assert!(empty.network.is_denied());
     assert!(empty.env.is_empty());
+    // When the trusted AppContainer gate is explicitly enabled, trusted + sandboxed requires it.
+    let gated = resolve_policy_with_appcontainer_gate(
+        &request(WorkspaceTrust::trusted(1), PermissionMode::Ask, sandboxed()),
+        true,
+    );
+    assert_eq!(gated.sandbox_required, SandboxRequirement::Required);
     Ok(())
 }
 

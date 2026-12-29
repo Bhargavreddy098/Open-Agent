@@ -77,7 +77,9 @@ impl OpenAgentShell {
             }
             configured_secrets.insert(plugin.id.clone(), set_vars);
         }
-        let recent_hooks = self.recent_hooks.clone();
+        let recent_hooks = self
+            .run_coord
+            .hooks_for_active(self.active_session_id.as_ref());
         let openai_entries = self.openai_marketplace_entries.clone();
         self.settings_view.update(cx, |v, cx| {
             v.set_extensions_data(

@@ -63,11 +63,13 @@ impl Admission {
     }
 
     /// Returns the number of currently free execution slots.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn available_slots(&self) -> usize {
         self.slots.available_permits()
     }
 
     /// Returns the number of currently free queue slots.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn available_queue(&self) -> usize {
         self.queue.available_permits()
     }
@@ -157,6 +159,7 @@ impl Admission {
 
     /// Acquires a queue slot, waits for an execution slot within
     /// `admission_timeout`, drops the queue slot, and returns a [`Permit`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn acquire(&self, cancel: &CancelToken) -> Result<Permit, GatewayError> {
         self.acquire_inner(cancel, None).await
     }
@@ -164,6 +167,7 @@ impl Admission {
     /// Same as [`Self::acquire`], also returning `Err(GatewayError::Cancelled)`
     /// if `runtime_cancel` fires. Callers that need `GatewayError::Shutdown`
     /// on runtime cancellation should use [`Self::acquire_slot_with_runtime`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn acquire_with_runtime(
         &self,
         cancel: &CancelToken,
@@ -172,6 +176,7 @@ impl Admission {
         self.acquire_inner(cancel, Some(runtime_cancel)).await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn acquire_inner(
         &self,
         cancel: &CancelToken,
@@ -200,6 +205,7 @@ impl Admission {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn acquire_stage(
         &self,
         semaphore: &Arc<Semaphore>,
@@ -227,6 +233,7 @@ fn clamped_deadline(timeout: Duration) -> Instant {
         .unwrap_or_else(Instant::now)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn acquire_semaphore_with_deadline(
     semaphore: &Arc<Semaphore>,
     deadline: Instant,
@@ -326,11 +333,13 @@ impl ByteBudget {
     }
 
     /// Returns the maximum byte capacity of this budget.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn cap(&self) -> usize {
         self.cap
     }
 
     /// Returns the number of bytes currently reserved.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::Acquire)
     }
@@ -359,6 +368,7 @@ impl ByteBudget {
 
     /// Reserves `n` bytes from the budget, waiting until space frees or
     /// `cancel` fires.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         n: usize,

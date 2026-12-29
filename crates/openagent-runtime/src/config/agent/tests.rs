@@ -44,7 +44,12 @@ fn session_start_hooks_run_enabled_and_skip_disabled() -> std::io::Result<()> {
             plugin_id: None,
         },
     ];
-    let records = run_session_start_hooks(&hooks, &root);
+    let records = run_session_start_hooks(
+        &hooks,
+        &root,
+        &openagent_protocol::policy::WorkspaceTrust::trusted(0),
+        None,
+    );
     assert_eq!(records.len(), 1);
     assert!(records[0].ok);
     assert!(root.join("ran.txt").exists());
@@ -334,5 +339,95 @@ fn http_clients_never_follow_redirects_or_leak_custom_auth_headers() -> Result<(
     let _ = redir_thread.join();
     let _ = trap_thread.join();
     assert_eq!(trap_hits.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn hook_matcher_uses_exact_match_not_substring() -> std::io::Result<()> {
+    let root = temp_workspace()?;
+    #[cfg(target_os = "windows")]
+    let write_cmd = |file: &str| format!("Set-Content -Path '{file}' -Value 'ran'");
+    #[cfg(not(target_os = "windows"))]
+    let write_cmd = |file: &str| format!("touch '{file}'");
+
+    let hooks = vec![
+        HookConfig {
+            id: HookId::new("hook_sub"),
+            name: "Short matcher".to_owned(),
+            trigger: HookTrigger::PreToolUse,
+            matcher: "sh".to_owned(),
+            command: write_cmd("should-not-run.txt"),
+            enabled: true,
+            plugin_id: None,
+        },
+        HookConfig {
+            id: HookId::new("hook_exact"),
+            name: "Exact matcher".to_owned(),
+            trigger: HookTrigger::PreToolUse,
+            matcher: "dashboard_tool".to_owned(),
+            command: write_cmd("exact-ran.txt"),
+            enabled: true,
+            plugin_id: None,
+        },
+    ];
+    let records = super::execute_hooks_with_timeout(
+        &hooks,
+        HookTrigger::PreToolUse,
+        "dashboard_tool",
+        &root,
+        &openagent_protocol::policy::WorkspaceTrust::trusted(0),
+        Duration::from_secs(10),
+        None,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        records.len(),
+        1,
+        "substring matcher 'sh' must not fire on 'dashboard_tool'"
+    );
+    assert_eq!(records[0].hook_id, HookId::new("hook_exact"));
+    Ok(())
+}
+
+#[test]
+fn imp16_hooks_untrusted_workspace_blocks_execution() -> std::io::Result<()> {
+    let root =
+        std::env::temp_dir().join(format!("oa-hook-untrusted-{}", crate::store::new_id("t")));
+    std::fs::create_dir_all(&root)?;
+    let marker = root.join("should-not-exist.txt");
+    #[cfg(target_os = "windows")]
+    let command = format!(
+        "Set-Content -Path '{}' -Value 'ran'",
+        marker.display().to_string().replace('\'', "''")
+    );
+    #[cfg(not(target_os = "windows"))]
+    let command = format!(
+        "touch '{}'",
+        marker.display().to_string().replace('\'', "'\\''")
+    );
+
+    let hooks = vec![HookConfig {
+        id: HookId::new("hook_untrusted"),
+        name: "Untrusted".to_owned(),
+        trigger: HookTrigger::OnSessionStart,
+        matcher: String::new(),
+        command,
+        enabled: true,
+        plugin_id: None,
+    }];
+    let records = run_session_start_hooks(
+        &hooks,
+        &root,
+        &openagent_protocol::policy::WorkspaceTrust::Untrusted,
+        None,
+    );
+    let existed = marker.exists();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        !existed,
+        "IMP-16: untrusted workspace must NOT execute hooks"
+    );
+    assert_eq!(records.len(), 1);
+    assert!(!records[0].ok);
     Ok(())
 }

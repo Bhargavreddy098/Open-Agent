@@ -51,6 +51,8 @@ fn gateway_stream_strips_stream_options_and_falls_back_pre_delta() -> Result<(),
             &format!("http://{addr}/v1"),
             "test-model",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-test".to_owned()),
         pricing: Some(openagent_protocol::ModelPricingMeta {
             input_usd_micros_per_million: 2_000_000,
@@ -266,6 +268,8 @@ fn gateway_stream_aborts_on_stall_timeout() -> Result<(), String> {
             &format!("http://{addr}/v1"),
             "stall-model",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-test".to_owned()),
         pricing: None,
     };
@@ -341,6 +345,8 @@ fn gateway_stream_falls_back_to_secondary_on_503() -> Result<(), String> {
             &format!("http://{a1}/v1"),
             "m1",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-1".to_owned()),
         pricing: None,
     };
@@ -351,6 +357,8 @@ fn gateway_stream_falls_back_to_secondary_on_503() -> Result<(), String> {
             &format!("http://{a2}/v1"),
             "m2",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-2".to_owned()),
         pricing: None,
     };
@@ -487,6 +495,8 @@ fn blocking_transport_eof_without_terminal_returns_err() -> Result<(), String> {
             &format!("http://{addr}/v1"),
             "m1",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-test".to_owned()),
         pricing: None,
     };
@@ -520,47 +530,6 @@ fn blocking_transport_eof_without_terminal_returns_err() -> Result<(), String> {
         "EOF without finish_reason or [DONE] must fail, got {res:?}"
     );
     Ok(())
-}
-
-#[test]
-fn convert_multimodal_tool_result_emits_diagnostic_and_redacts_base64() {
-    let msgs = vec![serde_json::json!({
-        "role": "tool",
-        "tool_call_id": "call_img",
-        "name": "screenshot",
-        "content": [
-            { "type": "text", "text": "captured screen" },
-            { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA==" } }
-        ]
-    })];
-    let res = transport::openai_messages_to_canonical_with_diagnostics(&msgs);
-    assert_eq!(res.messages.len(), 1);
-    assert!(
-        res.diagnostics.iter().any(|d| matches!(
-            d,
-            transport::ConversionDiagnostic::UnsupportedMultimodalToolResult { .. }
-        )),
-        "expected UnsupportedMultimodalToolResult diagnostic, got {:?}",
-        res.diagnostics
-    );
-    let tr = res.messages[0].blocks.iter().find_map(|b| match b {
-        ContentBlock::ToolResult(t) => Some(t),
-        _ => None,
-    });
-    assert!(tr.is_some());
-    if let Some(tr) = tr {
-        assert!(tr.content.contains("captured screen"), "{}", tr.content);
-        assert!(
-            tr.content.contains("omitted multimodal image payload"),
-            "expected placeholder, got {}",
-            tr.content
-        );
-        assert!(
-            !tr.content.contains("iVBORw0KGgoAAAANSUhEUgAAAA=="),
-            "raw base64 image payload must not leak into text: {}",
-            tr.content
-        );
-    }
 }
 
 #[test]
@@ -655,6 +624,8 @@ fn gateway_stream_retries_inline_error_pre_delta_when_retryable_hint() -> Result
             &format!("http://{a1}"),
             "claude-sonnet-4-5",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-1".to_owned()),
         pricing: None,
     };
@@ -665,6 +636,8 @@ fn gateway_stream_retries_inline_error_pre_delta_when_retryable_hint() -> Result
             &format!("http://{a2}"),
             "claude-sonnet-4-5",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("sk-2".to_owned()),
         pricing: None,
     };
@@ -730,6 +703,8 @@ fn gemini_single_part_thought_signature_preserved_in_output_blocks() -> Result<(
             &format!("http://{addr}"),
             "gemini-2.5-pro",
         ),
+        source_kind: openagent_protocol::ProviderSourceKind::Byok,
+        connection_id: None,
         api_key: Some("gm-key".to_owned()),
         pricing: None,
     };

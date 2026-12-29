@@ -3,11 +3,17 @@
 
 use super::super::admission::{CompositeEventTicket, estimate_event_bytes};
 use super::super::cancel::CancelToken;
-use super::super::error::{GatewayError, TimeoutStage};
+use super::super::error::{
+    GatewayError, PartialStreamSnapshot, TimeoutStage, block_reason_for_error,
+    extract_retry_after_raw, is_semantic_output_event,
+};
 use super::super::http::read_truncated_error_body;
 use super::super::request::{Credential, GatewayRequest};
 use super::super::{GatewayEvent, GatewayOutcome};
 use super::{ResolvedDeadlines, StreamSink, TaskContext, race_with_sink_and_deadline};
+use crate::gateway::accumulate::EventAccumulator;
+use crate::gateway::decoder::ToolExecutionEligibility;
+use crate::gateway::limits::DecoderLimits;
 use crate::gateway::{FinishReason, NormalizedStreamEvent, NormalizedUsage};
 use reqwest::StatusCode;
 use tokio::sync::mpsc;
@@ -22,6 +28,8 @@ pub(super) async fn read_error_or_cancel(
     credential: &Credential,
     sink_tx: Option<&mpsc::Sender<(GatewayEvent, CompositeEventTicket)>>,
 ) -> GatewayError {
+    // Capture Retry-After headers before draining the error body or dropping `resp`.
+    let retry_after_raw = extract_retry_after_raw(resp.headers());
     let body_res = race_with_sink_and_deadline(
         read_truncated_error_body(
             resp,
@@ -52,22 +60,92 @@ pub(super) async fn read_error_or_cancel(
             if overall.is_some_and(|at| Instant::now() >= at) {
                 return GatewayError::Timeout(TimeoutStage::Overall);
             }
-            GatewayError::status_with_credential(status, &excerpt, credential.expose_secret())
+            GatewayError::status_with_credential_and_retry_after(
+                status,
+                &excerpt,
+                credential.expose_secret(),
+                retry_after_raw,
+            )
         }
         Err(err) => err,
     }
 }
 
-#[derive(Default)]
 pub(super) struct StreamFoldState {
     saw_explicit_finish: bool,
+    saw_finish: Option<FinishReason>,
     blocked_reason: Option<crate::gateway::decoder::ToolBlockReason>,
     tool_args: std::collections::BTreeMap<usize, String>,
     tool_args_total: usize,
     saw_completed_tool: std::collections::BTreeSet<usize>,
+    replay_unsafe_boundary_crossed: bool,
+    partial_acc: EventAccumulator,
 }
 
 impl StreamFoldState {
+    pub(super) fn new(limits: DecoderLimits) -> Self {
+        Self {
+            saw_explicit_finish: false,
+            saw_finish: None,
+            blocked_reason: None,
+            tool_args: std::collections::BTreeMap::new(),
+            tool_args_total: 0,
+            saw_completed_tool: std::collections::BTreeSet::new(),
+            replay_unsafe_boundary_crossed: false,
+            partial_acc: EventAccumulator::new(limits),
+        }
+    }
+
+    pub(super) fn into_snapshot(
+        self,
+        outcome: &GatewayOutcome,
+        error: &GatewayError,
+    ) -> PartialStreamSnapshot {
+        let completed = self.partial_acc.finalize(false);
+        let reason = self
+            .blocked_reason
+            .unwrap_or_else(|| block_reason_for_error(error));
+        PartialStreamSnapshot {
+            finish_reason: self.saw_finish,
+            text: completed.text,
+            reasoning: completed.reasoning,
+            refusal: completed.refusal,
+            blocks: completed.blocks,
+            opaque_blocks: completed.opaque_blocks,
+            tool_calls: completed.tool_calls,
+            usage: completed.usage,
+            response_id: completed
+                .response_id
+                .or_else(|| outcome.response_id.clone()),
+            omitted_blocks: outcome.omitted_blocks.clone(),
+            bytes_received: outcome.bytes_received,
+            replay_unsafe_boundary_crossed: self.replay_unsafe_boundary_crossed,
+            execution_eligibility: ToolExecutionEligibility::Blocked(reason),
+        }
+    }
+
+    fn record_partial_event(
+        &mut self,
+        event: &NormalizedStreamEvent,
+        credential: &Credential,
+    ) -> Result<(), GatewayError> {
+        if is_semantic_output_event(event) {
+            self.replay_unsafe_boundary_crossed = true;
+        }
+        if let NormalizedStreamEvent::Finish(reason) = event {
+            let current_is_ok = matches!(
+                self.saw_finish,
+                None | Some(FinishReason::Stop | FinishReason::ToolCalls)
+            );
+            let next_is_ok = matches!(reason, FinishReason::Stop | FinishReason::ToolCalls);
+            if self.saw_finish.is_none() || (current_is_ok && !next_is_ok) {
+                self.saw_finish = Some(*reason);
+            }
+        }
+        self.partial_acc
+            .push(event.clone())
+            .map_err(|err| GatewayError::from_decode_error(err, credential.expose_secret()))
+    }
     fn block_once(&mut self, reason: crate::gateway::decoder::ToolBlockReason) {
         if self.blocked_reason.is_none() {
             self.blocked_reason = Some(reason);
@@ -129,7 +207,8 @@ pub(super) async fn emit_events(
     limits: &crate::gateway::limits::DecoderLimits,
     sink: &StreamSink<'_>,
 ) -> Result<(), GatewayError> {
-    for ev in events {
+    let mut iter = events.into_iter();
+    while let Some(ev) = iter.next() {
         if let NormalizedStreamEvent::InlineError {
             message,
             code,
@@ -137,15 +216,27 @@ pub(super) async fn emit_events(
             retryable_hint,
         } = &ev
         {
-            return Err(GatewayError::inline_detailed(
+            let err = GatewayError::inline_detailed(
                 message,
                 code.as_deref(),
                 kind.as_deref(),
                 *retryable_hint,
                 credential.expose_secret(),
-            ));
+            );
+            fold_state.block_once(crate::gateway::decoder::ToolBlockReason::ProviderError);
+            let _ = fold_state.record_partial_event(&ev, credential);
+            // Fold any trailing metadata/usage/continuation events from the same frame
+            // before returning the inline error so `PartialStreamSnapshot` stays complete.
+            for trailing in iter {
+                if !matches!(trailing, NormalizedStreamEvent::InlineError { .. }) {
+                    let _ = fold_state.record_partial_event(&trailing, credential);
+                    let _ = fold_event(outcome, fold_state, &trailing, limits, credential);
+                }
+            }
+            return Err(err);
         }
         fold_event(outcome, fold_state, &ev, limits, credential)?;
+        fold_state.record_partial_event(&ev, credential)?;
         let event_bytes = estimate_event_bytes(&ev);
         let ticket = acquire_ticket_or_closed(sink, event_bytes).await?;
         send_event_cancel_safe_inner(

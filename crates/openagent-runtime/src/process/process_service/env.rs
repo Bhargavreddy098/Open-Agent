@@ -1,6 +1,7 @@
 use super::{ProcessError, ProcessOutcome, ProcessRequest};
 use openagent_protocol::policy::{EffectivePolicy, EnvPolicy, WorkspaceRoot};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -54,6 +55,23 @@ fn lookup_parent_value<'a>(parent: &'a BTreeMap<String, String>, name: &str) -> 
     }
 }
 
+fn contains_nul(value: &OsStr) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        value.encode_wide().any(|unit| unit == 0)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        value.as_bytes().contains(&0)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        value.to_string_lossy().contains('\0')
+    }
+}
+
 pub(super) fn validate_request(
     request: &ProcessRequest,
     policy: &EffectivePolicy,
@@ -61,6 +79,21 @@ pub(super) fn validate_request(
     if request.program.trim().is_empty() {
         return Err(ProcessError::InvalidRequest {
             reason: "program must not be empty".to_owned(),
+        });
+    }
+    if contains_nul(OsStr::new(&request.program)) {
+        return Err(ProcessError::InvalidRequest {
+            reason: "program must not contain embedded NUL bytes".to_owned(),
+        });
+    }
+    if request.args.iter().any(|arg| contains_nul(OsStr::new(arg))) {
+        return Err(ProcessError::InvalidRequest {
+            reason: "arguments must not contain embedded NUL bytes".to_owned(),
+        });
+    }
+    if contains_nul(request.cwd.as_os_str()) {
+        return Err(ProcessError::InvalidRequest {
+            reason: "working directory must not contain embedded NUL bytes".to_owned(),
         });
     }
     if !request.cwd.is_absolute() {

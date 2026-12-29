@@ -117,6 +117,9 @@ impl CredentialSource {
 pub struct ProviderConnection {
     /// Provider identifier.
     pub id: ProviderId,
+    /// Optional stable connection identifier for replay provenance (`P1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     /// Display name.
     pub name: String,
     /// OpenAI-compatible base URL.

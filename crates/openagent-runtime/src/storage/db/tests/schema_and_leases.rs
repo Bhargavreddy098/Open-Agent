@@ -37,9 +37,13 @@ fn fresh_database_bootstraps_schema_and_pragmas() -> Result<(), SqliteError> {
     let journal_mode: String = db
         .conn
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+    let synchronous: i64 = db
+        .conn
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))?;
     assert_eq!(foreign_keys, 1);
     assert_eq!(secure_delete, 1);
     assert_eq!(journal_mode, "wal");
+    assert_eq!(synchronous, 2);
     let rows: i64 = db
         .conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
@@ -78,7 +82,7 @@ fn migration_v1_to_v3_fixture_backs_up_and_upgrades() -> Result<(), SqliteError>
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| test_failure("invalid version"))?
     };
-    assert_eq!(versions, vec![1, 2, 3]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
     // Tables introduced by v1, v2, and v3 are all usable after the upgrade.
     db.acquire_lease(
         &request("lease-1", "ws-1", &owner("s", Some("r"), 1, "b")),
@@ -97,13 +101,13 @@ fn newer_schema_is_refused() -> Result<(), SqliteError> {
     conn.execute_batch(SCHEMA_MIGRATIONS_SQL)?;
     conn.execute(
         "INSERT INTO schema_migrations (version, name, checksum, applied_at) \
-         VALUES (4, 'future', 'checksum', 1)",
+         VALUES (5, 'future', 'checksum', 1)",
         [],
     )?;
     drop(conn);
     match Db::open(&path) {
         Err(SqliteError::SchemaTooNew { found, supported }) => {
-            assert_eq!(found, 4);
+            assert_eq!(found, 5);
             assert_eq!(supported, APP_SCHEMA_VERSION);
             Ok(())
         }

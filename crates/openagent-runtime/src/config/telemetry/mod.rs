@@ -27,8 +27,13 @@ pub use crash::{
 pub use diagnostics::{
     CapabilityProbe, CopiedLog, DiagnosticsInput, DiagnosticsReport, SkippedLog, export_diagnostics,
 };
-pub use logging::{TelemetryConfig, TelemetryGuard, flush_telemetry, init_telemetry, startup_span};
+pub use logging::{
+    LogPruneReport, MAX_LOG_DISK_BYTES, MAX_LOG_RETENTION_DAYS, TelemetryConfig, TelemetryGuard,
+    TraceEvent, TraceUsage, emit_trace_event, flush_telemetry, init_telemetry, prune_log_dir,
+    startup_span,
+};
 pub use redact::{redact_for_log, register_redaction_value, register_redaction_values};
+pub(crate) use redact::{registered_redaction_values, registered_short_redaction_values};
 
 /// Name of the directory under the data directory that holds rolling log files.
 pub const LOG_DIR_NAME: &str = "logs";

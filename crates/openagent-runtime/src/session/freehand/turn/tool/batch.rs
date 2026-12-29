@@ -1,22 +1,69 @@
 use super::super::{
-    AgentEvent, AgentExecutionState, BTreeMap, Duration, INTERRUPTED_TOOL_RESULT, Instant,
+    AgentEvent, BTreeMap, BatchToolCallRef, BatchValidationError, Duration, Instant,
     McpCallOutcome, MessageId, Ordering, POLICY_CHANGED_ERROR, POLICY_CHANGED_TOOL_MESSAGE,
-    StreamAccum, StreamedToolCall, SubagentInvocation, ToolCallId, ToolStatus, TurnRunContext,
-    TurnState, Value, append_tool_message, atomic_write_json, build_tool_record, emit_failure,
-    finalize_active_subagents, handle_load_skill_call, handle_mcp_tool_call, json,
-    note_tool_failure, policy_generation_is_current, send_finished, snapshot_transcript,
-    subagent_tool_call_signature,
+    StreamAccum, StreamedToolCall, SubagentInvocation, ToolCallId, ToolOutcomeKind, ToolStatus,
+    TurnRunContext, TurnState, Value, build_tool_record, handle_load_skill_call,
+    handle_mcp_tool_call, make_execution_key, note_tool_failure, policy_generation_is_current,
+    snapshot_transcript, subagent_tool_call_signature, validate_tool_batch,
 };
 use super::bash::{BashCallOutcome, execute_bash_call};
+use super::commit::{
+    SKIPPED_GUARD_MESSAGE, build_assistant_tool_call_message, commit_and_finalize_slot,
+    commit_and_finalize_slot_with_artifact, commit_remaining_skipped, emit_batch_cancel,
+    emit_batch_failure,
+};
 use super::extensions::{
+    ReadArtifactOutcome, UpdatePlanOutcome, execute_read_artifact_call,
     execute_subagent_wave_batch, execute_update_plan_call, queue_subagent_call,
 };
+use crate::agent::{HarnessNotice, HarnessNoticeKind};
+
+fn emit_durability_degraded(ctx: &TurnRunContext<'_>, context: &str, err: &str) {
+    let scrubbed = crate::secrets::scrub_text_with_registry(err, ctx.secret_values_owned);
+    tracing::warn!(
+        error = %scrubbed,
+        context = context,
+        "durability degraded while persisting tool batch exit state"
+    );
+    let _ = ctx.events.send(AgentEvent::HarnessNotice(HarnessNotice {
+        kind: HarnessNoticeKind::General,
+        message: format!("Durability degraded ({context}): {scrubbed}"),
+    }));
+}
+
+fn close_remaining_skipped(
+    ctx: &TurnRunContext<'_>,
+    state: &mut TurnState,
+    tool_calls: &[StreamedToolCall],
+    committed_slots: &mut [Option<ToolOutcomeKind>],
+    outcome: ToolOutcomeKind,
+    message: &str,
+) -> Option<String> {
+    if let Err(err) =
+        commit_remaining_skipped(ctx, state, tool_calls, committed_slots, outcome, message)
+    {
+        emit_durability_degraded(ctx, "commit_remaining_skipped", &err);
+        Some(err)
+    } else {
+        None
+    }
+}
+
+fn failure_with_durability_note(base: String, skipped_err: Option<String>) -> String {
+    match skipped_err {
+        Some(err) => {
+            format!("{base} (durability degraded: failed to persist skipped slots: {err})")
+        }
+        None => base,
+    }
+}
 
 pub(in crate::session::freehand::turn) enum BatchOutcome {
     Continue,
     Stop,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(in crate::session::freehand::turn) fn execute_tool_batch(
     ctx: &TurnRunContext<'_>,
     state: &mut TurnState,
@@ -26,56 +73,45 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
     footer: &str,
     turn_started: Instant,
 ) -> BatchOutcome {
-    let tool_calls_json: Vec<Value> = tool_calls
+    // Two-pass atomic pre-dispatch validation across the entire batch before T0 or tool #0.
+    let batch_refs: Vec<BatchToolCallRef<'_>> = tool_calls
         .iter()
-        .map(|call| {
-            let mut obj = json!({
-                "id": call.id,
-                "type": "function",
-                "function": { "name": call.name, "arguments": call.arguments }
-            });
-            if let Some(sig) = &call.thought_signature {
-                obj["thoughtSignature"] = Value::String(sig.clone());
-            }
-            if let Some(item_id) = &call.item_id {
-                obj["itemId"] = Value::String(item_id.clone());
-            }
-            if let Some(raw) = &call.raw_arguments {
-                obj["rawArguments"] = Value::String(raw.clone());
-            }
-            obj
+        .map(|call| BatchToolCallRef {
+            id: call.id.as_str(),
+            name: call.name.as_str(),
+            arguments: call.arguments.as_str(),
+            raw_arguments: call.raw_arguments.as_deref(),
         })
         .collect();
-    let mut assistant = json!({
-        "role": "assistant",
-        "content": if accum.content.is_empty() { Value::Null } else { Value::String(accum.content.clone()) },
-        "tool_calls": tool_calls_json,
-    });
-    if !accum.reasoning.is_empty()
-        && !state.reasoning_content_stripped
-        && let Some(obj) = assistant.as_object_mut()
-    {
-        obj.insert(
-            "reasoning_content".to_owned(),
-            Value::String(accum.reasoning.clone()),
-        );
+    let max_slots = crate::gateway::limits::DecoderLimits::default().max_tool_call_slots;
+    let validation = validate_tool_batch(&batch_refs, max_slots);
+    if let Err(BatchValidationError::Structural(err)) = validation {
+        for call in tool_calls {
+            let mut failed = build_tool_record(
+                &ToolCallId::new(call.id.clone()),
+                &call.name,
+                BTreeMap::new(),
+                ToolStatus::Error,
+            );
+            failed.error = Some(err.clone());
+            let _ = ctx.events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: failed,
+            });
+        }
+        emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+        return BatchOutcome::Stop;
     }
-    if !accum.opaque_blocks.is_empty()
-        && let Ok(val) = serde_json::to_value(&accum.opaque_blocks)
-        && let Some(obj) = assistant.as_object_mut()
-    {
-        obj.insert("opaque_blocks".to_owned(), val);
-    }
-    if !accum.output_blocks.is_empty()
-        && let Ok(val) = serde_json::to_value(&accum.output_blocks)
-        && let Some(obj) = assistant.as_object_mut()
-    {
-        obj.insert("output_blocks".to_owned(), val);
-    }
+
+    let assistant = build_assistant_tool_call_message(tool_calls, accum);
     if let Some(messages) = state.transcript.as_array_mut() {
         messages.push(assistant);
     }
-    if let Err(err) = atomic_write_json(ctx.transcript_path, &state.transcript) {
+    // T0: persist assistant tool_calls before any tool dispatches.
+    if let Err(err) = state
+        .committer
+        .persist_transcript(ctx.transcript_path, &state.transcript)
+    {
         emit_batch_failure(ctx, state, msg_id.clone(), err, false);
         return BatchOutcome::Stop;
     }
@@ -83,16 +119,54 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
         emit_batch_failure(ctx, state, msg_id.clone(), err, false);
         return BatchOutcome::Stop;
     }
-    state.backup_available = true;
     let batch_ids: Vec<String> = tool_calls.iter().map(|c| c.id.clone()).collect();
+    let mut committed_slots: Vec<Option<ToolOutcomeKind>> = vec![None; tool_calls.len()];
     let mut subagent_invocations: Vec<SubagentInvocation> = Vec::new();
-    let mut deferred_results: BTreeMap<String, String> = BTreeMap::new();
     let mut guard_stop: Option<String> = None;
     let max_tool_failures = ctx.config.freehand.max_consecutive_tool_failures;
     let max_repeated = ctx.config.freehand.max_repeated_tool_calls;
 
+    if let Err(BatchValidationError::Arguments { bad_slot, error }) = validation {
+        for (slot_idx, call) in tool_calls.iter().enumerate() {
+            let slot_msg = if slot_idx == bad_slot {
+                error.clone()
+            } else {
+                format!("Batch rejected before dispatch: {error}")
+            };
+            let mut failed = build_tool_record(
+                &ToolCallId::new(call.id.clone()),
+                &call.name,
+                BTreeMap::new(),
+                ToolStatus::Error,
+            );
+            failed.error = Some(slot_msg.clone());
+            failed.result = Some(slot_msg.clone());
+            let _ = ctx.events.send(AgentEvent::ToolUpdate {
+                message_id: msg_id.clone(),
+                record: failed,
+            });
+            if let Err(err) = commit_and_finalize_slot(
+                ctx,
+                state,
+                &mut committed_slots,
+                slot_idx,
+                &call.id,
+                &call.name,
+                &format!("{slot_msg}\n\n{footer}"),
+                ToolOutcomeKind::ValidationFailed,
+                None,
+                None,
+            ) {
+                emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                return BatchOutcome::Stop;
+            }
+        }
+        emit_batch_failure(ctx, state, msg_id.clone(), error, false);
+        return BatchOutcome::Stop;
+    }
+
     if !policy_generation_is_current(ctx.config, ctx.pinned_generation) {
-        for call in tool_calls {
+        for (slot_idx, call) in tool_calls.iter().enumerate() {
             let tool_id = ToolCallId::new(call.id.clone());
             let args_map: BTreeMap<String, Value> =
                 serde_json::from_str(&call.arguments).unwrap_or_default();
@@ -103,9 +177,22 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                 message_id: msg_id.clone(),
                 record: denied,
             });
-            let _ = append_tool_message(&mut state.transcript, &call.id, &feedback);
+            if let Err(err) = commit_and_finalize_slot(
+                ctx,
+                state,
+                &mut committed_slots,
+                slot_idx,
+                &call.id,
+                &call.name,
+                &feedback,
+                ToolOutcomeKind::Revoked,
+                None,
+                None,
+            ) {
+                emit_batch_failure(ctx, state, msg_id.clone(), err, true);
+                return BatchOutcome::Stop;
+            }
         }
-        let _ = atomic_write_json(ctx.transcript_path, &state.transcript);
         emit_batch_failure(
             ctx,
             state,
@@ -116,8 +203,40 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
         return BatchOutcome::Stop;
     }
 
-    for call in tool_calls {
+    macro_rules! commit_or_stop {
+        ($slot_idx:expr, $call_id:expr, $name:expr, $content:expr, $outcome:expr, $claim:expr, $astate:expr) => {
+            if let Err(err) = commit_and_finalize_slot(
+                ctx,
+                state,
+                &mut committed_slots,
+                $slot_idx,
+                $call_id,
+                $name,
+                $content,
+                $outcome,
+                $claim,
+                $astate,
+            ) {
+                emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                return BatchOutcome::Stop;
+            }
+        };
+    }
+
+    let parsed_args = validation.unwrap_or_default();
+    for (slot_idx, call) in tool_calls.iter().enumerate() {
         if ctx.cancel.load(Ordering::Relaxed) {
+            if let Err(err) = commit_remaining_skipped(
+                ctx,
+                state,
+                tool_calls,
+                &mut committed_slots,
+                ToolOutcomeKind::CancelledBeforeDispatch,
+                "[harness] Cancelled before dispatch.",
+            ) {
+                emit_batch_failure(ctx, state, msg_id.clone(), err, true);
+                return BatchOutcome::Stop;
+            }
             emit_batch_cancel(ctx, state);
             return BatchOutcome::Stop;
         }
@@ -135,37 +254,27 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
             ));
             break;
         }
-        let tool_id = ToolCallId::new(call.id.clone());
-        if call.raw_arguments.is_some() {
+        let exec_key = make_execution_key(ctx.run_id, "main", state.logical_turn_id, &call.id);
+        if state.committer.blocks_key(&exec_key) {
             let err_msg = format!(
-                "Invalid arguments for tool `{}`: raw malformed arguments cannot be executed.",
+                "Refused re-dispatch of tool `{}`: unresolved cross-store reconciliation pending.",
                 call.name
             );
-            let mut failed =
-                build_tool_record(&tool_id, &call.name, BTreeMap::new(), ToolStatus::Error);
-            failed.error = Some(err_msg.clone());
-            failed.result = Some(err_msg.clone());
-            let _ = ctx.events.send(AgentEvent::ToolUpdate {
-                message_id: msg_id.clone(),
-                record: failed,
-            });
-            deferred_results.insert(call.id.clone(), format!("{err_msg}\n\n{footer}"));
-            if let Some(reason) = note_tool_failure(
-                &mut state.consecutive_tool_failures,
-                max_tool_failures,
+            commit_or_stop!(
+                slot_idx,
+                &call.id,
                 &call.name,
-            ) {
-                guard_stop = Some(reason);
-                break;
-            }
-            continue;
+                &format!("{err_msg}\n\n{footer}"),
+                ToolOutcomeKind::SkippedGuard,
+                None,
+                None
+            );
+            guard_stop = Some(err_msg);
+            break;
         }
-        let signature =
-            if let Ok(parsed) = serde_json::from_str::<BTreeMap<String, Value>>(&call.arguments) {
-                subagent_tool_call_signature(&call.name, &parsed)
-            } else {
-                format!("{}::raw::{}", call.name, call.arguments)
-            };
+        let tool_id = ToolCallId::new(call.id.clone());
+        let slot_args_map = parsed_args.get(slot_idx).cloned().unwrap_or_default();
+        let signature = subagent_tool_call_signature(&call.name, &slot_args_map);
         if state.last_tool_signature.as_deref() == Some(signature.as_str()) {
             state.repeated_tool_calls = state.repeated_tool_calls.saturating_add(1);
         } else {
@@ -181,29 +290,144 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
         }
         match call.name.as_str() {
             "update_plan" => {
-                let (feedback, ok) = execute_update_plan_call(ctx, msg_id, call, &tool_id, footer);
-                deferred_results.insert(call.id.clone(), feedback);
-                if ok {
-                    state.consecutive_tool_failures = 0;
-                } else if let Some(reason) = note_tool_failure(
-                    &mut state.consecutive_tool_failures,
-                    max_tool_failures,
-                    "update_plan",
+                match execute_update_plan_call(
+                    ctx,
+                    msg_id,
+                    state.logical_turn_id,
+                    call,
+                    &tool_id,
+                    footer,
                 ) {
-                    guard_stop = Some(reason);
-                    break;
+                    UpdatePlanOutcome::Continue {
+                        feedback,
+                        ok,
+                        outcome,
+                        claim,
+                        attempt_state,
+                    } => {
+                        commit_or_stop!(
+                            slot_idx,
+                            &call.id,
+                            "update_plan",
+                            &feedback,
+                            outcome,
+                            claim.as_ref(),
+                            attempt_state
+                        );
+                        if ok {
+                            state.consecutive_tool_failures = 0;
+                        } else if let Some(reason) = note_tool_failure(
+                            &mut state.consecutive_tool_failures,
+                            max_tool_failures,
+                            "update_plan",
+                        ) {
+                            guard_stop = Some(reason);
+                            break;
+                        }
+                    }
+                    UpdatePlanOutcome::Cancelled { claim } => {
+                        if let Some(claim) = claim {
+                            let cancel_msg = format!("Cancelled by user.\n\n{footer}");
+                            if let Err(err) = commit_and_finalize_slot(
+                                ctx,
+                                state,
+                                &mut committed_slots,
+                                slot_idx,
+                                &call.id,
+                                "update_plan",
+                                &cancel_msg,
+                                ToolOutcomeKind::OutcomeUnknown,
+                                Some(&claim),
+                                Some(super::super::AttemptState::OutcomeUnknown),
+                            ) {
+                                emit_durability_degraded(ctx, "update_plan_post_t2_cancel", &err);
+                                let key = make_execution_key(
+                                    ctx.run_id,
+                                    "main",
+                                    state.logical_turn_id,
+                                    &call.id,
+                                );
+                                state.committer.finalize_or_record_t5(
+                                    ctx.config.sqlite_store.as_ref(),
+                                    &claim.attempt_id,
+                                    &claim.claim_owner,
+                                    super::super::AttemptState::OutcomeUnknown,
+                                    key,
+                                    ToolOutcomeKind::OutcomeUnknown,
+                                    ctx.events,
+                                    &ctx.config.session_id,
+                                    &ctx.config.model,
+                                );
+                            }
+                            if let Some(slot) = committed_slots.get_mut(slot_idx) {
+                                *slot = Some(ToolOutcomeKind::OutcomeUnknown);
+                            }
+                        }
+                        let _skipped_err = close_remaining_skipped(
+                            ctx,
+                            state,
+                            tool_calls,
+                            &mut committed_slots,
+                            ToolOutcomeKind::CancelledBeforeDispatch,
+                            "Cancelled before dispatch.",
+                        );
+                        emit_batch_cancel(ctx, state);
+                        return BatchOutcome::Stop;
+                    }
+                    UpdatePlanOutcome::Revoked { feedback, claim } => {
+                        let attempt_state = claim
+                            .as_ref()
+                            .map(|_| super::super::AttemptState::OutcomeUnknown);
+                        commit_or_stop!(
+                            slot_idx,
+                            &call.id,
+                            "update_plan",
+                            &feedback,
+                            ToolOutcomeKind::Revoked,
+                            claim.as_ref(),
+                            attempt_state
+                        );
+                        let skipped_err = close_remaining_skipped(
+                            ctx,
+                            state,
+                            tool_calls,
+                            &mut committed_slots,
+                            ToolOutcomeKind::Revoked,
+                            POLICY_CHANGED_ERROR,
+                        );
+                        emit_batch_failure(
+                            ctx,
+                            state,
+                            msg_id.clone(),
+                            failure_with_durability_note(
+                                POLICY_CHANGED_ERROR.to_owned(),
+                                skipped_err,
+                            ),
+                            true,
+                        );
+                        return BatchOutcome::Stop;
+                    }
                 }
             }
             "spawn_subagent" => {
-                if let Some(err_fb) = queue_subagent_call(
+                if let Some((err_fb, err_outcome)) = queue_subagent_call(
                     ctx,
                     msg_id,
+                    slot_idx,
                     call,
                     &tool_id,
                     footer,
                     &mut subagent_invocations,
                 ) {
-                    deferred_results.insert(call.id.clone(), err_fb);
+                    commit_or_stop!(
+                        slot_idx,
+                        &call.id,
+                        "spawn_subagent",
+                        &err_fb,
+                        err_outcome,
+                        None,
+                        None
+                    );
                     if let Some(reason) = note_tool_failure(
                         &mut state.consecutive_tool_failures,
                         max_tool_failures,
@@ -215,35 +439,43 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                 }
             }
             "load_skill" => {
-                let parsed_skill = if call.raw_arguments.is_some() {
-                    Err(
-                        "Invalid JSON object arguments for `load_skill`: raw malformed arguments cannot be executed.",
-                    )
-                } else {
-                    match crate::gateway::decoder::parse_tool_args_strict(&call.arguments, true) {
-                        crate::gateway::ToolCallArguments::Parsed(Value::Object(map)) => {
-                            Ok(map.into_iter().collect::<BTreeMap<String, Value>>())
-                        }
-                        _ => Err(
-                            "Invalid JSON object arguments for `load_skill`: expected JSON object.",
-                        ),
-                    }
-                };
-                let args_map: BTreeMap<String, Value> = match parsed_skill {
-                    Ok(map) => map,
-                    Err(err_msg) => {
+                let attempt_claim = match super::super::prepare_and_dispatch_attempt(
+                    ctx.config.sqlite_store.as_ref(),
+                    ctx.run_id,
+                    "main",
+                    Some(state.logical_turn_id),
+                    &call.id,
+                    "load_skill",
+                ) {
+                    Ok(claim) => Some(claim),
+                    Err(super::super::AttemptDispatchError::MissingStore) => None,
+                    Err(err) => {
+                        let err_text = format!(
+                            "Refused load_skill dispatch: {}",
+                            super::super::redact_secrets(&err.to_string())
+                        );
+                        let feedback = format!("{err_text}\n\n{footer}");
                         let mut failed = build_tool_record(
                             &tool_id,
                             "load_skill",
-                            BTreeMap::new(),
+                            slot_args_map,
                             ToolStatus::Error,
                         );
-                        failed.error = Some(err_msg.to_owned());
+                        failed.error = Some(err_text);
+                        failed.result = Some(feedback.clone());
                         let _ = ctx.events.send(AgentEvent::ToolUpdate {
                             message_id: msg_id.clone(),
                             record: failed,
                         });
-                        deferred_results.insert(call.id.clone(), format!("{err_msg}\n\n{footer}"));
+                        commit_or_stop!(
+                            slot_idx,
+                            &call.id,
+                            "load_skill",
+                            &feedback,
+                            ToolOutcomeKind::SkippedGuard,
+                            None,
+                            None
+                        );
                         if let Some(reason) = note_tool_failure(
                             &mut state.consecutive_tool_failures,
                             max_tool_failures,
@@ -258,13 +490,29 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                 let (feedback, ok) = handle_load_skill_call(
                     &tool_id,
                     msg_id,
-                    &args_map,
+                    &slot_args_map,
                     ctx.config.extensions.as_ref(),
                     ctx.config,
                     footer,
                     ctx.events,
                 );
-                deferred_results.insert(call.id.clone(), feedback);
+                let (outcome, attempt_state) = if ok {
+                    (
+                        ToolOutcomeKind::Confirmed,
+                        super::super::AttemptState::Confirmed,
+                    )
+                } else {
+                    (ToolOutcomeKind::Failed, super::super::AttemptState::Failed)
+                };
+                commit_or_stop!(
+                    slot_idx,
+                    &call.id,
+                    "load_skill",
+                    &feedback,
+                    outcome,
+                    attempt_claim.as_ref(),
+                    Some(attempt_state)
+                );
                 if ok {
                     state.consecutive_tool_failures = 0;
                 } else if let Some(reason) = note_tool_failure(
@@ -282,76 +530,22 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                     .iter()
                     .find(|t| t.fn_name == call.name)
                 {
-                    if call.raw_arguments.is_some() {
-                        let err_msg = format!(
-                            "Invalid arguments for MCP tool `{}`: raw malformed arguments cannot be executed.",
-                            resolved_mcp.fn_name
-                        );
-                        let mut failed = build_tool_record(
-                            &tool_id,
-                            &resolved_mcp.fn_name,
-                            BTreeMap::new(),
-                            ToolStatus::Error,
-                        );
-                        failed.error = Some(err_msg.clone());
-                        let _ = ctx.events.send(AgentEvent::ToolUpdate {
-                            message_id: msg_id.clone(),
-                            record: failed,
-                        });
-                        deferred_results.insert(call.id.clone(), format!("{err_msg}\n\n{footer}"));
-                        if let Some(reason) = note_tool_failure(
-                            &mut state.consecutive_tool_failures,
-                            max_tool_failures,
-                            &resolved_mcp.fn_name,
-                        ) {
-                            guard_stop = Some(reason);
-                            break;
-                        }
-                        continue;
-                    }
-                    let (args_val, args_map) = if let crate::gateway::ToolCallArguments::Parsed(
-                        Value::Object(map),
-                    ) =
-                        crate::gateway::decoder::parse_tool_args_strict(&call.arguments, true)
-                    {
-                        let args_map: BTreeMap<String, Value> = map.clone().into_iter().collect();
-                        (Value::Object(map), args_map)
-                    } else {
-                        let err_msg = format!(
-                            "Invalid arguments for MCP tool `{}`: expected a valid JSON object.",
-                            resolved_mcp.fn_name
-                        );
-                        let mut failed = build_tool_record(
-                            &tool_id,
-                            &resolved_mcp.fn_name,
-                            BTreeMap::new(),
-                            ToolStatus::Error,
-                        );
-                        failed.error = Some(err_msg.clone());
-                        let _ = ctx.events.send(AgentEvent::ToolUpdate {
-                            message_id: msg_id.clone(),
-                            record: failed,
-                        });
-                        deferred_results.insert(call.id.clone(), format!("{err_msg}\n\n{footer}"));
-                        if let Some(reason) = note_tool_failure(
-                            &mut state.consecutive_tool_failures,
-                            max_tool_failures,
-                            &resolved_mcp.fn_name,
-                        ) {
-                            guard_stop = Some(reason);
-                            break;
-                        }
-                        continue;
-                    };
+                    let args_val = Value::Object(
+                        slot_args_map
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                    );
                     match handle_mcp_tool_call(
                         &tool_id,
                         msg_id,
                         resolved_mcp,
                         args_val,
-                        args_map,
+                        slot_args_map,
                         ctx.config,
                         &mut state.policy_request,
                         ctx.run_id,
+                        state.logical_turn_id,
                         ctx.pinned_generation,
                         &mut state.run_lease,
                         ctx.secret_values_owned,
@@ -360,10 +554,32 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                         footer,
                         ctx.events,
                         ctx.decisions,
-                        ctx.cancel,
+                        ctx.cancel_handle,
                     ) {
-                        McpCallOutcome::Continue(feedback, ok) => {
-                            deferred_results.insert(call.id.clone(), feedback);
+                        McpCallOutcome::Continue {
+                            feedback,
+                            artifact,
+                            ok,
+                            outcome,
+                            claim,
+                            attempt_state,
+                        } => {
+                            if let Err(err) = commit_and_finalize_slot_with_artifact(
+                                ctx,
+                                state,
+                                &mut committed_slots,
+                                slot_idx,
+                                &call.id,
+                                &resolved_mcp.fn_name,
+                                &feedback,
+                                outcome,
+                                claim.as_ref(),
+                                attempt_state,
+                                artifact.as_deref(),
+                            ) {
+                                emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                                return BatchOutcome::Stop;
+                            }
                             if ok {
                                 state.consecutive_tool_failures = 0;
                             } else if let Some(reason) = note_tool_failure(
@@ -376,62 +592,344 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                             }
                         }
                         McpCallOutcome::Cancelled => {
+                            let _skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::CancelledBeforeDispatch,
+                                "Cancelled before dispatch.",
+                            );
                             emit_batch_cancel(ctx, state);
                             return BatchOutcome::Stop;
                         }
                         McpCallOutcome::PolicyRevoked(feedback) => {
-                            let _ = append_tool_message(&mut state.transcript, &call.id, &feedback);
-                            let _ = atomic_write_json(ctx.transcript_path, &state.transcript);
+                            commit_or_stop!(
+                                slot_idx,
+                                &call.id,
+                                &resolved_mcp.fn_name,
+                                &feedback,
+                                ToolOutcomeKind::Revoked,
+                                None,
+                                None
+                            );
+                            let skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::Revoked,
+                                POLICY_CHANGED_ERROR,
+                            );
                             emit_batch_failure(
                                 ctx,
                                 state,
                                 msg_id.clone(),
-                                POLICY_CHANGED_ERROR.to_owned(),
+                                failure_with_durability_note(
+                                    POLICY_CHANGED_ERROR.to_owned(),
+                                    skipped_err,
+                                ),
                                 true,
                             );
                             return BatchOutcome::Stop;
                         }
                         McpCallOutcome::LeaseConflict(err, feedback) => {
-                            let _ = append_tool_message(&mut state.transcript, &call.id, &feedback);
-                            let _ = atomic_write_json(ctx.transcript_path, &state.transcript);
-                            emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                            commit_or_stop!(
+                                slot_idx,
+                                &call.id,
+                                &resolved_mcp.fn_name,
+                                &feedback,
+                                ToolOutcomeKind::LeaseConflict,
+                                None,
+                                None
+                            );
+                            let skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::SkippedGuard,
+                                &err,
+                            );
+                            emit_batch_failure(
+                                ctx,
+                                state,
+                                msg_id.clone(),
+                                failure_with_durability_note(err, skipped_err),
+                                false,
+                            );
                             return BatchOutcome::Stop;
                         }
                     }
                 } else if call.name == "bash" {
                     match execute_bash_call(ctx, state, msg_id, call, &tool_id, footer) {
-                        BashCallOutcome::Continue { feedback, stop } => {
-                            if let Some(fb) = feedback {
-                                deferred_results.insert(call.id.clone(), fb);
+                        BashCallOutcome::Continue {
+                            feedback,
+                            artifact,
+                            outcome,
+                            claim,
+                            attempt_state,
+                            stop,
+                        } => {
+                            if let Some(fb) = feedback
+                                && let Err(err) = commit_and_finalize_slot_with_artifact(
+                                    ctx,
+                                    state,
+                                    &mut committed_slots,
+                                    slot_idx,
+                                    &call.id,
+                                    "bash",
+                                    &fb,
+                                    outcome,
+                                    claim.as_ref(),
+                                    attempt_state,
+                                    artifact.as_deref(),
+                                )
+                            {
+                                emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                                return BatchOutcome::Stop;
                             }
                             if let Some(reason) = stop {
                                 guard_stop = Some(reason);
                             }
                         }
-                        BashCallOutcome::Cancelled => {
+                        BashCallOutcome::Cancelled {
+                            already_committed,
+                            post_dispatch,
+                        } => {
+                            if already_committed {
+                                if let Some(slot) = committed_slots.get_mut(slot_idx) {
+                                    *slot = Some(ToolOutcomeKind::OutcomeUnknown);
+                                }
+                            } else if post_dispatch {
+                                // Never allow a post-T2 cancelled bash slot to be written as
+                                // CancelledBeforeDispatch, even if its T4 retry also fails.
+                                if let Err(err) = commit_and_finalize_slot(
+                                    ctx,
+                                    state,
+                                    &mut committed_slots,
+                                    slot_idx,
+                                    &call.id,
+                                    "bash",
+                                    &format!("Cancelled by user.\n\n{footer}"),
+                                    ToolOutcomeKind::OutcomeUnknown,
+                                    None,
+                                    None,
+                                ) {
+                                    emit_durability_degraded(ctx, "post_t2_bash_cancel", &err);
+                                }
+                                if let Some(slot) = committed_slots.get_mut(slot_idx) {
+                                    *slot = Some(ToolOutcomeKind::OutcomeUnknown);
+                                }
+                            }
+                            let _skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::CancelledBeforeDispatch,
+                                "Cancelled before dispatch.",
+                            );
                             emit_batch_cancel(ctx, state);
                             return BatchOutcome::Stop;
                         }
                         BashCallOutcome::PolicyRevoked(feedback) => {
-                            let _ = append_tool_message(&mut state.transcript, &call.id, &feedback);
-                            let _ = atomic_write_json(ctx.transcript_path, &state.transcript);
+                            commit_or_stop!(
+                                slot_idx,
+                                &call.id,
+                                "bash",
+                                &feedback,
+                                ToolOutcomeKind::Revoked,
+                                None,
+                                None
+                            );
+                            let skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::Revoked,
+                                POLICY_CHANGED_ERROR,
+                            );
                             emit_batch_failure(
                                 ctx,
                                 state,
                                 msg_id.clone(),
-                                POLICY_CHANGED_ERROR.to_owned(),
+                                failure_with_durability_note(
+                                    POLICY_CHANGED_ERROR.to_owned(),
+                                    skipped_err,
+                                ),
                                 true,
                             );
                             return BatchOutcome::Stop;
                         }
                         BashCallOutcome::LeaseConflict(err, feedback) => {
-                            let _ = append_tool_message(&mut state.transcript, &call.id, &feedback);
-                            let _ = atomic_write_json(ctx.transcript_path, &state.transcript);
-                            emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                            commit_or_stop!(
+                                slot_idx,
+                                &call.id,
+                                "bash",
+                                &feedback,
+                                ToolOutcomeKind::LeaseConflict,
+                                None,
+                                None
+                            );
+                            let skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::SkippedGuard,
+                                &err,
+                            );
+                            emit_batch_failure(
+                                ctx,
+                                state,
+                                msg_id.clone(),
+                                failure_with_durability_note(err, skipped_err),
+                                false,
+                            );
                             return BatchOutcome::Stop;
                         }
                         BashCallOutcome::Fatal(err) => {
-                            emit_batch_failure(ctx, state, msg_id.clone(), err, false);
+                            let skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::SkippedGuard,
+                                &err,
+                            );
+                            emit_batch_failure(
+                                ctx,
+                                state,
+                                msg_id.clone(),
+                                failure_with_durability_note(err, skipped_err),
+                                false,
+                            );
+                            return BatchOutcome::Stop;
+                        }
+                    }
+                } else if call.name == "read_artifact" {
+                    match execute_read_artifact_call(
+                        ctx,
+                        msg_id,
+                        state.logical_turn_id,
+                        call,
+                        &tool_id,
+                        slot_args_map,
+                        footer,
+                    ) {
+                        ReadArtifactOutcome::Continue {
+                            feedback,
+                            ok,
+                            outcome,
+                            claim,
+                            attempt_state,
+                        } => {
+                            commit_or_stop!(
+                                slot_idx,
+                                &call.id,
+                                "read_artifact",
+                                &feedback,
+                                outcome,
+                                claim.as_ref(),
+                                attempt_state
+                            );
+                            if ok {
+                                state.consecutive_tool_failures = 0;
+                            } else if let Some(reason) = note_tool_failure(
+                                &mut state.consecutive_tool_failures,
+                                max_tool_failures,
+                                "read_artifact",
+                            ) {
+                                guard_stop = Some(reason);
+                                break;
+                            }
+                        }
+                        ReadArtifactOutcome::Cancelled { claim } => {
+                            if let Some(claim) = claim {
+                                let cancel_msg = format!("Cancelled by user.\n\n{footer}");
+                                if let Err(err) = commit_and_finalize_slot(
+                                    ctx,
+                                    state,
+                                    &mut committed_slots,
+                                    slot_idx,
+                                    &call.id,
+                                    "read_artifact",
+                                    &cancel_msg,
+                                    ToolOutcomeKind::OutcomeUnknown,
+                                    Some(&claim),
+                                    Some(super::super::AttemptState::OutcomeUnknown),
+                                ) {
+                                    emit_durability_degraded(
+                                        ctx,
+                                        "read_artifact_post_t2_cancel",
+                                        &err,
+                                    );
+                                    let key = make_execution_key(
+                                        ctx.run_id,
+                                        "main",
+                                        state.logical_turn_id,
+                                        &call.id,
+                                    );
+                                    state.committer.finalize_or_record_t5(
+                                        ctx.config.sqlite_store.as_ref(),
+                                        &claim.attempt_id,
+                                        &claim.claim_owner,
+                                        super::super::AttemptState::OutcomeUnknown,
+                                        key,
+                                        ToolOutcomeKind::OutcomeUnknown,
+                                        ctx.events,
+                                        &ctx.config.session_id,
+                                        &ctx.config.model,
+                                    );
+                                }
+                                if let Some(slot) = committed_slots.get_mut(slot_idx) {
+                                    *slot = Some(ToolOutcomeKind::OutcomeUnknown);
+                                }
+                            }
+                            let _skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::CancelledBeforeDispatch,
+                                "Cancelled before dispatch.",
+                            );
+                            emit_batch_cancel(ctx, state);
+                            return BatchOutcome::Stop;
+                        }
+                        ReadArtifactOutcome::PolicyRevoked { feedback, claim } => {
+                            let attempt_state = claim
+                                .as_ref()
+                                .map(|_| super::super::AttemptState::OutcomeUnknown);
+                            commit_or_stop!(
+                                slot_idx,
+                                &call.id,
+                                "read_artifact",
+                                &feedback,
+                                ToolOutcomeKind::Revoked,
+                                claim.as_ref(),
+                                attempt_state
+                            );
+                            let skipped_err = close_remaining_skipped(
+                                ctx,
+                                state,
+                                tool_calls,
+                                &mut committed_slots,
+                                ToolOutcomeKind::Revoked,
+                                POLICY_CHANGED_ERROR,
+                            );
+                            emit_batch_failure(
+                                ctx,
+                                state,
+                                msg_id.clone(),
+                                failure_with_durability_note(
+                                    POLICY_CHANGED_ERROR.to_owned(),
+                                    skipped_err,
+                                ),
+                                true,
+                            );
                             return BatchOutcome::Stop;
                         }
                     }
@@ -440,16 +938,22 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
                         "Unsupported tool `{}`: available tools are bash, update_plan, spawn_subagent, and enabled extensions.",
                         call.name
                     );
-                    let args_map: BTreeMap<String, Value> =
-                        serde_json::from_str(&call.arguments).unwrap_or_default();
                     let mut failed =
-                        build_tool_record(&tool_id, &call.name, args_map, ToolStatus::Error);
+                        build_tool_record(&tool_id, &call.name, slot_args_map, ToolStatus::Error);
                     failed.error = Some(err_msg.clone());
                     let _ = ctx.events.send(AgentEvent::ToolUpdate {
                         message_id: msg_id.clone(),
                         record: failed,
                     });
-                    deferred_results.insert(call.id.clone(), format!("{err_msg}\n\n{footer}"));
+                    commit_or_stop!(
+                        slot_idx,
+                        &call.id,
+                        &call.name,
+                        &format!("{err_msg}\n\n{footer}"),
+                        ToolOutcomeKind::ValidationFailed,
+                        None,
+                        None
+                    );
                     if let Some(reason) = note_tool_failure(
                         &mut state.consecutive_tool_failures,
                         max_tool_failures,
@@ -471,28 +975,26 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
             msg_id,
             subagent_invocations,
             footer,
-            &mut deferred_results,
+            &mut committed_slots,
         )
     {
         emit_batch_failure(ctx, state, msg_id.clone(), err, false);
         return BatchOutcome::Stop;
     }
 
-    for call_id in &batch_ids {
-        let content = deferred_results
-            .remove(call_id)
-            .unwrap_or_else(|| INTERRUPTED_TOOL_RESULT.to_owned());
-        if let Err(err) = append_tool_message(&mut state.transcript, call_id, &content) {
-            emit_batch_failure(ctx, state, msg_id.clone(), err, false);
-            return BatchOutcome::Stop;
-        }
-    }
-    if let Err(err) = atomic_write_json(ctx.transcript_path, &state.transcript) {
+    if let Err(err) = commit_remaining_skipped(
+        ctx,
+        state,
+        tool_calls,
+        &mut committed_slots,
+        ToolOutcomeKind::SkippedGuard,
+        SKIPPED_GUARD_MESSAGE,
+    ) {
         emit_batch_failure(ctx, state, msg_id.clone(), err, false);
         return BatchOutcome::Stop;
     }
+
     state.last_batch_tool_ids = batch_ids;
-    state.last_turn_footer = Some(footer.to_owned());
     state.emergency_compacted_this_turn = false;
     state.transcript_revision = state.transcript_revision.saturating_add(1);
     if let Some(reason) = guard_stop {
@@ -500,39 +1002,4 @@ pub(in crate::session::freehand::turn) fn execute_tool_batch(
         return BatchOutcome::Stop;
     }
     BatchOutcome::Continue
-}
-
-fn emit_batch_failure(
-    ctx: &TurnRunContext<'_>,
-    state: &mut TurnState,
-    msg_id: MessageId,
-    error: String,
-    cancel_subagents: bool,
-) {
-    finalize_active_subagents(ctx.events, ctx.active_subagents, cancel_subagents);
-    state.run_usage.elapsed_secs = ctx.started.elapsed().as_secs();
-    emit_failure(
-        ctx.events,
-        msg_id,
-        error,
-        std::mem::take(&mut state.run_usage),
-        std::mem::take(&mut state.session_allowed),
-        std::mem::take(&mut state.new_permanent_rules),
-    );
-}
-
-fn emit_batch_cancel(ctx: &TurnRunContext<'_>, state: &mut TurnState) {
-    finalize_active_subagents(ctx.events, ctx.active_subagents, true);
-    state.run_usage.elapsed_secs = ctx.started.elapsed().as_secs();
-    let _ = ctx
-        .events
-        .send(AgentEvent::StateChange(AgentExecutionState::Cancelled));
-    send_finished(
-        ctx.events,
-        false,
-        Some("Generation stopped by user.".to_owned()),
-        std::mem::take(&mut state.run_usage),
-        std::mem::take(&mut state.session_allowed),
-        std::mem::take(&mut state.new_permanent_rules),
-    );
 }

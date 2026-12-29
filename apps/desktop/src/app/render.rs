@@ -33,7 +33,7 @@ impl Render for OpenAgentShell {
         let sidebar_bg = cx.theme().sidebar;
         let show_status = self.store.data().settings.show_status_bar
             && self.screen == ActiveScreen::Workspace
-            && (has_messages || self.execution_state.is_active());
+            && (has_messages || self.run_coord.execution_state.is_active());
 
         v_flex()
             .relative()

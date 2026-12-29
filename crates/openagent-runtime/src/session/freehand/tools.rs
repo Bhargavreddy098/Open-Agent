@@ -1,13 +1,14 @@
 //! Built-in tool schemas, bash executor trait, and host shell executor.
 
-use crate::policy::baseline_host_env_allowlist;
+use crate::policy::{
+    PolicyRequest, UserPolicySettings, baseline_host_env_allowlist, resolve_policy,
+};
 use crate::process_service::{ProcessRequest, ProcessService};
 use crate::tools::tool_definitions_json;
-use openagent_protocol::FreehandConfig;
 use openagent_protocol::policy::{
-    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
-    WorkspaceRoot,
+    CapabilitySet, EffectivePolicy, NetworkPolicy, WorkspaceRoot, WorkspaceTrust,
 };
+use openagent_protocol::{FreehandConfig, PermissionMode};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -166,15 +167,18 @@ impl HostShellExecutor {
 
     fn default_host_policy(workspace_root: &Path) -> Result<EffectivePolicy, String> {
         let root = WorkspaceRoot::new(workspace_root)?;
-        Ok(EffectivePolicy {
-            generation: PolicyGeneration::initial(),
-            fs_read_roots: vec![root.clone()],
-            fs_write_roots: vec![root],
+        let mut req = PolicyRequest::new(
+            WorkspaceTrust::trusted(0),
+            PermissionMode::Ask,
+            CapabilitySet::host_process(),
+        );
+        req.user_settings = UserPolicySettings {
+            env_allowlist: baseline_host_env_allowlist(),
             network: NetworkPolicy::Deny,
-            env: baseline_host_env_allowlist(),
-            host_execution: HostExecution::Allowed,
-            sandbox_required: SandboxRequirement::NotRequired,
-        })
+            ..UserPolicySettings::default()
+        };
+        req.workspace_root = Some(root);
+        Ok(resolve_policy(&req))
     }
 
     fn policy_with_context_roots(

@@ -1,6 +1,6 @@
 //! Pure policy resolver functions and the baseline host environment allowlist.
 
-use super::matching::{is_protected, matches_any_rule};
+use super::matching::{is_protected, matches_any_allow_rule, matches_any_deny_rule};
 use super::types::{
     ActionKind, DecisionOutcome, PolicyAction, PolicyDecision, PolicyRequest, PolicySource,
     ResolvedPolicy, SandboxDemand,
@@ -9,6 +9,12 @@ use openagent_protocol::PermissionMode;
 use openagent_protocol::policy::{
     EffectivePolicy, EnvPolicy, HostExecution, PolicyGeneration, SandboxRequirement,
 };
+
+/// R3 deferral gate: trusted Windows workspaces only activate mandatory
+/// `AppContainer` sandboxing when explicitly enabled here (default `false`).
+/// `Untrusted` workspaces and explicit `SandboxRequirement::Required` always
+/// require a sandbox regardless of this flag.
+pub const TRUSTED_APPCONTAINER_ENABLED: bool = false;
 
 /// Returns the baseline allowlist of inherited variable NAMES for ordinary
 /// host shell commands.
@@ -69,6 +75,15 @@ pub fn baseline_host_env_allowlist() -> EnvPolicy {
 ///   sandbox, even when the capability probe reports no admitted backend so
 ///   the resolver fails closed instead of silently running on the host.
 pub fn resolve_policy(request: &PolicyRequest) -> EffectivePolicy {
+    resolve_policy_with_appcontainer_gate(request, TRUSTED_APPCONTAINER_ENABLED)
+}
+
+/// Resolves the effective policy with an explicit `trusted_appcontainer_enabled`
+/// gate split from the capability probe (`D9`, `R3`, `HR2-3`).
+pub fn resolve_policy_with_appcontainer_gate(
+    request: &PolicyRequest,
+    trusted_appcontainer_enabled: bool,
+) -> EffectivePolicy {
     let mut fs_roots = Vec::new();
     if let Some(root) = &request.workspace_root {
         fs_roots.push(root.clone());
@@ -83,7 +98,7 @@ pub fn resolve_policy(request: &PolicyRequest) -> EffectivePolicy {
     } else {
         HostExecution::Forbidden
     };
-    let sandbox_required = if trusted && !sandbox_available {
+    let sandbox_required = if trusted && !(trusted_appcontainer_enabled && sandbox_available) {
         SandboxRequirement::NotRequired
     } else {
         SandboxRequirement::Required
@@ -167,7 +182,7 @@ fn decide(
     }
 
     // 2. Explicit deny rule.
-    if matches_any_rule(&request.user_settings.deny_rules, action) {
+    if matches_any_deny_rule(&request.user_settings.deny_rules, action) {
         return PolicyDecision::deny(PolicySource::ExplicitDeny);
     }
 
@@ -188,7 +203,7 @@ fn decide(
     }
 
     // 5. Persistent allow rule.
-    if matches_any_rule(&request.user_settings.allow_rules, action) {
+    if matches_any_allow_rule(&request.user_settings.allow_rules, action) {
         return PolicyDecision::allow(PolicySource::PersistentAllow);
     }
 

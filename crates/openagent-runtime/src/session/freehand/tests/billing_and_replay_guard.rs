@@ -3,9 +3,10 @@ use super::*;
 #[test]
 fn billed_usage_survives_checkpoint_restore_unchanged() -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
+    )
+    .map_err(std::io::Error::other)?;
     let (transcript_path, _) = transcript_paths(&session);
     let initial_snapshot = json!([
         { "role": "user", "content": "initial checkpoint" }
@@ -28,27 +29,22 @@ fn billed_usage_survives_checkpoint_restore_unchanged() -> std::io::Result<()> {
     );
     cfg_one.session_id = SessionId::new("sess-billing-restore");
     cfg_one.run_id = Some("run-billing-r1".to_owned());
-    cfg_one.sqlite_store = Some(Arc::clone(&store));
+    cfg_one.sqlite_store = Some(store.clone());
     let exec = MockExecutor::successful();
     let events_one = run_events(&cfg_one, &exec);
     let _ = server_one.finish();
     let (ok_one, err_one, _) = finished_outcome(&events_one);
     assert!(ok_one, "run 1 failed: {err_one:?}");
 
-    let (rows_after_r1, session_after_r1, global_after_r1) = {
-        let guard = store
-            .lock()
-            .map_err(|_| std::io::Error::other("store lock failed"))?;
-        (
-            guard
-                .usage_rows_for_session("sess-billing-restore")
-                .map_err(std::io::Error::other)?,
-            guard
-                .usage_totals_for_session("sess-billing-restore")
-                .map_err(std::io::Error::other)?,
-            guard.usage_totals_global().map_err(std::io::Error::other)?,
-        )
-    };
+    let (rows_after_r1, session_after_r1, global_after_r1) = store
+        .exec(|guard| {
+            Ok((
+                guard.usage_rows_for_session("sess-billing-restore")?,
+                guard.usage_totals_for_session("sess-billing-restore")?,
+                guard.usage_totals_global()?,
+            ))
+        })
+        .map_err(std::io::Error::other)?;
     assert_eq!(rows_after_r1.len(), 1);
     assert_eq!(session_after_r1.total_tokens, 125);
     assert_eq!(global_after_r1.total_tokens, 125);
@@ -71,7 +67,7 @@ fn billed_usage_survives_checkpoint_restore_unchanged() -> std::io::Result<()> {
     cfg_two.session_id = SessionId::new("sess-billing-restore");
     cfg_two.run_id = Some("run-billing-r2".to_owned());
     cfg_two.initial_session_usage = SessionUsage::default();
-    cfg_two.sqlite_store = Some(Arc::clone(&store));
+    cfg_two.sqlite_store = Some(store.clone());
     let baseline_before_r2 = effective_initial_session_usage(&cfg_two);
     assert!(
         baseline_before_r2.total_tokens >= 125,
@@ -82,20 +78,15 @@ fn billed_usage_survives_checkpoint_restore_unchanged() -> std::io::Result<()> {
     let (ok_two, err_two, _) = finished_outcome(&events_two);
     assert!(ok_two, "run 2 failed: {err_two:?}");
 
-    let (rows_after_r2, session_after_r2, global_after_r2) = {
-        let guard = store
-            .lock()
-            .map_err(|_| std::io::Error::other("store lock failed"))?;
-        (
-            guard
-                .usage_rows_for_session("sess-billing-restore")
-                .map_err(std::io::Error::other)?,
-            guard
-                .usage_totals_for_session("sess-billing-restore")
-                .map_err(std::io::Error::other)?,
-            guard.usage_totals_global().map_err(std::io::Error::other)?,
-        )
-    };
+    let (rows_after_r2, session_after_r2, global_after_r2) = store
+        .exec(|guard| {
+            Ok((
+                guard.usage_rows_for_session("sess-billing-restore")?,
+                guard.usage_totals_for_session("sess-billing-restore")?,
+                guard.usage_totals_global()?,
+            ))
+        })
+        .map_err(std::io::Error::other)?;
     assert_eq!(rows_after_r2.len(), 2);
     assert!(
         rows_after_r2
@@ -121,14 +112,15 @@ fn billed_usage_survives_checkpoint_restore_unchanged() -> std::io::Result<()> {
 #[test]
 fn billed_usage_records_estimated_row_when_usage_omitted() -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
+    )
+    .map_err(std::io::Error::other)?;
     let server = MockServer::start(vec![MockResponse::ok(json_final("no usage chunk", None))])?;
     let mut cfg = config(server.base_url.clone(), workspace.clone(), session.clone());
     cfg.session_id = SessionId::new("sess-billing-est");
     cfg.run_id = Some("run-billing-est".to_owned());
-    cfg.sqlite_store = Some(Arc::clone(&store));
+    cfg.sqlite_store = Some(store.clone());
     let exec = MockExecutor::successful();
     let events = run_events(&cfg, &exec);
     let _ = server.finish();
@@ -136,9 +128,7 @@ fn billed_usage_records_estimated_row_when_usage_omitted() -> std::io::Result<()
     assert!(ok, "unexpected error: {error:?}");
 
     let rows = store
-        .lock()
-        .map_err(|_| std::io::Error::other("store lock failed"))?
-        .usage_rows_for_session("sess-billing-est")
+        .exec(|guard| guard.usage_rows_for_session("sess-billing-est"))
         .map_err(std::io::Error::other)?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].request_id, "run-billing-est:turn-1");
@@ -229,9 +219,10 @@ fn stream_disconnect_after_tool_call_never_replays() -> std::io::Result<()> {
 #[test]
 fn pre_delta_503_retries_with_distinct_billed_attempts() -> std::io::Result<()> {
     let (workspace, session) = temp_dirs()?;
-    let store = Arc::new(Mutex::new(
+    let store = SqliteWriterHandle::from_store(
         SqliteStore::open_in_memory().map_err(std::io::Error::other)?,
-    ));
+    )
+    .map_err(std::io::Error::other)?;
     let server = MockServer::start(vec![
         MockResponse::status(503, "temporarily unavailable"),
         MockResponse::ok(json_final(
@@ -247,7 +238,7 @@ fn pre_delta_503_retries_with_distinct_billed_attempts() -> std::io::Result<()> 
     cfg.session_id = SessionId::new("sess-retry-503");
     cfg.run_id = Some("run-retry-503".to_owned());
     cfg.max_retries = 2;
-    cfg.sqlite_store = Some(Arc::clone(&store));
+    cfg.sqlite_store = Some(store.clone());
     let events = run_events(&cfg, &MockExecutor::successful());
     let requests = server.finish();
 
@@ -283,9 +274,7 @@ fn pre_delta_503_retries_with_distinct_billed_attempts() -> std::io::Result<()> 
         "run-retry-503:turn-1:attempt-1"
     );
     let rows = store
-        .lock()
-        .map_err(|_| std::io::Error::other("store lock failed"))?
-        .usage_rows_for_session("sess-retry-503")
+        .exec(|guard| guard.usage_rows_for_session("sess-retry-503"))
         .map_err(std::io::Error::other)?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].request_id, "run-retry-503:turn-1:attempt-1");

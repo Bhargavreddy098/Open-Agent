@@ -1,6 +1,6 @@
 //! Types for the pure workspace policy resolver.
 
-use super::matching::rule_matches;
+use super::matching::session_grant_rule_matches;
 use openagent_protocol::PermissionMode;
 use openagent_protocol::policy::{
     CapabilitySet, EffectivePolicy, EnvPolicy, NetworkPolicy, WorkspaceRoot, WorkspaceTrust,
@@ -258,7 +258,9 @@ impl SessionGrant {
     /// Returns `true` when the grant is active at `now_ms`, is scoped to the
     /// action, and its rule matches the action.
     pub fn applies_to(&self, action: &PolicyAction, now_ms: u64) -> bool {
-        self.is_active(now_ms) && self.scope_matches(action) && rule_matches(&self.rule, action)
+        self.is_active(now_ms)
+            && self.scope_matches(action)
+            && session_grant_rule_matches(&self.rule, action)
     }
 }
 

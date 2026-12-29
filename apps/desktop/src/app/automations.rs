@@ -4,18 +4,41 @@ use super::catalog::TerminalLeaseGuard;
 use super::startup::{format_automation_outcome, format_lease_owner, now_unix_secs};
 use super::{AUTOMATION_OUTPUT_CAP_BYTES, AUTOMATION_TIMEOUT_SECS, ActiveScreen, OpenAgentShell};
 use gpui_kit::Context;
-use openagent_protocol::policy::{
-    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
-    WorkspaceRoot,
+use openagent_protocol::policy::{CapabilitySet, NetworkPolicy, WorkspaceRoot};
+use openagent_protocol::{
+    AutomationKind, AutomationTask, ChatMessage, MessageId, MessageRole, PermissionMode,
 };
-use openagent_protocol::{AutomationKind, AutomationTask, ChatMessage, MessageId, MessageRole};
 use openagent_runtime::db::{LeaseOwner, LeaseRequest, SqliteError};
-use openagent_runtime::policy::baseline_host_env_allowlist;
+use openagent_runtime::policy::{
+    PolicyRequest, UserPolicySettings, baseline_host_env_allowlist, resolve_policy,
+};
 use openagent_runtime::process_service::{ProcessRequest, ProcessService};
 use openagent_runtime::{new_id, now_ms};
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
+
+pub(super) struct WorkerDoneGuard(pub(super) Sender<()>);
+
+impl Drop for WorkerDoneGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Runs `work` while holding `lease_guard`, guaranteeing LIFO drop order so
+/// `lease_guard` always drops strictly BEFORE `done_tx.send(())` fires —
+/// even on early return or unwind (`IMP-32b`).
+#[cfg(test)]
+pub(super) fn run_with_lease_then_signal<L, T>(
+    done_tx: Sender<()>,
+    lease_guard: L,
+    work: impl FnOnce() -> T,
+) -> T {
+    let _done_guard = WorkerDoneGuard(done_tx);
+    let _lease_guard = lease_guard;
+    work()
+}
 
 impl OpenAgentShell {
     pub(super) fn run_automation(&mut self, auto_id: &str, cx: &mut Context<Self>) {
@@ -41,6 +64,17 @@ impl OpenAgentShell {
     }
 
     pub(super) fn run_command_automation(&mut self, task: &AutomationTask, cx: &mut Context<Self>) {
+        if let Err(msg) = self.run_coord.check_session_action_allowed() {
+            self.report_notice(msg, cx);
+            return;
+        }
+        if let Some(reason) = self.sqlite_mutating_blocked.clone() {
+            self.report_store_error(
+                format!("Refused to run automation `{}`: {reason}", task.name),
+                cx,
+            );
+            return;
+        }
         let Some(ws_root) = self.active_workspace_dir() else {
             self.report_notice(
                 format!(
@@ -87,7 +121,7 @@ impl OpenAgentShell {
                 return;
             }
         };
-        let lease_guard = if let Some(store) = self.sqlite_store.clone() {
+        let lease_request = self.sqlite_store.clone().map(|store| {
             let workspace_id = self.terminal_lease_workspace_id(&ws_root);
             let owner_session_id = self
                 .active_session_id
@@ -104,56 +138,23 @@ impl OpenAgentShell {
                 workspace_id,
                 owner: owner.clone(),
             };
-            let acquire_result = store.lock().map_or_else(
-                |_| Err("SQLite lease store lock is poisoned.".to_owned()),
-                |mut db| {
-                    db.acquire_lease(&request, now_unix_secs())
-                        .map_err(|err| match err {
-                            SqliteError::LeaseConflict {
-                                owner_session_id,
-                                owner_run_id,
-                                ..
-                            } => {
-                                let holder =
-                                    format_lease_owner(&owner_session_id, owner_run_id.as_deref());
-                                format!(
-                                    "Refused to run automation `{}`: workspace write lease is held \
-                                     by {holder}. Cancel the active run or wait for it to finish.",
-                                    task.name
-                                )
-                            }
-                            other => format!(
-                                "Refused to run automation `{}`: could not acquire workspace write \
-                                 lease ({other}).",
-                                task.name
-                            ),
-                        })
-                },
-            );
-            match acquire_result {
-                Ok(lease) => Some(TerminalLeaseGuard {
-                    store,
-                    lease_id: lease.lease_id,
-                    owner,
-                }),
-                Err(msg) => {
-                    self.report_notice(msg, cx);
-                    return;
-                }
-            }
-        } else {
-            None
-        };
+            (store, request, owner, now_unix_secs())
+        });
 
-        let policy = EffectivePolicy {
-            generation: PolicyGeneration::new(self.live_policy_generation.load(Ordering::Relaxed)),
-            fs_read_roots: vec![root.clone()],
-            fs_write_roots: vec![root.clone()],
+        let trust = openagent_runtime::trust::lookup(self.store.data(), &ws_root)
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
+        let mut req = PolicyRequest::new(trust, PermissionMode::Ask, CapabilitySet::host_process());
+        req.user_settings = UserPolicySettings {
+            env_allowlist: baseline_host_env_allowlist(),
             network: NetworkPolicy::Deny,
-            env: baseline_host_env_allowlist(),
-            host_execution: HostExecution::Allowed,
-            sandbox_required: SandboxRequirement::NotRequired,
+            ..UserPolicySettings::default()
         };
+        req.workspace_root = Some(root.clone());
+        let policy =
+            resolve_policy(&req).with_generation(self.run_coord.policy_epoch.live_generation());
         #[cfg(target_os = "windows")]
         let (program, args) = (
             "powershell.exe".to_owned(),
@@ -179,21 +180,66 @@ impl OpenAgentShell {
         let task_name = task.name.clone();
 
         self.report_notice(format!("Running automation `{task_name}`..."), cx);
-        if lease_guard.is_some() {
-            self.sync_views(cx);
-        }
 
+        let (cancel_bg, done_tx) = self.register_background_job();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let summary = cx
+            let outcome_res = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = ProcessService::new().run(&request, &policy, None);
+                    // Declare `_done_guard` strictly BEFORE `lease_guard` so Rust's
+                    // LIFO drop order always releases the write lease BEFORE signaling completion.
+                    let _done_guard = WorkerDoneGuard(done_tx);
+                    let lease_guard = if let Some((store, req, owner, now_ts)) = lease_request {
+                        let lease = store
+                            .exec(move |db| db.acquire_lease(&req, now_ts))
+                            .map_err(|err| match err {
+                                SqliteError::LeaseConflict {
+                                    owner_session_id,
+                                    owner_run_id,
+                                    ..
+                                } => {
+                                    let holder = format_lease_owner(
+                                        &owner_session_id,
+                                        owner_run_id.as_deref(),
+                                    );
+                                    format!(
+                                        "Refused to run automation `{task_name}`: workspace write \
+                                         lease is held by {holder}. Cancel the active run or wait \
+                                         for it to finish."
+                                    )
+                                }
+                                other => format!(
+                                    "Refused to run automation `{task_name}`: could not acquire \
+                                     workspace write lease ({other})."
+                                ),
+                            })?;
+                        Some(TerminalLeaseGuard {
+                            store,
+                            lease_id: lease.lease_id,
+                            owner,
+                        })
+                    } else {
+                        None
+                    };
+                    let result =
+                        ProcessService::new().run_with_cancel_handle(&request, &policy, &cancel_bg);
+                    let outcome =
+                        format_automation_outcome(&task_name, &command, result, &secret_snapshot);
                     drop(lease_guard);
-                    format_automation_outcome(&task_name, &command, result, &secret_snapshot)
+                    Ok::<_, String>(outcome)
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                let summary = match outcome_res {
+                    Ok(summary) => summary,
+                    Err(lease_err) => {
+                        this.report_notice(lease_err, cx);
+                        this.schedule_write_lease_refresh(cx);
+                        this.sync_views(cx);
+                        return;
+                    }
+                };
                 if let Some(entry) = this
                     .store
                     .data_mut()
@@ -224,6 +270,7 @@ impl OpenAgentShell {
                     });
                     this.persist_messages(&sid, this.active_messages.clone(), cx);
                 }
+                this.schedule_write_lease_refresh(cx);
                 this.sync_views(cx);
             });
         })

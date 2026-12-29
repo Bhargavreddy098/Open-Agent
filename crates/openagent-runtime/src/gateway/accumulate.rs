@@ -13,7 +13,7 @@ use crate::gateway::{FinishReason, NormalizedStreamEvent, NormalizedUsage, ToolC
 use openagent_protocol::messages::OpaqueBlock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Completed tool call normalized from streaming deltas or non-streaming JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -153,7 +153,33 @@ impl EventAccumulator {
                 if t.is_empty() {
                     return Ok(());
                 }
+                let appends_existing = matches!(
+                    self.blocks.last(),
+                    Some(OutputBlock::Text {
+                        thought_signature: None,
+                        ..
+                    })
+                );
+                if self.accounting.total_decoded_bytes.saturating_add(t.len())
+                    > self.limits.max_total_decoded_bytes
+                {
+                    return Err(DecodeError::LimitExceeded {
+                        limit: "max_total_decoded_bytes",
+                        max: self.limits.max_total_decoded_bytes,
+                    });
+                }
+                if !appends_existing
+                    && self.accounting.content_blocks >= self.limits.max_content_blocks
+                {
+                    return Err(DecodeError::LimitExceeded {
+                        limit: "max_content_blocks",
+                        max: self.limits.max_content_blocks,
+                    });
+                }
                 self.accounting.charge_decoded(t.len(), &self.limits)?;
+                if !appends_existing {
+                    self.accounting.charge_content_block(&self.limits)?;
+                }
                 self.text.push_str(&t);
                 self.last_text_delta_len = t.len();
                 if let Some(OutputBlock::Text {
@@ -163,7 +189,6 @@ impl EventAccumulator {
                 {
                     text.push_str(&t);
                 } else {
-                    self.accounting.charge_content_block(&self.limits)?;
                     self.blocks.push(OutputBlock::Text {
                         text: t,
                         thought_signature: None,
@@ -177,27 +202,39 @@ impl EventAccumulator {
                 if signature.trim().is_empty() {
                     return Ok(());
                 }
-                self.accounting
-                    .charge_metadata(signature.len(), &self.limits)?;
-                if block_index == self.blocks.len()
+                let should_split = block_index == self.blocks.len()
                     && self.last_text_delta_len > 0
-                    && let Some(OutputBlock::Text {
-                        text,
-                        thought_signature: None,
-                    }) = self.blocks.last_mut()
-                    && self.last_text_delta_len < text.len()
-                    && text.is_char_boundary(text.len() - self.last_text_delta_len)
-                {
-                    let split_at = text.len() - self.last_text_delta_len;
-                    let tail = text.split_off(split_at);
+                    && matches!(
+                        self.blocks.last(),
+                        Some(OutputBlock::Text {
+                            text,
+                            thought_signature: None,
+                        }) if self.last_text_delta_len < text.len()
+                            && text.is_char_boundary(text.len() - self.last_text_delta_len)
+                    );
+                if should_split {
+                    if self.accounting.content_blocks >= self.limits.max_content_blocks {
+                        return Err(DecodeError::LimitExceeded {
+                            limit: "max_content_blocks",
+                            max: self.limits.max_content_blocks,
+                        });
+                    }
+                    self.accounting
+                        .charge_metadata(signature.len(), &self.limits)?;
                     self.accounting.charge_content_block(&self.limits)?;
-                    self.blocks.push(OutputBlock::Text {
-                        text: tail,
-                        thought_signature: Some(signature),
-                    });
+                    if let Some(OutputBlock::Text { text, .. }) = self.blocks.last_mut() {
+                        let split_at = text.len() - self.last_text_delta_len;
+                        let tail = text.split_off(split_at);
+                        self.blocks.push(OutputBlock::Text {
+                            text: tail,
+                            thought_signature: Some(signature),
+                        });
+                    }
                     self.last_text_delta_len = 0;
                     return Ok(());
                 }
+                self.accounting
+                    .charge_metadata(signature.len(), &self.limits)?;
                 self.last_text_delta_len = 0;
                 match self.blocks.get_mut(block_index) {
                     Some(OutputBlock::Text {
@@ -220,37 +257,62 @@ impl EventAccumulator {
                 }
             }
             NormalizedStreamEvent::ReasoningDelta(r) => {
-                self.last_text_delta_len = 0;
                 if r.is_empty() {
+                    self.last_text_delta_len = 0;
                     return Ok(());
                 }
+                let appends_existing =
+                    matches!(self.blocks.last(), Some(OutputBlock::Reasoning(_)));
+                if !appends_existing
+                    && self.accounting.content_blocks >= self.limits.max_content_blocks
+                {
+                    return Err(DecodeError::LimitExceeded {
+                        limit: "max_content_blocks",
+                        max: self.limits.max_content_blocks,
+                    });
+                }
                 self.accounting.charge_reasoning(r.len(), &self.limits)?;
+                if !appends_existing {
+                    self.accounting.charge_content_block(&self.limits)?;
+                }
+                self.last_text_delta_len = 0;
                 self.reasoning.push_str(&r);
                 if let Some(OutputBlock::Reasoning(existing)) = self.blocks.last_mut() {
                     existing.push_str(&r);
                 } else {
-                    self.accounting.charge_content_block(&self.limits)?;
                     self.blocks.push(OutputBlock::Reasoning(r));
                 }
             }
             NormalizedStreamEvent::RefusalDelta(r) => {
-                self.last_text_delta_len = 0;
                 if r.is_empty() {
+                    self.last_text_delta_len = 0;
                     return Ok(());
                 }
-                self.saw_refusal = true;
+                let appends_existing = matches!(self.blocks.last(), Some(OutputBlock::Refusal(_)));
+                if !appends_existing
+                    && self.accounting.content_blocks >= self.limits.max_content_blocks
+                {
+                    return Err(DecodeError::LimitExceeded {
+                        limit: "max_content_blocks",
+                        max: self.limits.max_content_blocks,
+                    });
+                }
                 self.accounting.charge_decoded(r.len(), &self.limits)?;
+                if !appends_existing {
+                    self.accounting.charge_content_block(&self.limits)?;
+                }
+                self.last_text_delta_len = 0;
+                self.saw_refusal = true;
                 self.refusal.push_str(&r);
                 if let Some(OutputBlock::Refusal(existing)) = self.blocks.last_mut() {
                     existing.push_str(&r);
                 } else {
-                    self.accounting.charge_content_block(&self.limits)?;
                     self.blocks.push(OutputBlock::Refusal(r));
                 }
             }
             NormalizedStreamEvent::OpaqueBlockComplete(ob) => {
                 self.last_text_delta_len = 0;
-                let raw_len = serde_json::to_string(&ob.raw_json).map_or(0, |s| s.len());
+                let raw_len = json_byte_len(&ob.raw_json);
                 self.accounting.charge_metadata(raw_len, &self.limits)?;
                 self.accounting.charge_opaque(&self.limits)?;
                 self.accounting.charge_content_block(&self.limits)?;
@@ -405,7 +467,7 @@ impl EventAccumulator {
                 }
             }
             NormalizedStreamEvent::Usage(u) => {
-                let raw_len = serde_json::to_string(&u.raw_json).map_or(0, |s| s.len());
+                let raw_len = json_byte_len(&u.raw_json);
                 self.accounting.charge_metadata(raw_len, &self.limits)?;
                 self.usage
                     .merge_from_bounded(&u, self.limits.max_metadata_bytes)?;
@@ -440,12 +502,7 @@ impl EventAccumulator {
                 }
             }
             NormalizedStreamEvent::ExtensionEvent { .. } => {
-                if !self.accounting.charge_extension(&self.limits) {
-                    return Err(DecodeError::LimitExceeded {
-                        limit: "max_extension_events",
-                        max: self.limits.max_extension_events,
-                    });
-                }
+                self.accounting.charge_extension(&self.limits)?;
             }
         }
         Ok(())
@@ -463,14 +520,36 @@ impl EventAccumulator {
             && self.finish_reason.is_some()
             && matches!(finish_reason, FinishReason::Stop | FinishReason::ToolCalls);
 
+        let mut used_ids: BTreeSet<String> = self
+            .slots
+            .values()
+            .filter_map(|slot| {
+                let raw = slot
+                    .completed
+                    .as_ref()
+                    .map_or(slot.id.as_str(), |done| done.id.as_str());
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            })
+            .collect();
+
         let mut tool_calls = Vec::with_capacity(self.slots.len());
         let mut has_invalid_args = false;
         for (idx, mut slot) in self.slots {
-            let tc = if let Some(done) = slot.completed.take() {
+            let tc = if let Some(mut done) = slot.completed.take() {
+                if done.id.trim().is_empty() {
+                    done.id = allocate_synth_tool_id(idx, &mut used_ids);
+                    if let Some(&block_idx) = self.slot_to_block.get(&idx)
+                        && let Some(OutputBlock::ToolCall(block_tc)) =
+                            self.blocks.get_mut(block_idx)
+                    {
+                        block_tc.id.clone_from(&done.id);
+                    }
+                }
                 done
             } else {
-                let id = if slot.id.is_empty() {
-                    format!("call_{idx}")
+                let id = if slot.id.trim().is_empty() {
+                    allocate_synth_tool_id(idx, &mut used_ids)
                 } else {
                     slot.id
                 };
@@ -566,125 +645,46 @@ fn compute_eligibility(inp: EligibilityInputs) -> ToolExecutionEligibility {
     }
 }
 
+fn allocate_synth_tool_id(idx: usize, used_ids: &mut BTreeSet<String>) -> String {
+    let base = format!("synth_{idx}");
+    if used_ids.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 1usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if used_ids.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_byte_len(val: &Value) -> usize {
+    let mut writer = CountingWriter(0);
+    serde_json::to_writer(&mut writer, val).map_or(0, |()| writer.0)
+}
+
 fn tool_args_len(args: &ToolCallArguments) -> usize {
     match args {
-        ToolCallArguments::Parsed(val) => serde_json::to_string(val).map_or(0, |s| s.len()),
+        ToolCallArguments::Parsed(val) => json_byte_len(val),
         ToolCallArguments::InvalidRaw { raw, .. } => raw.len(),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn earlier_tool_call_complete_blocked_by_later_length_or_error() {
-        let mut acc = EventAccumulator::new(DecoderLimits::default());
-        assert!(
-            acc.push(NormalizedStreamEvent::ToolCallComplete {
-                index: 0,
-                id: "c1".to_owned(),
-                item_id: None,
-                name: "bash".to_owned(),
-                arguments: ToolCallArguments::Parsed(json!({ "command": "ls" })),
-                thought_signature: None,
-            })
-            .is_ok()
-        );
-        assert!(
-            acc.push(NormalizedStreamEvent::Finish(FinishReason::Length))
-                .is_ok()
-        );
-        let done = acc.finalize(true);
-        assert_eq!(
-            done.execution_eligibility,
-            ToolExecutionEligibility::Blocked(ToolBlockReason::IncompleteOutput)
-        );
-
-        // Later restrictive Finish(Length) must override earlier Finish(ToolCalls).
-        let mut override_acc = EventAccumulator::new(DecoderLimits::default());
-        assert!(
-            override_acc
-                .push(NormalizedStreamEvent::Finish(FinishReason::ToolCalls))
-                .is_ok()
-        );
-        assert!(
-            override_acc
-                .push(NormalizedStreamEvent::Finish(FinishReason::Length))
-                .is_ok()
-        );
-        assert_eq!(
-            override_acc.finalize(true).execution_eligibility,
-            ToolExecutionEligibility::Blocked(ToolBlockReason::IncompleteOutput)
-        );
-    }
-
-    #[test]
-    fn text_signature_binds_to_exact_output_block_index() {
-        let mut acc = EventAccumulator::new(DecoderLimits::default());
-        assert!(
-            acc.push(NormalizedStreamEvent::TextDelta("hi".to_owned()))
-                .is_ok()
-        );
-        assert!(
-            acc.push(NormalizedStreamEvent::TextSignature {
-                block_index: 0,
-                signature: "sig_0".to_owned(),
-            })
-            .is_ok()
-        );
-        assert!(matches!(
-            acc.push(NormalizedStreamEvent::TextSignature {
-                block_index: 5,
-                signature: "bad".to_owned(),
-            }),
-            Err(DecodeError::Protocol(_))
-        ));
-        assert!(
-            acc.push(NormalizedStreamEvent::Finish(FinishReason::Stop))
-                .is_ok()
-        );
-        let done = acc.finalize(true);
-        assert_eq!(
-            done.blocks[0],
-            OutputBlock::Text {
-                text: "hi".to_owned(),
-                thought_signature: Some("sig_0".to_owned()),
-            }
-        );
-    }
-
-    #[test]
-    fn tool_call_complete_delta_accounts_slot_replacement_without_double_charge() {
-        let limits = DecoderLimits {
-            max_tool_args_bytes_per_call: 20,
-            max_tool_args_bytes_total: 20,
-            ..DecoderLimits::default()
-        };
-        let mut acc = EventAccumulator::new(limits);
-        assert!(
-            acc.push(NormalizedStreamEvent::ToolCallDelta {
-                index: 0,
-                id: Some("c1".to_owned()),
-                item_id: None,
-                name: Some("bash".to_owned()),
-                arguments_delta: "{\"a\":123456}".to_owned(), // 12 bytes
-                thought_signature: None,
-            })
-            .is_ok()
-        );
-        // Replacing 12 bytes with 12 bytes must stay at 12 bytes, NOT 24 (> 20).
-        assert!(
-            acc.push(NormalizedStreamEvent::ToolCallComplete {
-                index: 0,
-                id: "c1".to_owned(),
-                item_id: None,
-                name: "bash".to_owned(),
-                arguments: ToolCallArguments::Parsed(json!({ "a": 123_456 })),
-                thought_signature: None,
-            })
-            .is_ok()
-        );
-    }
-}
+#[path = "accumulate_tests.rs"]
+mod tests;

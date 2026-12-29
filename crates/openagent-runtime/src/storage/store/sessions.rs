@@ -165,6 +165,7 @@ impl LocalStore {
     ///
     /// Returns an error if persisting the updated snapshot fails.
     pub fn add_checkpoint(&mut self, checkpoint: SessionCheckpoint) -> Result<(), String> {
+        let prev = self.data.checkpoints.clone();
         let sid = checkpoint.session_id.as_str().to_owned();
         self.data.checkpoints.insert(0, checkpoint);
         let mut count = 0usize;
@@ -176,7 +177,11 @@ impl LocalStore {
                 true
             }
         });
-        self.save()
+        if let Err(err) = self.save() {
+            self.data.checkpoints = prev;
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Attaches a runtime transcript snapshot and cumulative usage to `checkpoint` and persists.

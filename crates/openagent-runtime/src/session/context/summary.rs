@@ -407,6 +407,7 @@ impl SummaryAccumulator {
 
         let mut out = String::new();
         let _ = writeln!(out, "{COMPACTED_SUMMARY_HEADER}");
+        let _ = writeln!(out, "{}", super::NON_AUTHORITATIVE_SUMMARY_TAG);
         let _ = writeln!(
             out,
             "({removed_count} earlier message(s) compacted to preserve context window.)"

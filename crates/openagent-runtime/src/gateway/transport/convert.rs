@@ -1,14 +1,17 @@
 //! Canonical message conversion, micro-dollar cost computation, and HTTP client builder.
 
+use super::canonical::{output_blocks_to_canonical, parse_transcript_tool_call};
 use crate::billing::{self, CostBasis};
 use crate::gateway::NormalizedUsage;
 use openagent_protocol::messages::{
     ApiKind, Base64ImageSource, CanonicalMessage, CanonicalRole, ContentBlock, ImageBlock,
-    ImageSource, OpaqueBlock, ReasoningBlock, TextBlock, ToolCallBlock, ToolResultBlock,
-    UrlImageSource,
+    ImageSource, MAX_TOOL_RESULT_DECODED_IMAGE_BYTES, MAX_TOOL_RESULT_IMAGES,
+    MAX_TOOL_RESULT_PARTS, MAX_TOOL_RESULT_TEXT_BYTES, OpaqueBlock, ReasoningBlock, RefusalBlock,
+    TextBlock, ToolResultBlock, ToolResultContent, ToolResultPart, UrlImageSource,
+    is_allowed_tool_result_image_media_type, validate_strict_base64_len,
 };
 use openagent_protocol::{FreehandConfig, MessageId, ModelPricingMeta, ProviderId, ToolCallId};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -43,6 +46,11 @@ pub enum ConversionDiagnostic {
         /// Identifier of the tool call whose result hit the depth limit.
         tool_call_id: String,
     },
+    /// One or more persisted `canonical_blocks` failed to deserialize or validate; fell back cleanly.
+    CorruptCanonicalBlocksFallback {
+        /// Zero-based index of the assistant message in the transcript.
+        message_index: usize,
+    },
     /// One or more persisted `output_blocks` failed to deserialize; fell back to flat fields.
     CorruptOutputBlocksFallback {
         /// Zero-based index of the assistant message in the transcript.
@@ -50,6 +58,18 @@ pub enum ConversionDiagnostic {
     },
     /// Untagged historical `reasoning_details` lacked known owning provider provenance and was omitted.
     UntaggedReasoningDetailsOmitted {
+        /// Zero-based index of the assistant message in the transcript.
+        message_index: usize,
+    },
+    /// A multimodal tool result array failed strict `ToolResultPart` parsing or validation.
+    InvalidMultimodalToolResult {
+        /// Identifier of the tool call whose multimodal result was malformed.
+        tool_call_id: String,
+        /// Human-readable validation failure reason (never containing raw base64 payloads).
+        reason: String,
+    },
+    /// One or more persisted flat `opaque_blocks` elements failed deserialization and were omitted.
+    CorruptOpaqueBlockOmitted {
         /// Zero-based index of the assistant message in the transcript.
         message_index: usize,
     },
@@ -88,14 +108,24 @@ pub(crate) fn try_openai_messages_to_canonical_for_provider(
 ) -> Result<ConversionResult, String> {
     let res = openai_messages_to_canonical_for_provider(messages, owner_provider_id);
     for diag in &res.diagnostics {
-        if let ConversionDiagnostic::StructuredToolResultLimitExceeded {
-            tool_call_id,
-            original_bytes,
-        } = diag
-        {
-            return Err(format!(
-                "Structured tool result for `{tool_call_id}` ({original_bytes} bytes) exceeds maximum allowed limit of {MAX_TOOL_RESULT_SERIALIZED_BYTES} bytes"
-            ));
+        match diag {
+            ConversionDiagnostic::StructuredToolResultLimitExceeded {
+                tool_call_id,
+                original_bytes,
+            } => {
+                return Err(format!(
+                    "Structured tool result for `{tool_call_id}` ({original_bytes} bytes) exceeds maximum allowed limit of {MAX_TOOL_RESULT_SERIALIZED_BYTES} bytes"
+                ));
+            }
+            ConversionDiagnostic::InvalidMultimodalToolResult {
+                tool_call_id,
+                reason,
+            } => {
+                return Err(format!(
+                    "Invalid multimodal tool result for `{tool_call_id}`: {reason}"
+                ));
+            }
+            _ => {}
         }
     }
     Ok(res)
@@ -143,12 +173,43 @@ pub(crate) fn openai_messages_to_canonical_for_provider(
             }
             "assistant" => {
                 let mut blocks = Vec::new();
+                // Task 4.6.1: precedence `canonical_blocks` -> `output_blocks` -> flat fields.
+                let used_canonical = if let Some(raw_canonical) =
+                    msg.get("canonical_blocks").and_then(Value::as_array)
+                    && !raw_canonical.is_empty()
+                {
+                    let mut canonical_blocks = Vec::with_capacity(raw_canonical.len());
+                    let mut corrupt = false;
+                    for cb_val in raw_canonical {
+                        let Ok(cb) = serde_json::from_value::<ContentBlock>(cb_val.clone()) else {
+                            corrupt = true;
+                            break;
+                        };
+                        if cb.validate().is_err() {
+                            corrupt = true;
+                            break;
+                        }
+                        canonical_blocks.push(cb);
+                    }
+                    if corrupt {
+                        diagnostics.push(ConversionDiagnostic::CorruptCanonicalBlocksFallback {
+                            message_index: idx,
+                        });
+                        false
+                    } else {
+                        blocks = canonical_blocks;
+                        true
+                    }
+                } else {
+                    false
+                };
                 // R-C3: prefer persisted ordered `output_blocks`, falling back cleanly on corrupt elements.
-                let used_ordered = if let Some(raw_ordered) =
-                    msg.get("output_blocks").and_then(Value::as_array)
+                let used_ordered = if used_canonical {
+                    true
+                } else if let Some(raw_ordered) = msg.get("output_blocks").and_then(Value::as_array)
                     && !raw_ordered.is_empty()
                 {
-                    let mut ordered_blocks = Vec::with_capacity(raw_ordered.len());
+                    let mut parsed_output = Vec::with_capacity(raw_ordered.len());
                     let mut corrupt = false;
                     for ob_val in raw_ordered {
                         let Ok(ob) = serde_json::from_value::<
@@ -157,52 +218,7 @@ pub(crate) fn openai_messages_to_canonical_for_provider(
                             corrupt = true;
                             break;
                         };
-                        match ob {
-                            crate::gateway::accumulate::OutputBlock::Text {
-                                text,
-                                thought_signature,
-                            } => {
-                                let sig = thought_signature.filter(|s| !s.trim().is_empty());
-                                if !text.is_empty() || sig.is_some() {
-                                    ordered_blocks.push(ContentBlock::Text(TextBlock {
-                                        text,
-                                        thought_signature: sig,
-                                        cache_control: None,
-                                        extra: BTreeMap::new(),
-                                    }));
-                                }
-                            }
-                            crate::gateway::accumulate::OutputBlock::Reasoning(text) => {
-                                if !text.is_empty() {
-                                    ordered_blocks
-                                        .push(ContentBlock::Reasoning(ReasoningBlock::new(text)));
-                                }
-                            }
-                            crate::gateway::accumulate::OutputBlock::ToolCall(tc) => {
-                                let (arguments, raw_arguments) = match tc.arguments {
-                                    crate::gateway::ToolCallArguments::Parsed(val) => (val, None),
-                                    crate::gateway::ToolCallArguments::InvalidRaw {
-                                        raw, ..
-                                    } => (Value::Null, Some(raw)),
-                                };
-                                ordered_blocks.push(ContentBlock::ToolCall(ToolCallBlock {
-                                    id: ToolCallId::new(tc.id),
-                                    name: tc.name,
-                                    arguments,
-                                    raw_arguments,
-                                    thought_signature: tc
-                                        .thought_signature
-                                        .filter(|s| !s.trim().is_empty()),
-                                    item_id: tc.item_id,
-                                    cache_control: None,
-                                    extra: BTreeMap::new(),
-                                }));
-                            }
-                            crate::gateway::accumulate::OutputBlock::Opaque(ob) => {
-                                ordered_blocks.push(ContentBlock::Opaque(ob));
-                            }
-                            crate::gateway::accumulate::OutputBlock::Refusal(_) => {}
-                        }
+                        parsed_output.push(ob);
                     }
                     if corrupt {
                         diagnostics.push(ConversionDiagnostic::CorruptOutputBlocksFallback {
@@ -210,7 +226,8 @@ pub(crate) fn openai_messages_to_canonical_for_provider(
                         });
                         false
                     } else {
-                        blocks = ordered_blocks;
+                        // Legacy `output_blocks` carries no connection/model provenance.
+                        blocks = output_blocks_to_canonical(&parsed_output, None, None);
                         true
                     }
                 } else {
@@ -219,8 +236,20 @@ pub(crate) fn openai_messages_to_canonical_for_provider(
                 if !used_ordered {
                     if let Some(raw_opaque) = msg.get("opaque_blocks").and_then(Value::as_array) {
                         for ob_val in raw_opaque {
-                            if let Ok(ob) = serde_json::from_value::<OpaqueBlock>(ob_val.clone()) {
-                                blocks.push(ContentBlock::Opaque(ob));
+                            match serde_json::from_value::<OpaqueBlock>(ob_val.clone()) {
+                                Ok(ob) => blocks.push(ContentBlock::Opaque(ob)),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        message_index = idx,
+                                        %err,
+                                        "omitting corrupt flat opaque_blocks entry"
+                                    );
+                                    diagnostics.push(
+                                        ConversionDiagnostic::CorruptOpaqueBlockOmitted {
+                                            message_index: idx,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -259,6 +288,11 @@ pub(crate) fn openai_messages_to_canonical_for_provider(
                     {
                         blocks.push(ContentBlock::Text(TextBlock::new(text)));
                     }
+                    if let Some(refusal) = msg.get("refusal").and_then(Value::as_str)
+                        && !refusal.trim().is_empty()
+                    {
+                        blocks.push(ContentBlock::Refusal(RefusalBlock::new(refusal)));
+                    }
                     if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
                         for tc in tcs {
                             if let Some(block) = parse_transcript_tool_call(tc) {
@@ -282,32 +316,31 @@ pub(crate) fn openai_messages_to_canonical_for_provider(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                if !tc_id.is_empty() {
-                    let content =
-                        serialize_tool_result_content(&tc_id, msg.get("content"), &mut diagnostics);
-                    let tool_name = msg
-                        .get("name")
-                        .or_else(|| msg.get("toolName"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .map(str::to_owned);
-                    out.push(CanonicalMessage {
-                        id,
-                        role: CanonicalRole::Tool,
-                        blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
-                            tool_call_id: ToolCallId::new(tc_id),
-                            tool_name,
-                            content,
-                            is_error: msg
-                                .get("is_error")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                            cache_control: None,
-                            extra: BTreeMap::new(),
-                        })],
+                let content =
+                    convert_tool_result_content(&tc_id, msg.get("content"), &mut diagnostics);
+                let tool_name = msg
+                    .get("name")
+                    .or_else(|| msg.get("toolName"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned);
+                out.push(CanonicalMessage {
+                    id,
+                    role: CanonicalRole::Tool,
+                    blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
+                        tool_call_id: ToolCallId::new(tc_id),
+                        tool_name,
+                        content,
+                        is_error: msg
+                            .get("is_error")
+                            .or_else(|| msg.get("isError"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        cache_control: None,
                         extra: BTreeMap::new(),
-                    });
-                }
+                    })],
+                    extra: BTreeMap::new(),
+                });
             }
             _ => {}
         }
@@ -378,69 +411,6 @@ fn parse_user_image_part(part: &Value) -> Option<ImageBlock> {
     })
 }
 
-fn parse_transcript_tool_call(tc: &Value) -> Option<ToolCallBlock> {
-    let tc_id = tc
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let name = tc
-        .pointer("/function/name")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    if tc_id.is_empty() || name.is_empty() {
-        return None;
-    }
-    let thought_signature = tc
-        .get("thoughtSignature")
-        .or_else(|| tc.get("thought_signature"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned);
-    let item_id = tc
-        .get("itemId")
-        .or_else(|| tc.get("item_id"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let explicit_raw = tc
-        .get("rawArguments")
-        .or_else(|| tc.get("raw_arguments"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let (arguments, raw_arguments) = if let Some(raw) = explicit_raw {
-        (Value::Null, Some(raw))
-    } else {
-        match tc.pointer("/function/arguments") {
-            None => (json!({}), None),
-            Some(v @ Value::Object(_)) => (v.clone(), None),
-            Some(Value::String(s)) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    (json!({}), None)
-                } else {
-                    match serde_json::from_str::<Value>(trimmed) {
-                        Ok(obj @ Value::Object(_)) => (obj, None),
-                        _ => (Value::Null, Some(s.clone())),
-                    }
-                }
-            }
-            Some(other) => (Value::Null, Some(other.to_string())),
-        }
-    };
-    Some(ToolCallBlock {
-        id: ToolCallId::new(tc_id),
-        name,
-        arguments,
-        raw_arguments,
-        thought_signature,
-        item_id,
-        cache_control: None,
-        extra: BTreeMap::new(),
-    })
-}
-
 const TRUNCATED_SUFFIX: &str = "...[truncated]";
 const MAX_JSON_REDACTION_DEPTH: usize = 64;
 
@@ -480,6 +450,262 @@ fn is_image_data_uri(s: &str) -> bool {
     }
 }
 
+enum MultimodalParseOutcome {
+    Parsed(ToolResultContent),
+    NotMultimodal,
+    Malformed(String),
+}
+
+fn reject_unexpected_keys(
+    obj: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    context: &str,
+) -> Result<(), String> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unexpected field `{key}` in {context}"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_strict_image_data_uri(uri: &str) -> Result<(String, String), String> {
+    let rest = uri
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("data:"))
+        .and_then(|_| uri.get(5..))
+        .ok_or_else(|| "remote image URLs are forbidden in tool results".to_owned())?;
+    let (media_type, data) = rest
+        .split_once(";base64,")
+        .ok_or_else(|| "tool image data URI must use base64 encoding".to_owned())?;
+    if !is_allowed_tool_result_image_media_type(media_type) {
+        return Err(format!(
+            "unsupported tool result image media_type `{media_type}`"
+        ));
+    }
+    let decoded = validate_strict_base64_len(data).map_err(str::to_owned)?;
+    if decoded > MAX_TOOL_RESULT_DECODED_IMAGE_BYTES {
+        return Err(format!(
+            "decoded tool result image ({decoded} bytes) exceeds limit ({MAX_TOOL_RESULT_DECODED_IMAGE_BYTES} bytes)"
+        ));
+    }
+    Ok((media_type.to_ascii_lowercase(), data.to_owned()))
+}
+
+fn validate_image_media_and_data(media_type: &str, data: &str) -> Result<(String, String), String> {
+    if !is_allowed_tool_result_image_media_type(media_type) {
+        return Err(format!(
+            "unsupported tool result image media_type `{media_type}`"
+        ));
+    }
+    let decoded = validate_strict_base64_len(data).map_err(str::to_owned)?;
+    if decoded > MAX_TOOL_RESULT_DECODED_IMAGE_BYTES {
+        return Err(format!(
+            "decoded tool result image ({decoded} bytes) exceeds limit ({MAX_TOOL_RESULT_DECODED_IMAGE_BYTES} bytes)"
+        ));
+    }
+    Ok((media_type.to_ascii_lowercase(), data.to_owned()))
+}
+
+fn looks_like_multimodal_tool_array(arr: &[Value]) -> bool {
+    arr.iter().any(|item| {
+        item.get("type").and_then(Value::as_str).is_some_and(|t| {
+            matches!(
+                t,
+                "text" | "input_text" | "image" | "image_url" | "input_image"
+            )
+        })
+    })
+}
+
+fn parse_multimodal_tool_result_array(arr: &[Value]) -> MultimodalParseOutcome {
+    if arr.is_empty() || !looks_like_multimodal_tool_array(arr) {
+        return MultimodalParseOutcome::NotMultimodal;
+    }
+    if arr.len() > MAX_TOOL_RESULT_PARTS {
+        return MultimodalParseOutcome::Malformed(format!(
+            "tool result part count ({}) exceeds limit ({MAX_TOOL_RESULT_PARTS})",
+            arr.len()
+        ));
+    }
+    let mut parts = Vec::with_capacity(arr.len());
+    let mut image_count = 0usize;
+    let mut text_bytes = 0usize;
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            return MultimodalParseOutcome::Malformed(
+                "tool result part entry must be a JSON object".to_owned(),
+            );
+        };
+        let Some(kind) = obj.get("type").and_then(Value::as_str) else {
+            return MultimodalParseOutcome::Malformed(
+                "tool result part entry missing string `type`".to_owned(),
+            );
+        };
+        match kind {
+            "text" | "input_text" => {
+                if let Err(reason) =
+                    reject_unexpected_keys(obj, &["type", "text"], "text ToolResultPart")
+                {
+                    return MultimodalParseOutcome::Malformed(reason);
+                }
+                let Some(text) = obj.get("text").and_then(Value::as_str) else {
+                    return MultimodalParseOutcome::Malformed(
+                        "text ToolResultPart missing string `text`".to_owned(),
+                    );
+                };
+                text_bytes = text_bytes.saturating_add(text.len());
+                if text_bytes > MAX_TOOL_RESULT_TEXT_BYTES {
+                    return MultimodalParseOutcome::Malformed(format!(
+                        "aggregate text ({text_bytes} bytes) exceeds limit ({MAX_TOOL_RESULT_TEXT_BYTES} bytes)"
+                    ));
+                }
+                parts.push(ToolResultPart::Text {
+                    text: text.to_owned(),
+                });
+            }
+            "image" => {
+                image_count += 1;
+                if image_count > MAX_TOOL_RESULT_IMAGES {
+                    return MultimodalParseOutcome::Malformed(format!(
+                        "image count ({image_count}) exceeds limit ({MAX_TOOL_RESULT_IMAGES})"
+                    ));
+                }
+                let (mt, d) = if let Some(src_val) = obj.get("source") {
+                    if let Err(reason) =
+                        reject_unexpected_keys(obj, &["type", "source"], "image ToolResultPart")
+                    {
+                        return MultimodalParseOutcome::Malformed(reason);
+                    }
+                    let Some(src) = src_val.as_object() else {
+                        return MultimodalParseOutcome::Malformed(
+                            "image ToolResultPart `source` must be an object".to_owned(),
+                        );
+                    };
+                    if let Err(reason) = reject_unexpected_keys(
+                        src,
+                        &["type", "media_type", "data"],
+                        "image ToolResultPart.source",
+                    ) {
+                        return MultimodalParseOutcome::Malformed(reason);
+                    }
+                    if src.get("type").and_then(Value::as_str) != Some("base64") {
+                        return MultimodalParseOutcome::Malformed(
+                            "image ToolResultPart.source must have type `base64`".to_owned(),
+                        );
+                    }
+                    let (Some(mt), Some(d)) = (
+                        src.get("media_type").and_then(Value::as_str),
+                        src.get("data").and_then(Value::as_str),
+                    ) else {
+                        return MultimodalParseOutcome::Malformed(
+                            "image ToolResultPart.source missing `media_type` or `data`".to_owned(),
+                        );
+                    };
+                    (mt, d)
+                } else {
+                    if let Err(reason) = reject_unexpected_keys(
+                        obj,
+                        &["type", "media_type", "data"],
+                        "image ToolResultPart",
+                    ) {
+                        return MultimodalParseOutcome::Malformed(reason);
+                    }
+                    let (Some(mt), Some(d)) = (
+                        obj.get("media_type").and_then(Value::as_str),
+                        obj.get("data").and_then(Value::as_str),
+                    ) else {
+                        return MultimodalParseOutcome::Malformed(
+                            "image ToolResultPart missing `media_type` or `data`".to_owned(),
+                        );
+                    };
+                    (mt, d)
+                };
+                match validate_image_media_and_data(mt, d) {
+                    Ok((media_type, data)) => {
+                        parts.push(ToolResultPart::Image { media_type, data });
+                    }
+                    Err(reason) => return MultimodalParseOutcome::Malformed(reason),
+                }
+            }
+            "image_url" | "input_image" => {
+                if let Err(reason) =
+                    reject_unexpected_keys(obj, &["type", "image_url"], "image_url ToolResultPart")
+                {
+                    return MultimodalParseOutcome::Malformed(reason);
+                }
+                image_count += 1;
+                if image_count > MAX_TOOL_RESULT_IMAGES {
+                    return MultimodalParseOutcome::Malformed(format!(
+                        "image count ({image_count}) exceeds limit ({MAX_TOOL_RESULT_IMAGES})"
+                    ));
+                }
+                let uri = match obj.get("image_url") {
+                    Some(Value::String(s)) => s.as_str(),
+                    Some(Value::Object(inner)) => {
+                        if let Err(reason) =
+                            reject_unexpected_keys(inner, &["url"], "ToolResultPart.image_url")
+                        {
+                            return MultimodalParseOutcome::Malformed(reason);
+                        }
+                        let Some(u) = inner.get("url").and_then(Value::as_str) else {
+                            return MultimodalParseOutcome::Malformed(
+                                "image_url object missing string `url`".to_owned(),
+                            );
+                        };
+                        u
+                    }
+                    _ => {
+                        return MultimodalParseOutcome::Malformed(
+                            "image_url ToolResultPart missing valid `image_url` field".to_owned(),
+                        );
+                    }
+                };
+                match parse_strict_image_data_uri(uri) {
+                    Ok((media_type, data)) => {
+                        parts.push(ToolResultPart::Image { media_type, data });
+                    }
+                    Err(reason) => return MultimodalParseOutcome::Malformed(reason),
+                }
+            }
+            other => {
+                return MultimodalParseOutcome::Malformed(format!(
+                    "unsupported ToolResultPart type `{other}`"
+                ));
+            }
+        }
+    }
+    let content = ToolResultContent::Blocks(parts);
+    if let Err(err) = content.validate() {
+        return MultimodalParseOutcome::Malformed(err.to_string());
+    }
+    MultimodalParseOutcome::Parsed(content)
+}
+
+fn convert_tool_result_content(
+    tool_call_id: &str,
+    content_opt: Option<&Value>,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+) -> ToolResultContent {
+    if let Some(Value::Array(arr)) = content_opt {
+        match parse_multimodal_tool_result_array(arr) {
+            MultimodalParseOutcome::Parsed(blocks) => return blocks,
+            MultimodalParseOutcome::NotMultimodal => {}
+            MultimodalParseOutcome::Malformed(reason) => {
+                diagnostics.push(ConversionDiagnostic::InvalidMultimodalToolResult {
+                    tool_call_id: tool_call_id.to_owned(),
+                    reason,
+                });
+            }
+        }
+    }
+    ToolResultContent::Text(serialize_tool_result_content(
+        tool_call_id,
+        content_opt,
+        diagnostics,
+    ))
+}
+
 fn serialize_tool_result_content(
     tool_call_id: &str,
     content_opt: Option<&Value>,
@@ -517,13 +743,12 @@ fn serialize_tool_result_content(
             return format!("[tool result serialization error: {err}]");
         }
     };
-    // D2: NEVER truncate structured JSON into invalid JSON or a lossy preview.
+    // D2: NEVER truncate or blank structured JSON into invalid JSON or empty string.
     if serialized.len() > MAX_TOOL_RESULT_SERIALIZED_BYTES {
         diagnostics.push(ConversionDiagnostic::StructuredToolResultLimitExceeded {
             tool_call_id: tool_call_id.to_owned(),
             original_bytes: serialized.len(),
         });
-        return String::new();
     }
     serialized
 }

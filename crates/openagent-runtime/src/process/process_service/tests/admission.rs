@@ -4,11 +4,8 @@ use super::super::{
 };
 use super::{baseline_env_names, cleanup, marker_program, policy_for, request, test_dir};
 use openagent_protocol::policy::{
-    CapabilitySet, HostExecution, SandboxCapability, SandboxRequirement,
-};
-#[cfg(target_os = "windows")]
-use openagent_protocol::policy::{
-    EffectivePolicy, EnvPolicy, NetworkPolicy, PolicyGeneration, WorkspaceRoot,
+    CapabilitySet, EffectivePolicy, EnvPolicy, HostExecution, NetworkPolicy, PolicyGeneration,
+    SandboxCapability, SandboxRequirement, WorkspaceRoot,
 };
 use std::time::Duration;
 
@@ -167,4 +164,44 @@ fn forbidden_host_execution_returns_denied_without_spawn() -> Result<(), String>
     cleanup(&dir);
     assert!(!marker_exists, "program must not spawn when denied");
     Ok(())
+}
+
+#[test]
+fn allow_domains_with_required_sandbox_returns_unavailable() -> Result<(), String> {
+    let dir = test_dir("allow-domains-unavailable")?;
+    let workspace_root = WorkspaceRoot::new(&dir)?;
+    let policy = EffectivePolicy {
+        generation: PolicyGeneration::initial(),
+        fs_read_roots: vec![workspace_root.clone()],
+        fs_write_roots: vec![workspace_root],
+        network: NetworkPolicy::AllowDomains(std::collections::BTreeSet::from([
+            "example.com".to_owned()
+        ])),
+        env: EnvPolicy::new(baseline_env_names()),
+        host_execution: HostExecution::Forbidden,
+        sandbox_required: SandboxRequirement::Required,
+    };
+    let req = request(
+        marker_program("allow-domains-marker.txt"),
+        &dir,
+        Duration::from_secs(5),
+        4096,
+    );
+    let service = ProcessService::new();
+    let result = service.run(&req, &policy, None);
+    let marker_exists = dir.join("allow-domains-marker.txt").exists();
+    cleanup(&dir);
+    assert!(!marker_exists, "AllowDomains must never spawn in sandbox");
+    match result {
+        Err(ProcessError::Unavailable { reason }) => {
+            assert!(
+                reason.to_lowercase().contains("domain"),
+                "expected domain reason, got: {reason}"
+            );
+            Ok(())
+        }
+        other => Err(format!(
+            "expected Err(ProcessError::Unavailable), got {other:?}"
+        )),
+    }
 }

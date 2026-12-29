@@ -186,6 +186,7 @@ fn openai_chat_stream_decoder_handles_h5_name_rules_done_and_eof() {
         }),
         &crate::gateway::limits::DecoderLimits::default(),
         None,
+        None,
     );
     assert!(ns.is_ok_and(|evs| {
         evs.iter()
@@ -198,6 +199,7 @@ fn openai_chat_stream_decoder_handles_h5_name_rules_done_and_eof() {
             &json!({ "choices": [] }),
             &crate::gateway::limits::DecoderLimits::default(),
             None,
+            None,
         )
         .is_err()
     );
@@ -205,6 +207,7 @@ fn openai_chat_stream_decoder_handles_h5_name_rules_done_and_eof() {
         &target,
         &json!({ "choices": [{ "index": 0, "message": { "role": "assistant", "content": "cut" } }] }),
         &crate::gateway::limits::DecoderLimits::default(),
+        None,
         None,
     );
     assert!(no_reason.is_ok_and(|evs| evs.iter().any(|e| matches!(
@@ -344,7 +347,7 @@ fn r1_rev_chat_rejects_non_string_args_invalid_index_and_dedups_repeated_name() 
         }]
     });
     assert!(
-        openai_chat::decode_completion_json(&target, &non_stream, &limits, None).is_err(),
+        openai_chat::decode_completion_json(&target, &non_stream, &limits, None, None).is_err(),
         "R1-rev #1: non-string non-streaming function.arguments must error"
     );
 

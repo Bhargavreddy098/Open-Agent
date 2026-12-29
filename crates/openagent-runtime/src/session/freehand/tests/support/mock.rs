@@ -230,8 +230,58 @@ pub fn config(base_url: String, workspace: PathBuf, session: PathBuf) -> Freehan
         extensions: None,
         sqlite_store: None,
         boot_id: None,
-        pinned_policy_generation: None,
-        live_policy_generation: None,
+        pinned_policy_generation: Some(PolicyGeneration::initial()),
+        live_policy_generation: Some(Arc::new(std::sync::atomic::AtomicU64::new(
+            PolicyGeneration::initial().value(),
+        ))),
         gateway: None,
+        gateway_handle: None,
+        policy_epoch: None,
+        execution_mode: crate::gateway::handle::ExecutionMode::Legacy,
     }
+}
+
+/// Runs one Freehand turn and replies to each `PermissionNeeded` event with
+/// the exact 6-field approval identity copied from the prompt.
+pub fn run_events_with_decisions(
+    cfg: &FreehandTurnConfig,
+    executor: &dyn BashExecutor,
+    decisions: Vec<(PermissionDecision, bool)>,
+) -> Vec<AgentEvent> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
+    let cancel = CancelHandle::new();
+    let cancel_ref = &cancel;
+    let mut events = Vec::new();
+    let mut queue = std::collections::VecDeque::from(decisions);
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            run_freehand_turn(cfg, executor, &tx, &perm_rx, cancel_ref);
+        });
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(10)) {
+            let reply = if let AgentEvent::PermissionNeeded { ref request } = event {
+                queue.pop_front().map(|(decision, confirmed)| {
+                    let resp = if confirmed {
+                        PermissionResponse::user_confirmed(decision, request.policy_generation)
+                    } else {
+                        PermissionResponse::new(decision, request.policy_generation)
+                    };
+                    resp.with_identity(request)
+                })
+            } else {
+                None
+            };
+            let finished = matches!(event, AgentEvent::Finished { .. });
+            events.push(event);
+            if let Some(resp) = reply {
+                let _ = perm_tx.send(resp);
+            }
+            if finished {
+                break;
+            }
+        }
+        drop(perm_tx);
+        let _ = handle.join();
+    });
+    events
 }

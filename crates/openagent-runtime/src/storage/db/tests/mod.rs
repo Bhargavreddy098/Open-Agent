@@ -1,5 +1,8 @@
+mod attempt_claims;
 mod attempts_billing_recovery;
+mod migration_v4;
 mod schema_and_leases;
+mod writer_and_reconcile;
 
 use super::{
     APP_SCHEMA_VERSION, AttemptRecord, AttemptState, BilledUsage, Db, LeaseOwner, LeaseRequest,
@@ -86,10 +89,19 @@ pub(super) fn attempt(
     AttemptRecord {
         attempt_id: attempt_id.to_owned(),
         run_id: run_id.to_owned(),
+        agent_scope: "main".to_owned(),
+        logical_turn_id: None,
         tool_call_id: Some(format!("tc-{attempt_id}")),
+        attempt_seq: 1,
+        is_latest: true,
+        claim_owner: None,
+        claimed_at: None,
         target: "bash".to_owned(),
         class,
         state: AttemptState::Prepared,
+        dispatch_count: 0,
+        idempotency_key: None,
+        outcome_status: None,
         created_at: now_ts,
         updated_at: now_ts,
     }

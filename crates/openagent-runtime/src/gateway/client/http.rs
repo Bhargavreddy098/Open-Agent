@@ -10,7 +10,7 @@ use crate::agent::{
     auth_header, is_loopback_endpoint, openrouter_extra_headers, parse_endpoint_url,
     validate_gateway_endpoint,
 };
-use crate::secrets::{redact_secrets, redact_with_values};
+use crate::secrets::scrub_text_with_registry;
 use openagent_protocol::{AuthHeaderMode, ProviderSourceKind};
 use reqwest::StatusCode;
 use reqwest::header::HeaderValue;
@@ -139,12 +139,16 @@ pub(crate) fn require_credential(
             "Missing credential for authenticated provider request.",
         ));
     };
-    if let Some((_name, value)) = auth_header(mode, key)
-        && HeaderValue::from_str(&value).is_err()
-    {
-        return Err(GatewayError::credential(
-            "Credential contains invalid HTTP header bytes.",
-        ));
+    match auth_header(mode, key) {
+        Ok(Some((_name, value))) => {
+            if HeaderValue::from_str(&value).is_err() {
+                return Err(GatewayError::credential(
+                    "Credential contains invalid HTTP header bytes.",
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(err) => return Err(GatewayError::credential(&err.to_string())),
     }
     Ok(())
 }
@@ -168,7 +172,9 @@ pub(crate) fn try_apply_auth_async(
     let Some(key) = credential.expose_secret() else {
         return Ok(builder);
     };
-    let Some((name, value)) = auth_header(mode, key) else {
+    let Some((name, value)) =
+        auth_header(mode, key).map_err(|err| GatewayError::credential(&err.to_string()))?
+    else {
         return Ok(builder);
     };
     let mut header_value = HeaderValue::from_str(&value)
@@ -177,13 +183,13 @@ pub(crate) fn try_apply_auth_async(
     Ok(builder.header(name, header_value))
 }
 
-/// Scrubs both known secret patterns and the exact active credential value (when
-/// known) from diagnostic text.
+/// Scrubs known secret patterns, the global redaction registry, and the exact
+/// active credential value (when known) from diagnostic text.
 pub(crate) fn scrub_with_credential(text: &str, credential: &Credential) -> String {
     if let Some(secret) = credential.expose_secret() {
-        redact_with_values(text, &[secret])
+        scrub_text_with_registry(text, &[secret.to_owned()])
     } else {
-        redact_secrets(text)
+        scrub_text_with_registry(text, &[])
     }
 }
 
@@ -202,6 +208,7 @@ pub(crate) fn classify_response_status(status: StatusCode) -> ResponseStatusClas
 ///
 /// [`TimeoutStage::Admission`] maps to [`GatewayError::Overloaded`] rather than
 /// [`GatewayError::Timeout`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn timeout_error_for_stage(stage: TimeoutStage, limits: &GatewayLimits) -> GatewayError {
     match stage {
         TimeoutStage::Admission => GatewayError::Overloaded {
@@ -211,6 +218,8 @@ pub(crate) fn timeout_error_for_stage(stage: TimeoutStage, limits: &GatewayLimit
         other => GatewayError::Timeout(other),
     }
 }
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Races `fut` against a stage deadline and both request and runtime cancel
 /// tokens without `tokio::select!`.
@@ -223,6 +232,20 @@ pub(crate) async fn await_with_deadline_and_cancel<F, T>(
     stage: TimeoutStage,
     req_cancel: &CancelToken,
     rt_cancel: &CancelToken,
+) -> Result<T, GatewayError>
+where
+    F: Future<Output = T>,
+{
+    await_with_deadline_and_cancel_signal(fut, deadline, stage, req_cancel, rt_cancel, None).await
+}
+
+async fn await_with_deadline_and_cancel_signal<F, T>(
+    fut: F,
+    deadline: Instant,
+    stage: TimeoutStage,
+    req_cancel: &CancelToken,
+    rt_cancel: &CancelToken,
+    dispatched: Option<&AtomicBool>,
 ) -> Result<T, GatewayError>
 where
     F: Future<Output = T>,
@@ -240,6 +263,9 @@ where
         }
         if sleep.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(GatewayError::Timeout(stage)));
+        }
+        if let Some(flag) = dispatched {
+            flag.store(true, Ordering::Release);
         }
         match fut.as_mut().poll(cx) {
             Poll::Ready(value) => Poll::Ready(Ok(value)),
@@ -274,13 +300,43 @@ pub(crate) async fn send_with_deadlines(
     rt_cancel: &CancelToken,
     credential: &Credential,
 ) -> Result<reqwest::Response, GatewayError> {
+    send_with_deadlines_signal(
+        req,
+        first_byte_timeout,
+        overall_deadline,
+        req_cancel,
+        rt_cancel,
+        credential,
+        None,
+    )
+    .await
+}
+
+/// Variant of [`send_with_deadlines`] that flips `dispatched` strictly before
+/// the first poll of `req.send()` (after cancellation and deadline checks pass).
+pub(crate) async fn send_with_deadlines_signal(
+    req: reqwest::RequestBuilder,
+    first_byte_timeout: Duration,
+    overall_deadline: Option<Instant>,
+    req_cancel: &CancelToken,
+    rt_cancel: &CancelToken,
+    credential: &Credential,
+    dispatched: Option<&AtomicBool>,
+) -> Result<reqwest::Response, GatewayError> {
     let (deadline, stage) = earliest_deadline(
         first_byte_timeout,
         TimeoutStage::FirstByte,
         overall_deadline,
     );
-    let result =
-        await_with_deadline_and_cancel(req.send(), deadline, stage, req_cancel, rt_cancel).await?;
+    let result = await_with_deadline_and_cancel_signal(
+        req.send(),
+        deadline,
+        stage,
+        req_cancel,
+        rt_cancel,
+        dispatched,
+    )
+    .await?;
     result.map_err(|err| {
         if err.is_timeout() {
             if err.is_connect() {

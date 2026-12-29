@@ -1,7 +1,7 @@
 //! Turn configuration, extension snapshots, and streamed tool call accumulator.
 
 use super::DEFAULT_CONTEXT_WINDOW_LIMIT;
-use crate::db::SqliteStore;
+use crate::db::SqliteWriterHandle;
 use crate::mcp::McpConnectionPool;
 use crate::store::default_data_dir;
 use openagent_protocol::policy::{PolicyGeneration, WorkspaceTrust};
@@ -9,11 +9,25 @@ use openagent_protocol::{
     AuthHeaderMode, FreehandConfig, HookConfig, McpServerConfig, McpServerStatus, PermissionMode,
     PluginPermissionPolicy, SessionId, SessionUsage, SkillInfo,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+
+/// Collision-safe identity key for a single tool execution inside a run.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ToolExecutionKey {
+    /// Owning run identifier.
+    pub run_id: String,
+    /// Execution scope: `"main"` for the root agent or the exact subagent identifier.
+    pub agent_scope: String,
+    /// Monotonic 1-based logical turn counter per `(run_id, agent_scope)`.
+    pub logical_turn_id: u64,
+    /// Provider-supplied or synthesized tool call identifier within the turn.
+    pub tool_call_id: String,
+}
 
 /// Configuration for one FREEHAND turn.
 #[derive(Clone)]
@@ -78,9 +92,9 @@ pub struct FreehandTurnConfig {
     pub data_dir: Option<PathBuf>,
     /// Optional active extension snapshot (MCP servers/pool, skills, hooks, plugin permissions).
     pub extensions: Option<FreehandExtensions>,
-    /// Optional shared `SQLite` authority store for workspace write leases and
+    /// Optional shared `SQLite` writer actor handle for workspace write leases and
     /// durable tool/MCP attempt records.
-    pub sqlite_store: Option<Arc<Mutex<SqliteStore>>>,
+    pub sqlite_store: Option<SqliteWriterHandle>,
     /// Boot identifier used when acquiring workspace write leases; defaults to
     /// `"default-boot"` when `None`.
     pub boot_id: Option<String>,
@@ -89,12 +103,18 @@ pub struct FreehandTurnConfig {
     /// fallback chain, and continuation state). When `None`, defaults to legacy
     /// `OpenAI` Chat Completions behavior.
     pub gateway: Option<crate::gateway::transport::GatewayExecutionConfig>,
+    /// Optional managed async gateway runtime handle (default `None` in legacy mode).
+    pub gateway_handle: Option<crate::gateway::handle::GatewayRuntimeHandle>,
+    /// Optional shared policy-epoch gate coordinating generation bumps with cancellation.
+    pub policy_epoch: Option<crate::gateway::handle::PolicyEpochHandle>,
+    /// Execution stack mode snapshotted once per run (defaults to unified).
+    pub execution_mode: crate::gateway::handle::ExecutionMode,
 }
 
 impl std::fmt::Debug for FreehandTurnConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FreehandTurnConfig")
-            .field("session_id", &self.session_id)
+        let mut dbg = f.debug_struct("FreehandTurnConfig");
+        dbg.field("session_id", &self.session_id)
             .field("workspace_root", &self.workspace_root)
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
@@ -132,6 +152,9 @@ impl std::fmt::Debug for FreehandTurnConfig {
                 "gateway",
                 &self.gateway.as_ref().map(|g| g.api_kind.as_str()),
             )
+            .field("gateway_handle", &self.gateway_handle.is_some())
+            .field("policy_epoch", &self.policy_epoch.is_some())
+            .field("execution_mode", &self.execution_mode)
             .finish()
     }
 }

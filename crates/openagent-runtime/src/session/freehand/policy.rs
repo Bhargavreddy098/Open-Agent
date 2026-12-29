@@ -30,16 +30,21 @@ pub(super) fn session_grant_covers(
         let Some((pat_tool, pat_arg)) = rule.trim().split_once(':') else {
             return false;
         };
-        let tool_matches =
-            pat_tool == tool_name || (tool_name == "bash" && pat_tool == "run_command");
+        let is_bash = tool_name == "bash";
+        let tool_matches = pat_tool == tool_name || (is_bash && pat_tool == "run_command");
         if !tool_matches {
             return false;
         }
-        let target = if tool_name == "bash" {
+        let target = if is_bash {
             args.get("command").and_then(Value::as_str).unwrap_or("")
         } else {
             args.get("path").and_then(Value::as_str).unwrap_or("")
         };
+        // Bash session grants are matched literally without `*`-stripping so a
+        // command ending in `*` can never escalate into a prefix wildcard.
+        if is_bash {
+            return target == pat_arg;
+        }
         match pat_arg.strip_suffix('*') {
             // Wildcard rules need a non-empty prefix so a scoped grant can never
             // degrade into a tool-wide `tool:*` allowance.
@@ -191,17 +196,25 @@ pub(super) fn build_policy_request(
     }
 }
 
-/// Returns whether the run's pinned policy generation still matches the shared
-/// live generation the shell maintains. Returns `true` when no live generation
-/// handle was supplied.
+/// Returns the live policy generation from `config`, preferring `policy_epoch`
+/// over the legacy atomic counter. Returns `None` when neither handle is set.
+pub(super) fn live_policy_generation(config: &FreehandTurnConfig) -> Option<PolicyGeneration> {
+    if let Some(epoch) = config.policy_epoch.as_ref() {
+        return Some(epoch.live_generation());
+    }
+    config
+        .live_policy_generation
+        .as_ref()
+        .map(|live| PolicyGeneration::new(live.load(Ordering::Acquire)))
+}
+
+/// Returns whether the run's pinned policy generation still matches the live
+/// generation. Fails closed (`false`) when no live generation handle was supplied.
 pub(super) fn policy_generation_is_current(
     config: &FreehandTurnConfig,
     pinned: PolicyGeneration,
 ) -> bool {
-    match config.live_policy_generation.as_ref() {
-        Some(live) => PolicyGeneration::new(live.load(Ordering::Relaxed)) == pinned,
-        None => true,
-    }
+    live_policy_generation(config) == Some(pinned)
 }
 
 /// Records a mid-run session approval so the resolver sees it immediately.

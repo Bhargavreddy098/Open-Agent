@@ -56,6 +56,7 @@ fn test_request(
             "messages": [{ "role": "user", "content": "hi" }],
         }),
         omitted_blocks: Vec::new(),
+        tool_result_representations: Vec::new(),
         aliases: Arc::default(),
         connection_id: None,
     };

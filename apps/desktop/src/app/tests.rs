@@ -1,5 +1,9 @@
 //! Unit tests for provider catalog merging, pruning, and model routing.
 
+mod phase4_lifecycle;
+mod r7_lifecycle;
+mod run_state;
+
 use super::catalog::{
     merge_provider_models, prune_models_for_deleted_provider, resolve_model_with_fallback,
     resolve_provider_for_model,
@@ -14,6 +18,7 @@ use openagent_protocol::{
 fn test_provider(id: &str, name: &str, base_url: &str) -> ProviderConnection {
     ProviderConnection {
         id: ProviderId::new(id),
+        connection_id: Some(id.to_owned()),
         name: name.to_owned(),
         base_url: base_url.to_owned(),
         api_kind: ApiKind::OpenAiChatCompletions,
@@ -380,4 +385,252 @@ fn save_source_promotion_and_provider_warning_preservation() {
         compose_provider_status(None, "Fetching models from Bifrost..."),
         "Fetching models from Bifrost..."
     );
+}
+
+#[test]
+fn desktop_active_model_cfg_never_matches_wrong_provider() {
+    use super::turn::lookup_model_for_provider;
+
+    let mut model_a = test_model("shared-model", "Provider A");
+    model_a.provider_id = ProviderId::new("prov-a");
+    model_a.capabilities.reasoning = true;
+    let models = vec![model_a];
+
+    assert!(
+        lookup_model_for_provider(&models, &ProviderId::new("prov-a"), "shared-model").is_some()
+    );
+    assert!(
+        lookup_model_for_provider(&models, &ProviderId::new("prov-b"), "shared-model").is_none()
+    );
+}
+
+#[test]
+fn workspace_transition_updates_fields_before_bumping_policy_generation() {
+    use super::workspace::apply_workspace_transition;
+    use openagent_protocol::WorkspaceId;
+
+    struct TransitionProbe {
+        events: Vec<String>,
+        active_ws: Option<String>,
+        active_branch: Option<String>,
+        changed_files: usize,
+    }
+
+    let mut probe = TransitionProbe {
+        events: Vec::new(),
+        active_ws: None,
+        active_branch: None,
+        changed_files: 0,
+    };
+
+    apply_workspace_transition(
+        &mut probe,
+        WorkspaceId::new("ws_2"),
+        "repo-two".to_owned(),
+        true,
+        "feature/x".to_owned(),
+        7,
+        Some("main".to_owned()),
+        |state, fields| {
+            state.active_ws = fields.active_workspace_id.map(|id| id.as_str().to_owned());
+            state.active_branch = fields.active_branch;
+            state.changed_files = fields.changed_files;
+            state.events.push("fields".to_owned());
+        },
+        |state| {
+            assert_eq!(state.active_ws.as_deref(), Some("ws_2"));
+            assert_eq!(state.active_branch.as_deref(), Some("feature/x"));
+            assert_eq!(state.changed_files, 7);
+            state.events.push("bump".to_owned());
+        },
+    );
+
+    assert_eq!(probe.events, vec!["fields", "bump"]);
+}
+
+#[test]
+fn stream_reasoning_toggle_preserves_wire_signatures_and_reasoning_mode() {
+    use super::turn::resolve_reasoning_effort;
+
+    let mut caps = ModelCapabilities {
+        reasoning: true,
+        ..ModelCapabilities::default()
+    };
+    // UI stream_reasoning toggle is not an input to wire reasoning enablement.
+    assert_eq!(
+        resolve_reasoning_effort(&caps, EffortLevel::High),
+        Some(EffortLevel::High)
+    );
+
+    caps.reasoning = false;
+    assert_eq!(resolve_reasoning_effort(&caps, EffortLevel::High), None);
+}
+
+#[test]
+fn g4_desktop_bootstrap_blocks_mutating_runs_on_corrupt_sqlite() -> std::io::Result<()> {
+    use super::startup::open_sqlite_authority;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "openagent-desktop-corrupt-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("openagent.sqlite");
+    let garbage = b"corrupt-sqlite-header-payload-for-desktop-bootstrap-test";
+    std::fs::write(&db_path, garbage)?;
+
+    let mut warnings = Vec::new();
+    let (handle, blocked_reason, integrity_failed) = open_sqlite_authority(&db_path, &mut warnings);
+    assert!(handle.is_none());
+    assert!(integrity_failed);
+    assert!(
+        blocked_reason
+            .as_deref()
+            .is_some_and(|msg| msg.contains("mutating runs are blocked")),
+        "expected mutating-run block reason, got {blocked_reason:?}"
+    );
+    assert_ne!(warnings, Vec::<String>::new());
+    assert_eq!(std::fs::read(&db_path)?, garbage);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn imp3_resolve_provider_connection_id_never_falls_back_to_provider_id() {
+    use super::turn::resolve_provider_connection_id;
+
+    let mut provider = test_provider("prov-id-1", "Gateway", "https://example.invalid/v1");
+    provider.connection_id = Some("conn-explicit-461".to_owned());
+    assert_eq!(
+        resolve_provider_connection_id(&provider).as_deref(),
+        Some("conn-explicit-461")
+    );
+
+    provider.connection_id = Some("  conn-trimmed  ".to_owned());
+    assert_eq!(
+        resolve_provider_connection_id(&provider).as_deref(),
+        Some("conn-trimmed")
+    );
+
+    provider.connection_id = Some("   ".to_owned());
+    assert_eq!(
+        resolve_provider_connection_id(&provider),
+        None,
+        "whitespace-only connection_id must resolve to None"
+    );
+
+    provider.connection_id = None;
+    assert_eq!(
+        resolve_provider_connection_id(&provider),
+        None,
+        "IMP-3: legacy record with connection_id: None must never fall back to provider.id"
+    );
+}
+
+#[test]
+fn imp11_desktop_startup_reconciliation_emits_artifact_missing() -> std::io::Result<()> {
+    use super::startup::open_sqlite_authority;
+    use openagent_runtime::db::{AttemptExecutionKey, RetryClass, SqliteStore};
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "openagent-desktop-imp11-{}-{stamp}",
+        std::process::id()
+    ));
+    let main_tx_dir = dir.join("freehand").join("ses_main");
+    let sub_tx_dir = main_tx_dir.join("subagents").join("sub_child");
+    std::fs::create_dir_all(&sub_tx_dir)?;
+
+    let db_path = dir.join("openagent.sqlite");
+    let missing_main = "a".repeat(64);
+    let missing_sub = "b".repeat(64);
+    {
+        let mut db =
+            SqliteStore::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
+        db.claim_and_dispatch_fresh_attempt(
+            &AttemptExecutionKey {
+                run_id: "run-1".to_owned(),
+                agent_scope: "main".to_owned(),
+                logical_turn_id: 1,
+                tool_call_id: "tc-main".to_owned(),
+            },
+            "att-main-1",
+            "wrk-1",
+            "bash",
+            RetryClass::NonIdempotent,
+            None,
+            100,
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        db.claim_and_dispatch_fresh_attempt(
+            &AttemptExecutionKey {
+                run_id: "run-1".to_owned(),
+                agent_scope: "sub_child".to_owned(),
+                logical_turn_id: 1,
+                tool_call_id: "tc-sub".to_owned(),
+            },
+            "att-sub-1",
+            "wrk-2",
+            "bash",
+            RetryClass::NonIdempotent,
+            None,
+            101,
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+
+    let main_tx = serde_json::json!([
+        {
+            "role": "tool",
+            "tool_call_id": "tc-main",
+            "attempt_id": "att-main-1",
+            "outcome": "confirmed",
+            "content": format!("[artifact truncated: original_bytes=99999, truncated=true, artifact_id={missing_main}]")
+        }
+    ]);
+    std::fs::write(
+        main_tx_dir.join("transcript.json"),
+        serde_json::to_vec(&main_tx).map_err(std::io::Error::other)?,
+    )?;
+
+    let sub_tx = serde_json::json!([
+        {
+            "role": "tool",
+            "tool_call_id": "tc-sub",
+            "attempt_id": "att-sub-1",
+            "outcome": "confirmed",
+            "content": format!("{{\"artifact_id\":\"{missing_sub}\"}}")
+        }
+    ]);
+    std::fs::write(
+        sub_tx_dir.join("transcript.json"),
+        serde_json::to_vec(&sub_tx).map_err(std::io::Error::other)?,
+    )?;
+
+    let mut warnings = Vec::new();
+    let (handle, blocked, integrity_failed) = open_sqlite_authority(&db_path, &mut warnings);
+    assert!(handle.is_some());
+    assert!(blocked.is_none());
+    assert!(!integrity_failed);
+    assert!(
+        warnings.iter().any(|w| w.contains(&missing_main)
+            && w.contains("att-main-1")
+            && w.contains("missing artifact")),
+        "expected ArtifactMissing warning for main transcript, got: {warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains(&missing_sub)
+            && w.contains("att-sub-1")
+            && w.contains("missing artifact")),
+        "expected ArtifactMissing warning for subagent transcript, got: {warnings:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }

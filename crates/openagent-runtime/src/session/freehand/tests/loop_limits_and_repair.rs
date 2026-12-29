@@ -33,7 +33,7 @@ fn mcp_plugin_allow_policy_allows_without_prompt() -> std::io::Result<()> {
     let exec = MockExecutor::successful();
     let (tx, rx) = std::sync::mpsc::channel();
     let (_perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = CancelHandle::new();
     run_freehand_turn(&cfg, &exec, &tx, &perm_rx, &cancel);
     drop(tx);
     let events: Vec<AgentEvent> = rx.try_iter().collect();
@@ -168,7 +168,26 @@ fn turn_timeout_aborts_the_run() -> std::io::Result<()> {
     // and the unfinished call keeps the transcript consistent.
     assert!(executor.calls().len() <= 1);
     let transcript = load_transcript(&transcript_path).map_err(std::io::Error::other)?;
-    assert!(last_tool_content(&transcript).contains(INTERRUPTED_TOOL_RESULT));
+    let last_tool = transcript
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+        })
+        .ok_or_else(|| std::io::Error::other("last tool message present"))?;
+    assert_eq!(
+        last_tool.get("outcome").and_then(Value::as_str),
+        Some("skipped_guard"),
+        "guard-skipped tool must carry skipped_guard outcome, not INTERRUPTED_TOOL_RESULT: {last_tool}"
+    );
+    assert!(
+        !last_tool
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .contains(INTERRUPTED_TOOL_RESULT)
+    );
     Ok(())
 }
 

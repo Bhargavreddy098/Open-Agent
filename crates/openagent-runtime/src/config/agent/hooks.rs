@@ -1,11 +1,12 @@
 //! Lifecycle shell hook execution with bounded output and timeouts.
 
-use crate::policy::baseline_host_env_allowlist;
-use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
-use openagent_protocol::policy::{
-    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
-    WorkspaceRoot,
+use crate::gateway::handle::CancelHandle;
+use crate::policy::{
+    PolicyRequest, UserPolicySettings, baseline_host_env_allowlist, resolve_policy,
 };
+use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
+use openagent_protocol::PermissionMode;
+use openagent_protocol::policy::{CapabilitySet, NetworkPolicy, WorkspaceRoot, WorkspaceTrust};
 use openagent_protocol::{HookConfig, HookExecutionRecord, HookTrigger};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,20 +16,35 @@ use std::time::{Duration, Instant};
 const HOOK_OUTPUT_CAP_BYTES: usize = 256 * 1024;
 
 /// Runs all enabled `OnSessionStart` hooks for a workspace and returns their execution records.
+///
+/// Untrusted workspaces fail closed without spawning any hook process.
 pub fn run_session_start_hooks(
     hooks: &[HookConfig],
     workspace_root: &Path,
+    trust: &WorkspaceTrust,
+    cancel: Option<&CancelHandle>,
 ) -> Vec<HookExecutionRecord> {
-    execute_hooks(hooks, HookTrigger::OnSessionStart, "", workspace_root)
+    execute_hooks(
+        hooks,
+        HookTrigger::OnSessionStart,
+        "",
+        workspace_root,
+        trust,
+        cancel,
+    )
 }
 
 /// Executes enabled lifecycle hooks matching `trigger` and `tool_name` with a timeout.
+///
+/// Untrusted workspaces fail closed without spawning any hook process.
 pub fn execute_hooks_with_timeout(
     hooks: &[HookConfig],
     trigger: HookTrigger,
     tool_name: &str,
     workspace_root: &Path,
+    trust: &WorkspaceTrust,
     timeout: Duration,
+    cancel: Option<&CancelHandle>,
 ) -> Vec<HookExecutionRecord> {
     let mut records = Vec::new();
     for hook in hooks {
@@ -36,11 +52,11 @@ pub fn execute_hooks_with_timeout(
             continue;
         }
         let matcher = hook.matcher.trim();
-        if !matcher.is_empty() && !tool_name.contains(matcher) && matcher != "*" {
+        if !matcher.is_empty() && matcher != "*" && matcher != tool_name {
             continue;
         }
         let start = Instant::now();
-        let (ok, output) = run_single_hook(&hook.command, workspace_root, timeout);
+        let (ok, output) = run_single_hook(&hook.command, workspace_root, trust, timeout, cancel);
         let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         records.push(HookExecutionRecord {
             hook_id: hook.id.clone(),
@@ -54,20 +70,32 @@ pub fn execute_hooks_with_timeout(
     records
 }
 
-fn run_single_hook(command: &str, workspace_root: &Path, timeout: Duration) -> (bool, String) {
+fn run_single_hook(
+    command: &str,
+    workspace_root: &Path,
+    trust: &WorkspaceTrust,
+    timeout: Duration,
+    cancel: Option<&CancelHandle>,
+) -> (bool, String) {
+    if !matches!(trust, WorkspaceTrust::Trusted { .. }) {
+        return (false, "Hook blocked: workspace is untrusted.".to_owned());
+    }
     let root = match WorkspaceRoot::new(workspace_root) {
         Ok(root) => root,
         Err(err) => return (false, format!("Hook failed: {err}")),
     };
-    let policy = EffectivePolicy {
-        generation: PolicyGeneration::initial(),
-        fs_read_roots: vec![root.clone()],
-        fs_write_roots: vec![root.clone()],
+    let mut policy_req = PolicyRequest::new(
+        trust.clone(),
+        PermissionMode::Ask,
+        CapabilitySet::host_process(),
+    );
+    policy_req.user_settings = UserPolicySettings {
+        env_allowlist: baseline_host_env_allowlist(),
         network: NetworkPolicy::Deny,
-        env: baseline_host_env_allowlist(),
-        host_execution: HostExecution::Allowed,
-        sandbox_required: SandboxRequirement::NotRequired,
+        ..UserPolicySettings::default()
     };
+    policy_req.workspace_root = Some(root.clone());
+    let policy = resolve_policy(&policy_req);
     #[cfg(target_os = "windows")]
     let (program, args) = (
         "powershell.exe".to_owned(),
@@ -88,7 +116,12 @@ fn run_single_hook(command: &str, workspace_root: &Path, timeout: Duration) -> (
         output_cap_bytes: HOOK_OUTPUT_CAP_BYTES,
         extra_env: BTreeMap::new(),
     };
-    match ProcessService::new().run(&request, &policy, None) {
+    let service = ProcessService::new();
+    let result = match cancel {
+        Some(handle) => service.run_with_cancel_handle(&request, &policy, handle),
+        None => service.run(&request, &policy, None),
+    };
+    match result {
         Ok(outcome) if outcome.timed_out => (
             false,
             format!("Hook timed out after {} ms.", timeout.as_millis()),
@@ -98,14 +131,24 @@ fn run_single_hook(command: &str, workspace_root: &Path, timeout: Duration) -> (
             let s = outcome.stdout.trim();
             let e = outcome.stderr.trim();
             let combined = if s.is_empty() { e } else { s };
+            let scrubbed = crate::secrets::scrub_text_with_registry(combined, &[]);
             (
                 outcome.exit_code == Some(0),
-                combined.chars().take(400).collect::<String>(),
+                scrubbed.chars().take(400).collect::<String>(),
             )
         }
-        Err(ProcessError::Io(err)) => (false, format!("Hook wait failed: {err}")),
-        Err(ProcessError::Spawn { source, .. }) => (false, format!("Hook failed: {source}")),
-        Err(err) => (false, format!("Hook failed: {err}")),
+        Err(ProcessError::Io(err)) => (
+            false,
+            crate::secrets::scrub_text_with_registry(&format!("Hook wait failed: {err}"), &[]),
+        ),
+        Err(ProcessError::Spawn { source, .. }) => (
+            false,
+            crate::secrets::scrub_text_with_registry(&format!("Hook failed: {source}"), &[]),
+        ),
+        Err(err) => (
+            false,
+            crate::secrets::scrub_text_with_registry(&format!("Hook failed: {err}"), &[]),
+        ),
     }
 }
 
@@ -114,12 +157,16 @@ fn execute_hooks(
     trigger: HookTrigger,
     tool_name: &str,
     workspace_root: &Path,
+    trust: &WorkspaceTrust,
+    cancel: Option<&CancelHandle>,
 ) -> Vec<HookExecutionRecord> {
     execute_hooks_with_timeout(
         hooks,
         trigger,
         tool_name,
         workspace_root,
+        trust,
         Duration::from_secs(30),
+        cancel,
     )
 }

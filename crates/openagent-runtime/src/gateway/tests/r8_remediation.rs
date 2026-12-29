@@ -75,6 +75,7 @@ fn r8_new_i1_refusal_delta_blocks_execution_even_with_tool_call_or_stop()
         &completion,
         &DecoderLimits::default(),
         None,
+        None,
     )?;
     assert!(
         evs.contains(&NormalizedStreamEvent::Finish(FinishReason::Refusal)),
@@ -276,6 +277,8 @@ fn r8_i17_blocking_transport_rejects_streaming_disabled_pre_io()
     let res = execute_gateway_stream(
         ProviderFallbackTarget {
             target,
+            source_kind: openagent_protocol::ProviderSourceKind::Byok,
+            connection_id: None,
             api_key: None,
             pricing: None,
         },

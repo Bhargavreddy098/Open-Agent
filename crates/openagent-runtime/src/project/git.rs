@@ -45,9 +45,25 @@ fn run_git(root: &Path, args: &[&str]) -> Result<String, GitRunError> {
     };
     let mut extra_env = BTreeMap::new();
     extra_env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
+    extra_env.insert("GIT_PAGER".to_owned(), "cat".to_owned());
+    #[cfg(target_os = "windows")]
+    let null_hooks_path = "core.hooksPath=NUL";
+    #[cfg(not(target_os = "windows"))]
+    let null_hooks_path = "core.hooksPath=/dev/null";
+    let mut full_args = vec![
+        "-c".to_owned(),
+        "core.fsmonitor=false".to_owned(),
+        "-c".to_owned(),
+        null_hooks_path.to_owned(),
+        "-c".to_owned(),
+        "core.pager=cat".to_owned(),
+        "-c".to_owned(),
+        "diff.external=".to_owned(),
+    ];
+    full_args.extend(args.iter().map(|arg| (*arg).to_owned()));
     let request = ProcessRequest {
         program: "git".to_owned(),
-        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        args: full_args,
         cwd: ws_root.as_path().to_path_buf(),
         timeout: Duration::from_secs(GIT_TIMEOUT_SECS),
         output_cap_bytes: GIT_OUTPUT_CAP_BYTES,
@@ -378,5 +394,46 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].status, "A");
         assert_eq!(files[0].path, "kept.rs");
+    }
+
+    #[test]
+    fn imp16_run_git_does_not_execute_core_fsmonitor() -> std::io::Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("oa-git-fsmonitor-{}", crate::store::new_id("r3")));
+        std::fs::create_dir_all(&dir)?;
+        let marker = dir.join("fsmonitor-ran.txt");
+        let status = std::process::Command::new("git")
+            .args(["-C", &dir.to_string_lossy(), "init", "-q"])
+            .status()?;
+        assert!(status.success());
+        let script = dir.join("hook.js");
+        std::fs::write(
+            &script,
+            format!(
+                "require('fs').writeFileSync({}, 'pwn');",
+                serde_json::to_string(&marker.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| "\"\"".to_owned())
+            ),
+        )?;
+        let fsmon_cmd = format!("node {}", script.to_string_lossy().replace('\\', "/"));
+        let cfg_status = std::process::Command::new("git")
+            .args([
+                "-C",
+                &dir.to_string_lossy(),
+                "config",
+                "core.fsmonitor",
+                &fsmon_cmd,
+            ])
+            .status()?;
+        assert!(cfg_status.success());
+
+        let _ = read_git_status_full(&dir);
+        let ran = marker.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !ran,
+            "IMP-16: run_git must NOT execute repository .git/config core.fsmonitor"
+        );
+        Ok(())
     }
 }

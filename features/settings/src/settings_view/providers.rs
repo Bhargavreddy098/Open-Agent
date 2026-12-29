@@ -165,6 +165,7 @@ mod tests {
     fn sample(id: &str, preset: Option<&str>, kind: ProviderSourceKind) -> ProviderConnection {
         ProviderConnection {
             id: ProviderId::new(id),
+            connection_id: Some(id.to_owned()),
             name: id.to_owned(),
             base_url: "http://127.0.0.1:8080/v1".to_owned(),
             api_kind: ApiKind::OpenAiChatCompletions,

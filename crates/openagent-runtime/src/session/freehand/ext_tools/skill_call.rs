@@ -3,7 +3,7 @@
 use super::super::config::{FreehandExtensions, FreehandTurnConfig};
 use super::super::formatting::build_tool_record;
 use super::super::policy::skill_usable_for_trust;
-use crate::agent::AgentEvent;
+use crate::agent::{AgentEvent, HarnessNotice, HarnessNoticeKind};
 use crate::skills::{MAX_LOADED_SKILL_CHARS, list_skill_resources, read_skill_resource};
 use openagent_protocol::{MessageId, SkillMode, ToolCallId, ToolStatus};
 use serde_json::Value;
@@ -48,6 +48,16 @@ pub(crate) fn handle_load_skill_call(
         }) else {
             return Err(format!("Enabled skill `{skill_id}` not found."));
         };
+        if !skill.allowed_tools.is_empty() {
+            let _ = events.send(AgentEvent::HarnessNotice(HarnessNotice {
+                kind: HarnessNoticeKind::AllowedToolsDeferred,
+                message: format!(
+                    "Skill `{}` declares allowed_tools ({}), which are ignored; active permission policy remains unchanged.",
+                    skill.id,
+                    skill.allowed_tools.join(", ")
+                ),
+            }));
+        }
         let body = read_skill_resource(skill, resource, MAX_LOADED_SKILL_CHARS)?;
         let resources = list_skill_resources(skill);
         let res_note = if resource.is_none_or(|r| r.trim().is_empty()) && !resources.is_empty() {
@@ -67,9 +77,16 @@ pub(crate) fn handle_load_skill_call(
         ))
     })();
 
+    let mut extra_secrets: Vec<String> = extensions
+        .map(|ext| ext.secret_snapshot.values().cloned().collect())
+        .unwrap_or_default();
+    if let Some(key) = config.api_key.as_ref() {
+        extra_secrets.push(key.clone());
+    }
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match outcome {
         Ok(content) => {
+            let scrubbed = crate::secrets::scrub_text_with_registry(&content, &extra_secrets);
             let mut done = build_tool_record(
                 tool_id,
                 "load_skill",
@@ -77,23 +94,27 @@ pub(crate) fn handle_load_skill_call(
                 ToolStatus::Completed,
             );
             done.duration_ms = Some(duration_ms);
-            done.result = Some(content.chars().take(400).collect());
+            done.result = Some(scrubbed.chars().take(400).collect());
             let _ = events.send(AgentEvent::ToolUpdate {
                 message_id: msg_id.clone(),
                 record: done,
             });
-            (format!("{content}\n\n{footer}"), true)
+            (format!("{scrubbed}\n\n{footer}"), true)
         }
         Err(err) => {
+            let scrubbed_err = crate::secrets::scrub_text_with_registry(&err, &extra_secrets);
             let mut failed =
                 build_tool_record(tool_id, "load_skill", args_map.clone(), ToolStatus::Error);
             failed.duration_ms = Some(duration_ms);
-            failed.error = Some(err.clone());
+            failed.error = Some(scrubbed_err.clone());
             let _ = events.send(AgentEvent::ToolUpdate {
                 message_id: msg_id.clone(),
                 record: failed,
             });
-            (format!("load_skill error: {err}\n\n{footer}"), false)
+            (
+                format!("load_skill error: {scrubbed_err}\n\n{footer}"),
+                false,
+            )
         }
     }
 }

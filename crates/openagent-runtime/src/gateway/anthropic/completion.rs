@@ -15,10 +15,17 @@ pub(crate) fn decode_completion_json(
     payload: &Value,
     limits: &DecoderLimits,
     aliases: Option<&ToolAliasMap>,
+    connection_id: Option<&str>,
 ) -> Result<Vec<NormalizedStreamEvent>, DecodeError> {
+    let conn_id = connection_id
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
     let mut events = Vec::new();
+    let has_error = payload.get("error").is_some_and(|e| !e.is_null());
+    let is_message = payload.get("type").and_then(Value::as_str) == Some("message");
+    let has_content_array = payload.get("content").is_some_and(Value::is_array);
     if payload.get("type").and_then(Value::as_str) == Some("error")
-        || payload.get("error").is_some_and(|e| !e.is_null())
+        || (has_error && !(is_message && has_content_array))
     {
         events.push(parse_anthropic_error(payload));
         return Ok(events);
@@ -84,7 +91,7 @@ pub(crate) fn decode_completion_json(
                             block.clone(),
                         )
                         .with_provenance(
-                            None,
+                            conn_id.clone(),
                             (!target.model_id.trim().is_empty()).then(|| target.model_id.clone()),
                         ),
                     ));
@@ -111,7 +118,7 @@ pub(crate) fn decode_completion_json(
                         block.clone(),
                     )
                     .with_provenance(
-                        None,
+                        conn_id.clone(),
                         (!target.model_id.trim().is_empty()).then(|| target.model_id.clone()),
                     ),
                 ));
@@ -188,6 +195,11 @@ pub(crate) fn decode_completion_json(
         let raw_len = serde_json::to_string(usage).map_or(0, |s| s.len());
         accounting.charge_metadata(raw_len, limits)?;
         events.push(NormalizedStreamEvent::Usage(parse_anthropic_usage(usage)));
+    }
+    if has_error {
+        events.push(parse_anthropic_error(payload));
+        DecoderAccounting::check_event_vec_len(events.len(), limits)?;
+        return Ok(events);
     }
     let finish = payload
         .get("stop_reason")

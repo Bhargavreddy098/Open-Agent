@@ -17,8 +17,12 @@ const MAX_FILE_ITEMS: usize = 12;
 const MAX_PLAN_ITEMS: usize = 10;
 const MAX_NEXT_ACTIONS: usize = 4;
 
-pub use compact::{compact_messages, compact_transcript};
+pub use compact::{
+    NON_AUTHORITATIVE_SUMMARY_TAG, compact_messages, compact_preserving_protected,
+    compact_transcript, protected_tail_start,
+};
 pub use metrics::{
-    compute_context_metrics, compute_freehand_context_metrics, estimate_request_overhead_tokens,
-    estimate_tokens,
+    ContextBudgetOverhead, DEFAULT_IMAGE_TOKEN_ESTIMATE, DEFAULT_REASONING_OVERHEAD_TOKENS,
+    DEFAULT_RESERVED_OUTPUT_TOKENS, compute_context_metrics, compute_freehand_context_metrics,
+    estimate_request_overhead_tokens, estimate_tokens, estimate_transcript_tokens_excluding_images,
 };

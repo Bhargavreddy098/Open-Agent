@@ -1,26 +1,20 @@
 //! Terminal lease guard and provider/model catalog resolution helpers.
 
 use openagent_protocol::{ModelConfig, ProviderConnection, ProviderId, Session};
-use openagent_runtime::db::{LeaseOwner, SqliteStore};
+use openagent_runtime::db::{LeaseOwner, SqliteWriterHandle};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
 
 pub(super) struct TerminalLeaseGuard {
-    pub(super) store: Arc<Mutex<SqliteStore>>,
+    pub(super) store: SqliteWriterHandle,
     pub(super) lease_id: String,
     pub(super) owner: LeaseOwner,
 }
 
 impl Drop for TerminalLeaseGuard {
     fn drop(&mut self) {
-        if let Ok(mut db) = self.store.lock()
-            && let Err(err) = db.release_lease(&self.lease_id, &self.owner)
-        {
-            eprintln!(
-                "[lease] Failed to release terminal lease {}: {err}",
-                self.lease_id
-            );
-        }
+        let _ = self
+            .store
+            .try_release_lease(self.lease_id.clone(), self.owner.clone());
     }
 }
 

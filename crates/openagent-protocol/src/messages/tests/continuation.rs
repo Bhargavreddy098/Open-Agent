@@ -116,11 +116,20 @@ fn continuation_state_round_trips_provider_state_losslessly() -> Result<(), Stri
     assert_eq!(reparsed, state);
 
     let anthropic = ProviderId::from("anthropic-primary");
-    state
-        .ensure_compatible(&anthropic, ApiKind::AnthropicMessages)
+    assert_eq!(
+        state.ensure_compatible(&anthropic, ApiKind::AnthropicMessages, None),
+        Err(ContinuationStateError::ConnectionMismatch {
+            stored_connection_id: None,
+            target_connection_id: None,
+        })
+    );
+    let mut with_conn = state.clone();
+    with_conn.connection_id = Some("test-conn".to_owned());
+    with_conn
+        .ensure_compatible(&anthropic, ApiKind::AnthropicMessages, Some("test-conn"))
         .map_err(|error| error.to_string())?;
-    assert!(state.is_for(&anthropic, ApiKind::AnthropicMessages));
-    assert!(!state.is_for(&anthropic, ApiKind::OpenAiResponses));
+    assert!(with_conn.is_for(&anthropic, ApiKind::AnthropicMessages));
+    assert!(!with_conn.is_for(&anthropic, ApiKind::OpenAiResponses));
     Ok(())
 }
 
@@ -128,17 +137,30 @@ fn continuation_state_round_trips_provider_state_losslessly() -> Result<(), Stri
 fn continuation_state_reports_mismatch_and_invalid_fields() -> Result<(), String> {
     let mut state =
         ContinuationState::new("run_1", "anthropic-primary", ApiKind::AnthropicMessages);
+    state.connection_id = Some("test-conn".to_owned());
     state.response_ids.push("msg_1".to_owned());
     state.validate().map_err(|error| error.to_string())?;
 
     let openai = ProviderId::from("openai-primary");
     assert_eq!(
-        state.ensure_compatible(&openai, ApiKind::OpenAiResponses),
+        state.ensure_compatible(&openai, ApiKind::OpenAiResponses, Some("test-conn")),
         Err(ContinuationStateError::ProviderMismatch {
             stored_provider_id: ProviderId::from("anthropic-primary"),
             stored_api_kind: ApiKind::AnthropicMessages,
             target_provider_id: openai.clone(),
             target_api_kind: ApiKind::OpenAiResponses,
+        })
+    );
+
+    assert_eq!(
+        state.ensure_compatible(
+            &ProviderId::from("anthropic-primary"),
+            ApiKind::AnthropicMessages,
+            Some("other-conn")
+        ),
+        Err(ContinuationStateError::ConnectionMismatch {
+            stored_connection_id: Some("test-conn".to_owned()),
+            target_connection_id: Some("other-conn".to_owned()),
         })
     );
 

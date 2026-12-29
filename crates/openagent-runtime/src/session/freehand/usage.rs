@@ -4,7 +4,7 @@ use super::attempt::provider_label_from_base_url;
 use super::config::FreehandTurnConfig;
 use super::lease::now_unix_secs_i64;
 use crate::db::{BilledUsage, UsageSource};
-use openagent_protocol::{FreehandConfig, SessionUsage};
+use openagent_protocol::{FreehandConfig, ModelPricingMeta, SessionUsage};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -59,6 +59,43 @@ pub(super) fn compute_cost_usd(
         + cached as f64 * config.cached_input_usd_per_mtok
         + total_out as f64 * config.output_usd_per_mtok)
         / 1_000_000.0
+}
+
+/// Computes USD cost preferring valid [`ModelPricingMeta`] rates before
+/// falling back to [`FreehandConfig`] per-million token defaults.
+pub(super) fn compute_priced_cost_usd(
+    freehand: &FreehandConfig,
+    prompt_tokens: u64,
+    cached_tokens: u64,
+    cache_write_tokens: Option<u64>,
+    completion_tokens: u64,
+    reasoning_tokens: Option<u64>,
+    model_pricing: Option<ModelPricingMeta>,
+) -> f64 {
+    if let Some(meta) = model_pricing
+        && meta.is_valid()
+    {
+        let cache_write = cache_write_tokens.unwrap_or(0);
+        let uncached = prompt_tokens
+            .saturating_sub(cached_tokens)
+            .saturating_sub(cache_write);
+        let norm = crate::gateway::NormalizedUsage {
+            input_tokens: Some(uncached),
+            output_tokens: Some(completion_tokens),
+            cached_read_tokens: Some(cached_tokens),
+            cache_write_tokens,
+            reasoning_tokens,
+            total_tokens_reported: None,
+            raw_json: Value::Null,
+        };
+        let (micros, _) =
+            crate::gateway::transport::compute_cost_micros(&norm, Some(meta), freehand);
+        #[allow(clippy::cast_precision_loss)]
+        {
+            return micros as f64 / 1_000_000.0;
+        }
+    }
+    compute_cost_usd(freehand, prompt_tokens, cached_tokens, completion_tokens)
 }
 
 /// Formats the exact FREEHAND status meter footer line.
@@ -186,17 +223,14 @@ pub(super) fn record_billed_usage_for_target(
         occurred_at: now_unix_secs_i64(),
         raw_usage_json: entry.raw_usage_json.clone(),
     };
-    let Ok(mut guard) = store.lock() else {
-        tracing::warn!(
-            request_id = %row.request_id,
-            "failed to lock SQLite store to record billed_usage"
-        );
-        return;
-    };
-    if let Err(err) = guard.insert_billed_usage(&row) {
+    let request_id_log = row.request_id.clone();
+    if let Err(err) = store.exec(move |db| {
+        db.insert_billed_usage(&row)?;
+        Ok(())
+    }) {
         tracing::warn!(
             error = %err,
-            request_id = %row.request_id,
+            request_id = %request_id_log,
             "failed to insert billed_usage row"
         );
     }
@@ -207,17 +241,34 @@ pub(super) fn record_subagent_billed_usage(
     subagent_id: &str,
     entry: &BilledRequestUsage<'_>,
 ) {
-    let request_id = format!(
-        "{}:sub-{subagent_id}:turn-{}",
-        entry.run_id, entry.turn_index
-    );
     let provider_label = resolve_provider_label(parent);
+    record_subagent_billed_usage_for_target(
+        parent,
+        subagent_id,
+        &provider_label,
+        &parent.model,
+        entry,
+    );
+}
+
+pub(super) fn record_subagent_billed_usage_for_target(
+    parent: &FreehandTurnConfig,
+    subagent_id: &str,
+    provider_label: &str,
+    model_name: &str,
+    entry: &BilledRequestUsage<'_>,
+) {
+    let request_id = billed_request_id(
+        &format!("{}:sub-{subagent_id}", entry.run_id),
+        entry.turn_index,
+        entry.attempt,
+    );
     record_billed_usage_for_target(
         parent,
         &request_id,
         entry.run_id,
-        &provider_label,
-        &parent.model,
+        provider_label,
+        model_name,
         entry,
     );
 }
@@ -230,14 +281,8 @@ pub(super) fn effective_initial_session_usage(config: &FreehandTurnConfig) -> Se
     let Some(store) = config.sqlite_store.as_ref() else {
         return baseline;
     };
-    let Ok(guard) = store.lock() else {
-        tracing::warn!(
-            session_id = %config.session_id,
-            "failed to lock SQLite store to read billed_usage totals"
-        );
-        return baseline;
-    };
-    let totals = match guard.usage_totals_for_session(config.session_id.as_str()) {
+    let session_id = config.session_id.as_str().to_owned();
+    let totals = match store.exec(move |db| db.usage_totals_for_session(&session_id)) {
         Ok(totals) => totals,
         Err(err) => {
             tracing::warn!(

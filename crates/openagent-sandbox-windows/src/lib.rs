@@ -23,6 +23,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -34,10 +35,15 @@ mod dpapi;
 #[cfg(windows)]
 mod handles;
 #[cfg(windows)]
+mod piped;
+#[cfg(windows)]
 mod process;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(windows)]
+pub use piped::{HostPipedChild, HostPipedKillHandle, PipedStderr, PipedStdin, PipedStdout};
 
 /// Stable `AppContainer` profile name shared per user install.
 #[cfg(windows)]
@@ -144,9 +150,176 @@ pub fn run_scoped(cmd: &ScopedCommand) -> Result<ScopedOutput, String> {
     }
 }
 
+/// Specification for spawning a long-lived host command with piped stdio
+/// inside a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object.
+///
+/// **Note:** Job Objects provide process-tree lifetime termination only —
+/// they are **not** a security sandbox (`AppContainer` / ACL isolation is not
+/// applied).
+#[derive(Debug, Clone)]
+pub struct HostPipedCommand {
+    /// Executable path or name to launch via `CreateProcessW`.
+    pub program: String,
+    /// Arguments passed to the executable (quoted per `CommandLineToArgvW`).
+    pub args: Vec<String>,
+    /// Working directory for the child.
+    pub cwd: PathBuf,
+    /// Complete environment passed to the child (`KEY=VALUE` pairs); parent env is NOT inherited.
+    pub env: Vec<(String, String)>,
+}
+
+/// Categorized errors returned by [`spawn_host_in_job`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostSpawnError {
+    /// Command input failed validation (empty program, embedded NUL, or invalid env entry).
+    InvalidInput {
+        /// Human-readable error detail.
+        message: String,
+    },
+    /// `CreateProcessW` failed to start the child process.
+    Spawn {
+        /// Human-readable error detail.
+        message: String,
+    },
+    /// Job Object creation, assignment, or thread resume failed.
+    Job {
+        /// Human-readable error detail.
+        message: String,
+    },
+    /// Pipe or attribute-list I/O setup failed.
+    Io {
+        /// Human-readable error detail.
+        message: String,
+    },
+}
+
+impl fmt::Display for HostSpawnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInput { message } => write!(f, "invalid input: {message}"),
+            Self::Spawn { message } => write!(f, "spawn failed: {message}"),
+            Self::Job { message } => write!(f, "job object error: {message}"),
+            Self::Io { message } => write!(f, "pipe/io setup error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for HostSpawnError {}
+
+/// Non-Windows stub for [`PipedStdin`].
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub struct PipedStdin(());
+
+#[cfg(not(windows))]
+impl std::io::Write for PipedStdin {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Windows Job Object piped runner is only supported on Windows",
+        ))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Non-Windows stub for [`PipedStdout`].
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub struct PipedStdout(());
+
+#[cfg(not(windows))]
+impl std::io::Read for PipedStdout {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Windows Job Object piped runner is only supported on Windows",
+        ))
+    }
+}
+
+/// Non-Windows stub for [`PipedStderr`].
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub struct PipedStderr(());
+
+#[cfg(not(windows))]
+impl std::io::Read for PipedStderr {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Windows Job Object piped runner is only supported on Windows",
+        ))
+    }
+}
+
+/// Non-Windows stub for [`HostPipedKillHandle`].
+#[cfg(not(windows))]
+#[derive(Clone, Debug)]
+pub struct HostPipedKillHandle(());
+
+#[cfg(not(windows))]
+impl HostPipedKillHandle {
+    /// No-op on non-Windows.
+    pub fn kill_tree(&self) {}
+}
+
+/// Non-Windows stub for [`HostPipedChild`].
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub struct HostPipedChild(());
+
+#[cfg(not(windows))]
+impl HostPipedChild {
+    /// Returns the OS process identifier of the child (always `0` on non-Windows).
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        0
+    }
+
+    /// Returns a no-op kill handle on non-Windows.
+    #[must_use]
+    pub fn kill_handle(&self) -> HostPipedKillHandle {
+        HostPipedKillHandle(())
+    }
+
+    /// Takes ownership of the child's standard input pipe (always `None` on non-Windows).
+    pub fn take_stdin(&mut self) -> Option<PipedStdin> {
+        None
+    }
+
+    /// Takes ownership of the child's standard output pipe (always `None` on non-Windows).
+    pub fn take_stdout(&mut self) -> Option<PipedStdout> {
+        None
+    }
+
+    /// Takes ownership of the child's standard error pipe (always `None` on non-Windows).
+    pub fn take_stderr(&mut self) -> Option<PipedStderr> {
+        None
+    }
+
+    /// Non-blocking poll for child process exit (unsupported on non-Windows).
+    pub fn try_wait(&self) -> Result<Option<i32>, String> {
+        Err("Windows Job Object host runner is only supported on Windows".to_string())
+    }
+
+    /// Waits up to `ms` milliseconds for exit (unsupported on non-Windows).
+    pub fn wait_millis(&self, _ms: u32) -> Result<Option<i32>, String> {
+        Err("Windows Job Object host runner is only supported on Windows".to_string())
+    }
+
+    /// No-op on non-Windows.
+    pub fn kill_tree(&mut self) {}
+}
+
 /// Runs `cmd` directly on the host (no `AppContainer` or ACL changes) inside a
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object with `CREATE_SUSPENDED`
 /// assignment and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` pipe isolation.
+///
+/// **Note:** Job Objects provide process-tree lifetime termination only —
+/// they are **not** a security sandbox.
 ///
 /// Guarantees kernel-enforced termination of the entire process tree — including
 /// multi-level MSYS2/Cygwin shell trees — on timeout, cancellation, or drop.
@@ -159,6 +332,27 @@ pub fn run_host_in_job(cmd: &HostProcessCommand) -> Result<ScopedOutput, String>
     {
         let _ = cmd;
         Err("Windows Job Object host runner is only supported on Windows".to_string())
+    }
+}
+
+/// Spawns `cmd` directly on the host with piped stdin/stdout/stderr inside a
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object with `CREATE_SUSPENDED`
+/// assignment and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` pipe isolation.
+///
+/// **Note:** Job Objects provide process-tree lifetime termination only —
+/// they are **not** a security sandbox (`AppContainer` / ACL isolation is not
+/// applied).
+pub fn spawn_host_in_job(cmd: &HostPipedCommand) -> Result<HostPipedChild, HostSpawnError> {
+    #[cfg(windows)]
+    {
+        piped::spawn_host_in_job(cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+        Err(HostSpawnError::Spawn {
+            message: "Windows Job Object host runner is only supported on Windows".to_string(),
+        })
     }
 }
 

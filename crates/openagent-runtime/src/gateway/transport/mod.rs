@@ -1,22 +1,32 @@
 //! Provider-agnostic HTTP/SSE transport, canonical message conversion,
 //! retry/fallback execution, and micro-dollar billing helpers.
 
+mod canonical;
 mod convert;
 mod events;
 mod stream;
 
 #[cfg(test)]
-pub(crate) use convert::openai_messages_to_canonical_for_provider;
+pub(crate) use canonical::output_blocks_to_canonical;
+pub(crate) use canonical::{
+    insert_canonical_blocks, output_blocks_to_canonical_checked, synthesize_flat_canonical_blocks,
+};
 pub(crate) use convert::try_openai_messages_to_canonical_for_provider;
 pub use convert::{
     ConversionDiagnostic, ConversionResult, build_gateway_client, compute_cost_micros,
     openai_messages_to_canonical, openai_messages_to_canonical_with_diagnostics,
 };
+#[cfg(test)]
+pub(crate) use convert::{
+    MAX_TOOL_RESULT_SERIALIZED_BYTES, openai_messages_to_canonical_for_provider,
+};
 pub use stream::execute_gateway_stream;
 
 use crate::gateway::{FinishReason, NormalizedUsage, ProviderTarget};
 use openagent_protocol::messages::{ApiKind, ContinuationState, OmittedBlock, OpaqueBlock};
-use openagent_protocol::{GenerationParams, ModelCapabilities, ModelPricingMeta, ProviderId};
+use openagent_protocol::{
+    GenerationParams, ModelCapabilities, ModelPricingMeta, ProviderId, ProviderSourceKind,
+};
 use serde_json::Value;
 
 const DEFAULT_STALL_TIMEOUT_SECS: u64 = 180;
@@ -26,6 +36,10 @@ const DEFAULT_STALL_TIMEOUT_SECS: u64 = 180;
 pub struct ProviderFallbackTarget {
     /// Target metadata (ID, API kind, base URL, auth mode, model, capabilities).
     pub target: ProviderTarget,
+    /// Connection mode required for HTTPS/Bifrost endpoint binding (`I5`).
+    pub source_kind: ProviderSourceKind,
+    /// Optional owning connection identifier for replay provenance (`P1`, `ER-M7`).
+    pub connection_id: Option<String>,
     /// Optional resolved API key for this target.
     pub api_key: Option<String>,
     /// Optional micro-dollar per-model pricing.
@@ -36,6 +50,8 @@ impl std::fmt::Debug for ProviderFallbackTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderFallbackTarget")
             .field("target", &self.target)
+            .field("source_kind", &self.source_kind)
+            .field("connection_id", &self.connection_id)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("pricing", &self.pricing)
             .finish()
@@ -99,6 +115,8 @@ impl Default for GatewayExecutionConfig {
 pub struct GatewayStreamResult {
     /// Provider target that actually served the response (may be a fallback).
     pub served_by: ProviderTarget,
+    /// Owning connection identifier for the target that actually served the response (`P1`).
+    pub served_connection_id: Option<String>,
     /// Pricing metadata for the target that served the response.
     pub served_pricing: Option<ModelPricingMeta>,
     /// Attempt index on the winning target (0-based).

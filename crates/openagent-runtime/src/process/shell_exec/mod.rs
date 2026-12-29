@@ -5,12 +5,14 @@
 //! read, and editor write operations here through callback ports wired in
 //! `apps/desktop/src/app.rs`.
 
-use crate::policy::baseline_host_env_allowlist;
+use crate::policy::{
+    PolicyRequest, UserPolicySettings, baseline_host_env_allowlist, resolve_policy,
+};
 use crate::process_service::{ProcessError, ProcessRequest, ProcessService};
 use crate::workspace_fs::{WorkspaceEntryKind, WorkspaceFs};
+use openagent_protocol::PermissionMode;
 use openagent_protocol::policy::{
-    EffectivePolicy, HostExecution, NetworkPolicy, PolicyGeneration, SandboxRequirement,
-    WorkspaceRoot,
+    CapabilitySet, EffectivePolicy, NetworkPolicy, PolicyGeneration, WorkspaceRoot, WorkspaceTrust,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,13 +52,54 @@ pub struct TerminalRawOutput {
     pub exit_code: Option<i32>,
 }
 
-/// Runs `cmd` in the host shell at `cwd` through [`ProcessService`], appending
-/// exit-code and cwd reporting.
-///
-/// Applies a 10-minute wall-clock timeout and a 4 MiB combined output cap;
-/// spawn, policy, and timeout failures are reported as `stderr` text with a
-/// `None` exit code so the panel renders them like any other command failure.
+/// Resolves the effective policy for an inspector terminal command rooted at
+/// `cwd` under `trust`, enforcing the workspace trust ceiling (`Untrusted`
+/// resolves to `HostExecution::Forbidden`).
+pub fn terminal_effective_policy(
+    cwd: &Path,
+    trust: &WorkspaceTrust,
+    generation: PolicyGeneration,
+) -> Result<EffectivePolicy, String> {
+    let root = WorkspaceRoot::new(cwd)?;
+    let mut req = PolicyRequest::new(
+        trust.clone(),
+        PermissionMode::Ask,
+        CapabilitySet::host_process(),
+    );
+    req.user_settings = UserPolicySettings {
+        env_allowlist: baseline_host_env_allowlist(),
+        network: NetworkPolicy::Deny,
+        ..UserPolicySettings::default()
+    };
+    req.workspace_root = Some(root);
+    Ok(resolve_policy(&req).with_generation(generation))
+}
+
+/// Test-only helper running `cmd` under a trusted workspace policy.
+/// Production callers must use [`run_terminal_command_with_trust`].
+#[cfg(test)]
 pub fn run_terminal_command(cmd: &str, cwd: &Path) -> TerminalRawOutput {
+    run_terminal_command_with_trust(cmd, cwd, &WorkspaceTrust::trusted(0))
+}
+
+/// Runs `cmd` in the host shell at `cwd` through [`ProcessService`] under the
+/// resolved workspace trust ceiling (`Untrusted` workspaces fail closed with
+/// `exit_code: None` and never spawn on the host).
+pub fn run_terminal_command_with_trust(
+    cmd: &str,
+    cwd: &Path,
+    trust: &WorkspaceTrust,
+) -> TerminalRawOutput {
+    let policy = match terminal_effective_policy(cwd, trust, PolicyGeneration::initial()) {
+        Ok(policy) => policy,
+        Err(err) => {
+            return TerminalRawOutput {
+                stdout: String::new(),
+                stderr: format!("Failed to start shell: {err}"),
+                exit_code: None,
+            };
+        }
+    };
     let root = match WorkspaceRoot::new(cwd) {
         Ok(root) => root,
         Err(err) => {
@@ -66,15 +109,6 @@ pub fn run_terminal_command(cmd: &str, cwd: &Path) -> TerminalRawOutput {
                 exit_code: None,
             };
         }
-    };
-    let policy = EffectivePolicy {
-        generation: PolicyGeneration::initial(),
-        fs_read_roots: vec![root.clone()],
-        fs_write_roots: vec![root.clone()],
-        network: NetworkPolicy::Deny,
-        env: baseline_host_env_allowlist(),
-        host_execution: HostExecution::Allowed,
-        sandbox_required: SandboxRequirement::NotRequired,
     };
 
     #[cfg(target_os = "windows")]

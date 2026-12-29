@@ -45,13 +45,14 @@ pub fn redact_secrets(text: &str) -> String {
             cursor = start + "[REDACTED]".len();
         }
     }
+    let out = super::protect::redact_pem_aws_jwt(&out);
     let out = redact_bearer_tokens(&out);
     redact_auth_headers_and_query_keys(&out)
 }
 
-/// Redacts exact secret values (`>= 6` chars, longest-first) before running
-/// recognizable token-pattern redaction so compound secrets cannot be split.
-pub fn redact_with_values(text: &str, values: &[&str]) -> String {
+/// Redacts exact secret values (`>= 6` chars, longest-first) across raw, JSON-escaped
+/// (`\/`), and URL-encoded forms without running broad pattern detectors.
+pub(super) fn redact_exact_variants(text: &str, values: &[&str]) -> String {
     let mut out = text.to_owned();
     let mut sorted: Vec<&str> = values
         .iter()
@@ -77,6 +78,27 @@ pub fn redact_with_values(text: &str, values: &[&str]) -> String {
             out = out.replace(&url_lower, "[REDACTED]");
         }
     }
+    out
+}
+
+/// Returns `true` when `text` contains `secret` in exact, JSON-escaped (`\/`), or URL-encoded form.
+pub(super) fn contains_secret_variant(text: &str, secret: &str) -> bool {
+    if text.contains(secret) {
+        return true;
+    }
+    let json_escaped = secret.replace('/', r"\/");
+    if json_escaped != secret && text.contains(&json_escaped) {
+        return true;
+    }
+    let (url_upper, url_lower) = url_encode_variants(secret);
+    (url_upper != secret && text.contains(&url_upper))
+        || (url_lower != url_upper && url_lower != secret && text.contains(&url_lower))
+}
+
+/// Redacts exact secret values (`>= 6` chars, longest-first) before running
+/// recognizable token-pattern redaction so compound secrets cannot be split.
+pub fn redact_with_values(text: &str, values: &[&str]) -> String {
+    let out = redact_exact_variants(text, values);
     redact_secrets(&out)
 }
 

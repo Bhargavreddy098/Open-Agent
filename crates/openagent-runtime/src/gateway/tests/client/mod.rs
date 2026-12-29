@@ -7,6 +7,7 @@ mod facade;
 mod http;
 mod http_deadlines;
 mod live;
+mod partial_and_retry_after;
 mod runtime;
 
 use crate::gateway::client::{
@@ -163,7 +164,7 @@ fn error_retryable_table_matches_router() {
     assert!(first_byte_timeout.is_retryable_with_output(false));
     assert!(!first_byte_timeout.is_retryable_with_output(true));
     assert!(GatewayError::Timeout(TimeoutStage::Idle).is_retryable());
-    assert!(GatewayError::Timeout(TimeoutStage::Overall).is_retryable());
+    assert!(!GatewayError::Timeout(TimeoutStage::Overall).is_retryable());
     assert!(!GatewayError::Timeout(TimeoutStage::Admission).is_retryable());
 
     let non_retryable = [
@@ -243,6 +244,7 @@ fn error_messages_never_contain_the_canary_secret() {
             std::mem::discriminant(&GatewayError::Status {
                 code: StatusCode::INTERNAL_SERVER_ERROR,
                 excerpt: crate::gateway::client::error::RedactedMessage::new(""),
+                retry_after_raw: None,
             })
         ),
     }
@@ -301,6 +303,7 @@ fn credential_aware_error_constructors_scrub_opaque_secrets_and_cap_status() {
             std::mem::discriminant(&GatewayError::Status {
                 code: StatusCode::INTERNAL_SERVER_ERROR,
                 excerpt: crate::gateway::client::error::RedactedMessage::new(""),
+                retry_after_raw: None,
             })
         ),
     }
@@ -361,6 +364,7 @@ fn request_debug_redacts_headers_url_query_and_body() {
             headers: vec![("x-custom-secret".to_owned(), header_secret.to_owned())],
             body: json!({ "prompt": body_secret }),
             omitted_blocks: Vec::new(),
+            tool_result_representations: Vec::new(),
             aliases: std::sync::Arc::default(),
             connection_id: None,
         },
@@ -385,6 +389,8 @@ fn request_debug_redacts_headers_url_query_and_body() {
     }
 
     let disc = DiscoveryRequest {
+        provider_id: ProviderId::new("prov-dbg-disc"),
+        provider_name: "Debug Discovery".to_owned(),
         source_kind: ProviderSourceKind::Byok,
         api_kind: ApiKind::GeminiGenerateContent,
         base_url: format!("https://example.com/v1?key={disc_query_secret}"),
@@ -433,6 +439,7 @@ fn request_debug_redacts_userinfo_and_fragment_before_query() {
             headers: Vec::new(),
             body: json!({}),
             omitted_blocks: Vec::new(),
+            tool_result_representations: Vec::new(),
             aliases: std::sync::Arc::default(),
             connection_id: None,
         },
@@ -453,6 +460,8 @@ fn request_debug_redacts_userinfo_and_fragment_before_query() {
     );
 
     let disc = DiscoveryRequest {
+        provider_id: ProviderId::new("prov-dbg-disc-2"),
+        provider_name: "Debug Discovery 2".to_owned(),
         source_kind: ProviderSourceKind::Byok,
         api_kind: ApiKind::OpenAiChatCompletions,
         base_url: format!("http://user:{unparseable_pass}@[bad-host]/v1?k=v"),

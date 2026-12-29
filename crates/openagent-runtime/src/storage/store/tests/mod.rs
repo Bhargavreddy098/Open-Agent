@@ -275,3 +275,282 @@ fn delete_session_with_files_removes_dir_and_blocks_traversal() -> Result<(), St
     assert!(keep_file.exists());
     Ok(())
 }
+
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
+#[cfg(windows)]
+#[test]
+fn atomic_write_retries_transient_sharing_violation_without_unlinking_tmp() -> Result<(), String> {
+    use std::time::Duration;
+
+    let dir = TempDirGuard::new("retry_rename")?;
+    let target = dir.path().join("store.json");
+    let payload = br#"{"ok":true}"#;
+
+    // Fails twice with Windows ERROR_SHARING_VIOLATION (32), succeeds on attempt 3.
+    let mut attempts = 0usize;
+    let mut sleeps: Vec<Duration> = Vec::new();
+    let mut tmp_seen = Vec::new();
+    files::atomic_write_file_with_rename(
+        &target,
+        payload,
+        |src, dst| {
+            attempts += 1;
+            tmp_seen.push(src.exists());
+            if attempts <= 2 {
+                return Err(std::io::Error::from_raw_os_error(32));
+            }
+            std::fs::rename(src, dst)
+        },
+        |d| sleeps.push(d),
+    )?;
+    assert_eq!(attempts, 3, "expected 2 retries after error 32");
+    assert_eq!(
+        tmp_seen,
+        vec![true, true, true],
+        "temp file must stay on disk across transient retries"
+    );
+    assert_eq!(sleeps.len(), 2);
+    assert!(
+        (5..=9).contains(&sleeps[0].as_millis()),
+        "first backoff out of range: {:?}",
+        sleeps[0]
+    );
+    assert!(
+        (15..=19).contains(&sleeps[1].as_millis()),
+        "second backoff out of range: {:?}",
+        sleeps[1]
+    );
+    assert_eq!(std::fs::read(&target).map_err(|e| e.to_string())?, payload);
+
+    // ERROR_ACCESS_DENIED (5) and ERROR_LOCK_VIOLATION (33) must also retry.
+    for code in [5, 33] {
+        let mut tries = 0usize;
+        let mut code_sleeps = Vec::new();
+        files::atomic_write_file_with_rename(
+            &target,
+            payload,
+            |src, dst| {
+                tries += 1;
+                assert!(
+                    src.exists(),
+                    "temp file missing before retry for error {code}"
+                );
+                if tries == 1 {
+                    return Err(std::io::Error::from_raw_os_error(code));
+                }
+                std::fs::rename(src, dst)
+            },
+            |d| code_sleeps.push(d),
+        )?;
+        assert_eq!(tries, 2, "expected retry for Windows OS error {code}");
+        assert_eq!(code_sleeps.len(), 1);
+    }
+
+    // Exhausted retries must execute 6 attempts (5 backoff sleeps: 5/15/30/60/120 ms + jitter)
+    // and unlink temp file only after the final failure.
+    let mut exhausted_tries = 0usize;
+    let mut exhausted_sleeps: Vec<Duration> = Vec::new();
+    let mut exhausted_tmp_seen = Vec::new();
+    let exhausted_res = files::atomic_write_file_with_rename(
+        &target,
+        b"exhausted",
+        |src, _dst| {
+            exhausted_tries += 1;
+            exhausted_tmp_seen.push(src.exists());
+            Err(std::io::Error::from_raw_os_error(32))
+        },
+        |d| exhausted_sleeps.push(d),
+    );
+    assert!(exhausted_res.is_err());
+    assert_eq!(exhausted_tries, 6);
+    assert_eq!(exhausted_tmp_seen, vec![true; 6]);
+    assert_eq!(exhausted_sleeps.len(), 5);
+    for (sleep, base) in exhausted_sleeps.iter().zip([5u128, 15, 30, 60, 120]) {
+        assert!(
+            (base..=base + 4).contains(&sleep.as_millis()),
+            "backoff {sleep:?} outside [{base}, {}]",
+            base + 4
+        );
+    }
+
+    // Non-transient errors must fail IMMEDIATELY without sleeping and clean up temp file.
+    for err_kind in [
+        std::io::ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::InvalidInput,
+    ] {
+        let mut tries = 0usize;
+        let mut nt_sleeps = Vec::new();
+        let res = files::atomic_write_file_with_rename(
+            &target,
+            b"bad",
+            |_src, _dst| {
+                tries += 1;
+                Err(std::io::Error::new(err_kind, "non-transient"))
+            },
+            |d| nt_sleeps.push(d),
+        );
+        assert!(res.is_err(), "expected error for {err_kind:?}");
+        assert_eq!(tries, 1, "non-transient {err_kind:?} must not retry");
+        assert!(
+            nt_sleeps.is_empty(),
+            "non-transient {err_kind:?} must not sleep"
+        );
+    }
+
+    for entry in std::fs::read_dir(dir.path()).map_err(|e| e.to_string())? {
+        let name = entry
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        assert!(!name.ends_with(".tmp"), "leftover temp file found: {name}");
+    }
+    Ok(())
+}
+
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
+#[test]
+fn corrupt_backup_uses_atomic_temp_and_rename() -> Result<(), String> {
+    let dir = TempDirGuard::new("corrupt_backup_atomic")?;
+    let corrupt_src = dir.path().join(STORE_FILE);
+    std::fs::write(&corrupt_src, b"{not-valid-json").map_err(|e| e.to_string())?;
+
+    let mut rename_called = false;
+    let err = files::backup_corrupt_store_with_rename(
+        dir.path(),
+        &corrupt_src,
+        |src, _dst| {
+            rename_called = true;
+            assert!(src.exists(), "expected staged temp file before rename");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "injected rename failure",
+            ))
+        },
+        |_| {},
+    );
+    assert!(
+        rename_called,
+        "backup_corrupt_store must use atomic temp+rename"
+    );
+    assert!(err.is_err(), "injected rename failure must propagate");
+    for entry in std::fs::read_dir(dir.path()).map_err(|e| e.to_string())? {
+        let name = entry
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            !name.starts_with("store.corrupt."),
+            "partial or un-renamed corrupt backup left behind: {name}"
+        );
+        assert!(!name.ends_with(".tmp"), "leftover temp file found: {name}");
+    }
+    assert_eq!(
+        std::fs::read(&corrupt_src).map_err(|e| e.to_string())?,
+        b"{not-valid-json"
+    );
+    Ok(())
+}
+
+#[test]
+fn imp32c_set_messages_rolls_back_on_save_error() -> Result<(), String> {
+    let dir = TempDirGuard::new("set-messages-rollback")?;
+    let mut store = LocalStore::open(dir.path().to_path_buf());
+    let original = vec![openagent_protocol::ChatMessage {
+        id: MessageId::new("m-orig"),
+        session_id: SessionId::new("s-existing"),
+        role: MessageRole::User,
+        content: "original".to_owned(),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        plan: Vec::new(),
+        created_at: 1,
+        model: None,
+        error: None,
+        is_streaming: false,
+    }];
+    store.set_messages("s-existing", original.clone())?;
+
+    // Replace store.json with a directory so subsequent save() fails on rename.
+    let db_path = store.db_path().to_path_buf();
+    std::fs::remove_file(&db_path).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&db_path).map_err(|e| e.to_string())?;
+
+    let replacement = vec![openagent_protocol::ChatMessage {
+        id: MessageId::new("m-bad"),
+        session_id: SessionId::new("s-existing"),
+        role: MessageRole::Assistant,
+        content: "must rollback".to_owned(),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        plan: Vec::new(),
+        created_at: 2,
+        model: None,
+        error: None,
+        is_streaming: false,
+    }];
+    assert!(store.set_messages("s-existing", replacement).is_err());
+    assert_eq!(
+        store.messages_for("s-existing"),
+        original,
+        "set_messages must restore previous messages when save() fails"
+    );
+
+    let brand_new = vec![openagent_protocol::ChatMessage {
+        id: MessageId::new("m-new"),
+        session_id: SessionId::new("s-new"),
+        role: MessageRole::User,
+        content: "must remove".to_owned(),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        plan: Vec::new(),
+        created_at: 3,
+        model: None,
+        error: None,
+        is_streaming: false,
+    }];
+    assert!(store.set_messages("s-new", brand_new).is_err());
+    assert!(
+        !store.data().messages.contains_key("s-new"),
+        "set_messages must remove newly inserted key when save() fails"
+    );
+    Ok(())
+}
+
+#[test]
+fn add_checkpoint_rolls_back_in_memory_state_on_save_error() -> Result<(), String> {
+    let dir = TempDirGuard::new("add-cp-rollback")?;
+    let mut store = LocalStore::open(dir.path().to_path_buf());
+    let orig_cp = SessionCheckpoint {
+        id: CheckpointId::new("cp-orig"),
+        session_id: SessionId::new("s-cp"),
+        label: "orig".to_owned(),
+        created_at: 1,
+        git_head: None,
+        dirty_files: 0,
+        messages: Vec::new(),
+        plan: Vec::new(),
+        transcript_snapshot: None,
+        session_usage: SessionUsage::default(),
+    };
+    store.add_checkpoint(orig_cp.clone())?;
+
+    // Replace store.json with a directory so subsequent save() fails on rename.
+    let db_path = store.db_path().to_path_buf();
+    std::fs::remove_file(&db_path).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&db_path).map_err(|e| e.to_string())?;
+
+    let bad_cp = SessionCheckpoint {
+        id: CheckpointId::new("cp-bad"),
+        ..orig_cp.clone()
+    };
+    assert!(store.add_checkpoint(bad_cp).is_err());
+    assert_eq!(
+        store.checkpoints_for("s-cp"),
+        vec![orig_cp],
+        "add_checkpoint must restore previous checkpoints when save() fails"
+    );
+    Ok(())
+}

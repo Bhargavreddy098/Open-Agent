@@ -1,8 +1,8 @@
 //! Native model discovery across OpenAI/OpenAI-compatible, Anthropic, and Gemini.
 
-use crate::agent::{apply_auth, build_client};
+use crate::agent::{build_client, try_apply_auth};
 use crate::gateway::url::{normalize_openai_base, normalize_provider_root};
-use crate::secrets::{redact_secrets, redact_with_values};
+use crate::secrets::scrub_text_with_registry;
 use openagent_protocol::messages::ApiKind;
 use openagent_protocol::{
     AuthHeaderMode, ModelCapabilities, ModelConfig, ModelPricingMeta, ProviderId,
@@ -10,21 +10,92 @@ use openagent_protocol::{
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io::Read as _;
 
 pub(crate) const MAX_DISCOVERY_PAGES: usize = 20;
 pub(crate) const MAX_PAGE_TOKEN_BYTES: usize = 4_096;
 pub(crate) const MAX_DISCOVERY_MODELS: usize = 5_000;
-const MAX_DISCOVERY_BODY_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_DISCOVERY_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DISCOVERY_BODY_BYTES_U64: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_HEALTH_BODY_BYTES: u64 = 16 * 1024;
+
+/// Typed error returned when resolving a provider readiness endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadinessEndpointError {
+    /// `SelfHostedGateway` exposes unauthenticated liveness only, never readiness.
+    UnsupportedForSelfHostedGateway,
+    /// Provider source kind does not define a readiness endpoint.
+    UnsupportedSourceKind(ProviderSourceKind),
+    /// Base URL failed endpoint validation.
+    InvalidBaseUrl(String),
+}
+
+impl fmt::Display for ReadinessEndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedForSelfHostedGateway => f.write_str(
+                "readiness endpoint is unsupported for SelfHostedGateway; use liveness_endpoint",
+            ),
+            Self::UnsupportedSourceKind(kind) => {
+                write!(f, "readiness endpoint is unsupported for {kind:?}")
+            }
+            Self::InvalidBaseUrl(msg) => write!(f, "invalid base URL for readiness: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadinessEndpointError {}
+
+/// Returns the unauthenticated D7 liveness endpoint URL for `source_kind`, if defined.
+pub fn liveness_endpoint(source_kind: ProviderSourceKind, base_url: &str) -> Option<String> {
+    let url = crate::agent::parse_endpoint_url(base_url).ok()?;
+    let origin = url.origin().ascii_serialization();
+    let path = url.path().trim_end_matches('/');
+    match source_kind {
+        ProviderSourceKind::SelfHostedGateway => {
+            let root = normalize_provider_root(&format!("{origin}{path}"));
+            Some(format!("{root}/health"))
+        }
+        ProviderSourceKind::ManagedBackend => Some(format!("{origin}/healthz")),
+        _ => None,
+    }
+}
+
+/// Returns the D7 readiness endpoint URL (`{origin}/v1/health`) for `ManagedBackend`.
+///
+/// # Errors
+///
+/// Rejects `SelfHostedGateway`, unsupported source kinds, and invalid base URLs.
+pub fn readiness_endpoint(
+    source_kind: ProviderSourceKind,
+    base_url: &str,
+) -> Result<String, ReadinessEndpointError> {
+    match source_kind {
+        ProviderSourceKind::ManagedBackend => {
+            let url = crate::agent::parse_endpoint_url(base_url)
+                .map_err(ReadinessEndpointError::InvalidBaseUrl)?;
+            let origin = url.origin().ascii_serialization();
+            Ok(format!("{origin}/v1/health"))
+        }
+        ProviderSourceKind::SelfHostedGateway => {
+            Err(ReadinessEndpointError::UnsupportedForSelfHostedGateway)
+        }
+        other => Err(ReadinessEndpointError::UnsupportedSourceKind(other)),
+    }
+}
 
 fn scrub_with_key(text: &str, api_key: Option<&str>) -> String {
     match api_key.filter(|k| !k.is_empty()) {
-        Some(k) => redact_with_values(text, &[k]),
-        None => redact_secrets(text),
+        Some(k) => scrub_text_with_registry(text, &[k.to_owned()]),
+        None => scrub_text_with_registry(text, &[]),
     }
 }
 
 fn read_bounded_bytes(mut resp: reqwest::blocking::Response, cap: u64) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|len| len > cap) {
+        return Err(format!("Response body exceeded {cap} byte limit"));
+    }
     let mut buf = Vec::new();
     resp.by_ref()
         .take(cap.saturating_add(1))
@@ -36,56 +107,44 @@ fn read_bounded_bytes(mut resp: reqwest::blocking::Response, cap: u64) -> Result
     Ok(buf)
 }
 
-/// Returns the health probe endpoint for a provider connection mode, if defined.
-pub fn health_endpoint(base_url: &str, source_kind: ProviderSourceKind) -> Option<String> {
-    let url = crate::agent::parse_endpoint_url(base_url).ok()?;
-    let origin = url.origin().ascii_serialization();
-    let path = url.path().trim_end_matches('/');
-    match source_kind {
-        ProviderSourceKind::SelfHostedGateway => {
-            let root = normalize_provider_root(&format!("{origin}{path}"));
-            Some(format!("{root}/health"))
-        }
-        ProviderSourceKind::ManagedBackend => {
-            let clean = format!("{origin}{path}");
-            Some(format!("{}/health", normalize_openai_base(&clean)))
-        }
-        _ => None,
-    }
-}
-
-/// Probes gateway health without following redirects or leaking credentials.
+/// Probes gateway liveness without following redirects or leaking credentials.
 ///
-/// Unauthenticated `SelfHostedGateway` `/health` probes deliberately omit auth
-/// headers so virtual keys are never sent to status endpoints. HTTP `404`/`405`
+/// Unauthenticated liveness probes (`SelfHostedGateway` `/health`,
+/// `ManagedBackend` `/healthz`) deliberately omit auth headers so virtual keys
+/// or device tokens are never sent to status endpoints. HTTP `404`/`405`
 /// responses are treated as non-fatal so model discovery can still proceed on
-/// gateways that do not expose `/health`.
+/// gateways that do not expose liveness endpoints.
 pub fn probe_gateway_health(
     base_url: &str,
     source_kind: ProviderSourceKind,
     api_key: Option<&str>,
-    auth_mode: AuthHeaderMode,
+    _auth_mode: AuthHeaderMode,
 ) -> Result<(), String> {
-    let Some(url) = health_endpoint(base_url, source_kind) else {
+    let Some(url) = liveness_endpoint(source_kind, base_url) else {
         return Ok(());
     };
+    let parsed_base = crate::agent::parse_endpoint_url(base_url)?;
+    let parsed_target = crate::agent::parse_endpoint_url(&url)?;
+    if parsed_base.origin() != parsed_target.origin() {
+        return Err("Liveness endpoint origin mismatch".to_owned());
+    }
     let client = build_client(10)?;
-    let req = if source_kind == ProviderSourceKind::SelfHostedGateway {
-        client.get(&url)
-    } else {
-        apply_auth(client.get(&url), api_key, auth_mode, base_url)
-    };
-    let resp = req.send().map_err(|e| {
+    let resp = client.get(&url).send().map_err(|e| {
         scrub_with_key(
             &format!("Failed to reach health endpoint {url}: {e}"),
             api_key,
         )
     })?;
     let status = resp.status();
-    if status.is_success() || matches!(status.as_u16(), 404 | 405) {
+    if status.is_success() {
+        let _ = read_bounded_bytes(resp, MAX_HEALTH_BODY_BYTES)
+            .map_err(|e| scrub_with_key(&e, api_key))?;
         return Ok(());
     }
-    let body = read_bounded_bytes(resp, 16 * 1024)
+    if matches!(status.as_u16(), 404 | 405) {
+        return Ok(());
+    }
+    let body = read_bounded_bytes(resp, MAX_HEALTH_BODY_BYTES)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let scrubbed_body = scrub_with_key(&body, api_key);
@@ -155,7 +214,8 @@ pub fn discover_provider_models(
             }
             _ => url.clone(),
         };
-        let mut req = apply_auth(client.get(&page_url), api_key, auth_mode, base_url);
+        let mut req = try_apply_auth(client.get(&page_url), api_key, auth_mode, base_url)
+            .map_err(|e| e.to_string())?;
         for (k, v) in &extra_headers {
             req = req.header(k.as_str(), v.as_str());
         }
@@ -171,7 +231,7 @@ pub fn discover_provider_models(
             let excerpt: String = scrubbed_body.chars().take(240).collect();
             return Err(format!("HTTP {status}: {excerpt}"));
         }
-        let bytes = read_bounded_bytes(resp, MAX_DISCOVERY_BODY_BYTES)
+        let bytes = read_bounded_bytes(resp, MAX_DISCOVERY_BODY_BYTES_U64)
             .map_err(|e| scrub_with_key(&e, api_key))?;
         let payload: Value = serde_json::from_slice(&bytes)
             .map_err(|e| scrub_with_key(&format!("Invalid models JSON payload: {e}"), api_key))?;
@@ -270,12 +330,13 @@ fn parse_openai_models(
     provider_name: &str,
     provider_id: &ProviderId,
     api_kind: ApiKind,
-    _base_url: &str,
+    base_url: &str,
     payload: &Value,
 ) -> Vec<ModelConfig> {
     let Some(items) = payload.get("data").and_then(Value::as_array) else {
         return Vec::new();
     };
+    let is_openrouter = crate::agent::host_matches_domain(base_url, "openrouter.ai");
     let mut models = Vec::with_capacity(items.len());
     for item in items {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
@@ -302,18 +363,27 @@ fn parse_openai_models(
             capabilities.vision_input = mods.iter().any(|m| m.as_str() == Some("image"));
         }
         if let Some(params) = item.get("supported_parameters").and_then(Value::as_array) {
-            capabilities.tools = params.iter().any(|p| p.as_str() == Some("tools"));
-            capabilities.parallel_tool_calls = params
-                .iter()
-                .any(|p| p.as_str() == Some("parallel_tool_calls"));
-            capabilities.stream_usage = params.iter().any(|p| p.as_str() == Some("stream_options"));
-            capabilities.reasoning = params
-                .iter()
-                .any(|p| matches!(p.as_str(), Some("reasoning" | "include_reasoning")));
-            capabilities.supports_temperature =
-                params.iter().any(|p| p.as_str() == Some("temperature"));
-            capabilities.supports_top_p = params.iter().any(|p| p.as_str() == Some("top_p"));
-            capabilities.supports_stop = params.iter().any(|p| p.as_str() == Some("stop"));
+            let has = |needle: &str| params.iter().any(|p| p.as_str() == Some(needle));
+            let has_reasoning = has("reasoning") || has("include_reasoning");
+            if is_openrouter {
+                capabilities.tools = has("tools");
+                capabilities.parallel_tool_calls = has("parallel_tool_calls");
+                capabilities.stream_usage = has("stream_options");
+                capabilities.reasoning = has_reasoning;
+                capabilities.supports_temperature = has("temperature");
+                capabilities.supports_top_p = has("top_p");
+                capabilities.supports_stop = has("stop");
+            } else {
+                // Non-OpenRouter catalogs may omit OpenRouter parameter names;
+                // merge conservatively without overwriting existing capabilities to false.
+                capabilities.tools |= has("tools");
+                capabilities.parallel_tool_calls |= has("parallel_tool_calls");
+                capabilities.stream_usage |= has("stream_options");
+                capabilities.reasoning |= has_reasoning;
+                capabilities.supports_temperature |= has("temperature");
+                capabilities.supports_top_p |= has("top_p");
+                capabilities.supports_stop |= has("stop");
+            }
         }
         let pricing = parse_openrouter_pricing(item.get("pricing"));
         models.push(ModelConfig {
@@ -462,260 +532,5 @@ fn parse_usd_per_token_to_micros_per_mtok(val: &Value) -> Option<i64> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parses_openrouter_pricing_and_capabilities() {
-        let payload = json!({
-            "data": [{
-                "id": "anthropic/claude-sonnet-4",
-                "name": "Claude Sonnet 4",
-                "context_length": 200_000,
-                "top_provider": { "max_completion_tokens": 16384 },
-                "architecture": { "input_modalities": ["text", "image"] },
-                "supported_parameters": ["tools", "reasoning", "temperature"],
-                "pricing": { "prompt": "0.000003", "completion": "0.000015" }
-            }]
-        });
-        let models = parse_models_payload(
-            "OpenRouter",
-            &ProviderId::new("prov-or"),
-            ApiKind::OpenAiChatCompletions,
-            "https://openrouter.ai/api/v1",
-            &payload,
-        );
-        assert_eq!(models.len(), 1);
-        let m = &models[0];
-        assert_eq!(m.context_length, Some(200_000));
-        assert_eq!(m.max_output_tokens, Some(16_384));
-        assert!(m.capabilities.vision_input);
-        assert!(m.capabilities.reasoning);
-        assert!(!m.capabilities.supports_top_p);
-        assert_eq!(
-            m.pricing.map(|p| p.input_usd_micros_per_million),
-            Some(3_000_000)
-        );
-    }
-
-    #[test]
-    fn parses_gemini_and_filters_non_generate_content_models() {
-        let payload = json!({
-            "models": [
-                {
-                    "name": "models/gemini-2.5-flash",
-                    "displayName": "Gemini 2.5 Flash",
-                    "inputTokenLimit": 1_048_576,
-                    "outputTokenLimit": 65536,
-                    "supportedGenerationMethods": ["generateContent", "countTokens"]
-                },
-                {
-                    "name": "models/text-embedding-004",
-                    "supportedGenerationMethods": ["embedContent"]
-                }
-            ]
-        });
-        let models = parse_models_payload(
-            "Gemini",
-            &ProviderId::new("prov-gm"),
-            ApiKind::GeminiGenerateContent,
-            "https://generativelanguage.googleapis.com",
-            &payload,
-        );
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].id, "gemini-2.5-flash");
-        assert_eq!(models[0].context_length, Some(1_048_576));
-        assert_eq!(models[0].max_output_tokens, Some(65_536));
-    }
-
-    #[test]
-    fn discovery_endpoint_matches_native_paths() {
-        let (u, h) = discovery_endpoint("https://api.anthropic.com", ApiKind::AnthropicMessages);
-        assert_eq!(u, "https://api.anthropic.com/v1/models");
-        assert_eq!(h[0].0, "anthropic-version");
-
-        let (g, _) = discovery_endpoint(
-            "https://generativelanguage.googleapis.com",
-            ApiKind::GeminiGenerateContent,
-        );
-        assert_eq!(g, "https://generativelanguage.googleapis.com/v1beta/models");
-    }
-
-    #[test]
-    fn url_normalize_strips_query_fragment_and_handles_v1beta_case_insensitive() {
-        let normalized =
-            crate::agent::normalize_api_base("https://api.openai.com/v1?key=leaked#frag");
-        assert!(
-            !normalized.contains('?') && !normalized.contains('#'),
-            "expected query/fragment stripped, got {normalized}"
-        );
-        let (g, _) = discovery_endpoint(
-            "https://generativelanguage.googleapis.com/V1BETA",
-            ApiKind::GeminiGenerateContent,
-        );
-        assert_eq!(g, "https://generativelanguage.googleapis.com/v1beta/models");
-        let (a, _) = discovery_endpoint(
-            "https://api.anthropic.com/anthropic",
-            ApiKind::AnthropicMessages,
-        );
-        assert_eq!(a, "https://api.anthropic.com/v1/models");
-    }
-
-    #[test]
-    fn discovery_supported_parameters_derives_parallel_tool_calls_and_stream_usage() {
-        let payload = json!({
-            "data": [{
-                "id": "openai/gpt-4o",
-                "name": "GPT-4o",
-                "supported_parameters": ["tools", "temperature"]
-            }]
-        });
-        let models = parse_models_payload(
-            "OpenRouter",
-            &ProviderId::new("prov-or"),
-            ApiKind::OpenAiChatCompletions,
-            "https://openrouter.ai/api/v1",
-            &payload,
-        );
-        assert_eq!(models.len(), 1);
-        assert!(
-            !models[0].capabilities.parallel_tool_calls,
-            "expected parallel_tool_calls=false when absent from supported_parameters"
-        );
-        assert!(
-            !models[0].capabilities.stream_usage,
-            "expected stream_usage=false when stream_options absent from supported_parameters"
-        );
-    }
-
-    #[test]
-    fn localhost_bifrost_models_keep_stream_usage_enabled() {
-        let payload = json!({
-            "data": [
-                { "id": "freepi/deepseek-v4.1-flash", "owned_by": "freepi" }
-            ]
-        });
-        let models = parse_models_payload(
-            "Bifrost (Local)",
-            &ProviderId::new("prov-bf"),
-            ApiKind::OpenAiChatCompletions,
-            "http://127.0.0.1:8080/v1",
-            &payload,
-        );
-        assert_eq!(models.len(), 1);
-        assert!(models[0].capabilities.stream_usage);
-        assert!(crate::agent::is_stream_options_error(
-            400,
-            "unknown field: stream_options"
-        ));
-    }
-
-    #[test]
-    fn health_endpoint_and_probe_respect_source_kind_and_no_redirects() -> Result<(), String> {
-        use openagent_protocol::ProviderSourceKind;
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        assert_eq!(
-            health_endpoint(
-                "http://127.0.0.1:8080/v1",
-                ProviderSourceKind::SelfHostedGateway
-            )
-            .as_deref(),
-            Some("http://127.0.0.1:8080/health")
-        );
-        assert_eq!(
-            health_endpoint(
-                "http://127.0.0.1:8787/v1",
-                ProviderSourceKind::ManagedBackend
-            )
-            .as_deref(),
-            Some("http://127.0.0.1:8787/v1/health")
-        );
-        assert_eq!(
-            health_endpoint("https://api.openai.com/v1", ProviderSourceKind::Byok),
-            None
-        );
-
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let addr = listener.local_addr().map_err(|e| e.to_string())?;
-        let handle = std::thread::spawn(move || {
-            let responses = [
-                (200, r#"{"components":{"db_pings":"ok"},"status":"ok"}"#),
-                (404, r#"{"error":"not found"}"#),
-                (405, r#"{"error":"method not allowed"}"#),
-                (503, r#"{"error":"down"}"#),
-                (302, ""),
-            ];
-            for (idx, (code, body)) in responses.into_iter().enumerate() {
-                let Ok((mut s, _)) = listener.accept() else {
-                    break;
-                };
-                let mut buf = [0u8; 1024];
-                let n = s.read(&mut buf).unwrap_or(0);
-                if idx == 0 {
-                    let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
-                    assert!(
-                        !req.contains("x-bf-vk") && !req.contains("bf-test-secret"),
-                        "SelfHostedGateway /health probe must not send credentials: {req}"
-                    );
-                }
-                let extra = if code == 302 {
-                    "Location: http://127.0.0.1:1/steal\r\n"
-                } else {
-                    ""
-                };
-                let resp = format!(
-                    "HTTP/1.1 {code} TEST\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(resp.as_bytes());
-            }
-        });
-
-        let base = format!("http://{addr}/v1");
-        assert!(
-            probe_gateway_health(
-                &base,
-                ProviderSourceKind::SelfHostedGateway,
-                Some("bf-test-secret"),
-                AuthHeaderMode::BifrostVirtualKey
-            )
-            .is_ok()
-        );
-        // 404 and 405 on /health are non-fatal so discovery proceeds to /v1/models.
-        for _ in 0..2 {
-            assert!(
-                probe_gateway_health(
-                    &base,
-                    ProviderSourceKind::SelfHostedGateway,
-                    Some("bf-test-secret"),
-                    AuthHeaderMode::BifrostVirtualKey
-                )
-                .is_ok()
-            );
-        }
-        assert!(
-            probe_gateway_health(
-                &base,
-                ProviderSourceKind::SelfHostedGateway,
-                Some("bf-test-secret"),
-                AuthHeaderMode::BifrostVirtualKey
-            )
-            .is_err()
-        );
-        let redir_err = probe_gateway_health(
-            &base,
-            ProviderSourceKind::SelfHostedGateway,
-            Some("bf-test-secret"),
-            AuthHeaderMode::BifrostVirtualKey,
-        )
-        .err()
-        .unwrap_or_default();
-        assert!(redir_err.contains("302"));
-        assert!(!redir_err.contains("bf-test-secret"));
-        let _ = handle.join();
-        Ok(())
-    }
-}
+#[path = "discovery_tests.rs"]
+mod tests;

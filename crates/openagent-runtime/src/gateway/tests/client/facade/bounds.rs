@@ -123,6 +123,8 @@ fn invalid_limits_return_protocol_error_without_panic_or_hang()
         );
         let probe_res = client.probe(
             DiscoveryRequest {
+                provider_id: openagent_protocol::ProviderId::new("prov-b1"),
+                provider_name: "Bounds".to_owned(),
                 source_kind: ProviderSourceKind::SelfHostedGateway,
                 api_kind: ApiKind::OpenAiChatCompletions,
                 base_url: "http://127.0.0.1:1/v1".to_owned(),
@@ -138,6 +140,8 @@ fn invalid_limits_return_protocol_error_without_panic_or_hang()
         );
         let disc_res = client.discover(
             DiscoveryRequest {
+                provider_id: openagent_protocol::ProviderId::new("prov-b2"),
+                provider_name: "Bounds".to_owned(),
                 source_kind: ProviderSourceKind::SelfHostedGateway,
                 api_kind: ApiKind::OpenAiChatCompletions,
                 base_url: "http://127.0.0.1:1/v1".to_owned(),

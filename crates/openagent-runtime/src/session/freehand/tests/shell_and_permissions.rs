@@ -297,16 +297,8 @@ fn ask_mode_requests_approval_and_deny_blocks_execution() -> std::io::Result<()>
     cfg.permission_mode = PermissionMode::Ask;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let responder = std::thread::spawn(move || {
-        let _ = perm_tx.send(PermissionResponse::new(PermissionDecision::Deny, None));
-    });
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    let _ = responder.join();
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events =
+        run_events_with_decisions(&cfg, &executor, vec![(PermissionDecision::Deny, false)]);
     let _ = server.finish();
     assert!(
         events
@@ -330,16 +322,11 @@ fn allow_always_records_permanent_rule_and_runs_command() -> std::io::Result<()>
     cfg.permission_mode = PermissionMode::Ask;
     cfg.bypass_enabled = false;
     let executor = MockExecutor::successful();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (perm_tx, perm_rx) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _ = perm_tx.send(PermissionResponse::user_confirmed(
-        PermissionDecision::AllowAlways,
-        None,
-    ));
-    run_freehand_turn(&cfg, &executor, &tx, &perm_rx, &cancel);
-    drop(tx);
-    let events: Vec<AgentEvent> = rx.try_iter().collect();
+    let events = run_events_with_decisions(
+        &cfg,
+        &executor,
+        vec![(PermissionDecision::AllowAlways, true)],
+    );
     let _ = server.finish();
     assert_eq!(executor.calls().len(), 1);
     let rules = events.iter().rev().find_map(|event| match event {
@@ -349,7 +336,7 @@ fn allow_always_records_permanent_rule_and_runs_command() -> std::io::Result<()>
         } => Some(new_permanent_rules.clone()),
         _ => None,
     });
-    assert_eq!(rules, Some(vec!["bash:cargo*".to_owned()]));
+    assert_eq!(rules, Some(vec!["bash:cargo check".to_owned()]));
     Ok(())
 }
 

@@ -53,15 +53,15 @@ cargo build -j 1 --release -p openagent-desktop
 8. **Secret hygiene.** Never persist raw API keys or plugin tokens into `store.json` or print them in errors. Wrap tokens in `BearerToken`, store via `SecretStore` (OS keychain through `keyring`, session-only fallback with a warning when unavailable, redacted `Debug`, scoped keys `plugin:<id>:<ENV>` / `mcp:<id>:<ENV>`), mask with `mask_secret`, and scrub errors with `redact_secrets` / `redact_with_values`.
 9. **Window button hit-testing.** In `features/workspace/src/title_bar/`, keep `window.prevent_default()` and `cx.stop_propagation()` on interactive buttons and `window.start_window_move()` only on `drag_spacer` divs.
 
-## Codebase discovery (SpannerCG)
+## Codebase discovery (Graphify)
 
-This repository is indexed with SpannerCG (`.spannercg/` + `spannercg.json`, backed by local Spanner Omni). When exploring or reviewing code here:
+This repository (`Bhargavreddy098/Open-Agent`) is indexed remotely by the Graphify MCP server (`https://api.graphify.com/mcp`, configured in the Graphify plugin). When exploring or reviewing code here:
 
-- Prefer targeted `spannercg_explore` MCP queries (focused symbol/flow terms and small `maxFiles`) for architecture investigation, symbol lookup, dependency tracing, impact analysis, and engineering reviews.
-- Minimize unnecessary full-file reads and excessive tool output; treat line-numbered verbatim source returned by `spannercg_explore` as already read.
-- Cross-check critical graph findings against current source code before modifying code or making review claims.
-- Refresh the SCIP semantic index after significant architectural or Rust code changes (regenerate `index-nightly.scip`, then run `spannercg sync --scip .\index-nightly.scip --store-source`).
-- Fall back to direct source inspection whenever the graph is incomplete, stale, or unavailable (such as macros, dynamic dispatch, or moved/deleted paths).
+- Prefer targeted `graphify_explore` MCP queries (pass `symbols`, a focused `question`, or `files`, and a small `limit`; use `intent: "change"` when editing to include external callers, sibling implementations, and linked tests) instead of broad greps and full-file reads.
+- Use specialized Graphify tools when narrower output saves tokens: `query_graph` (how something works), `graphify_find` / `graphify_node` (symbol lookup and definition), `graphify_callers` / `graphify_trace` (callers and call paths), `graphify_impact` (blast radius), `graphify_tests_for` (linked tests), `graphify_file_neighbors` / `graphify_imports_exports` (file deps), and `graphify_rank_files` (relevant files).
+- Treat line-numbered source returned by `graphify_explore` as already read, and minimize redundant full-file reads. Note that `graphify_node` may return `resolved: semantic` with a substituted symbol when no exact match exists — verify before citing or editing.
+- Graphify indexes pushed GitHub commits automatically (no local index sync command). Always read local files directly before editing or when investigating uncommitted changes, unpushed branches, macros, dynamic dispatch, or moved/deleted paths.
+- Use `recall` for saved repository context; call `remember` only when the user explicitly asks to persist context.
 - Never compromise correctness, security, testing, or QA for token savings.
 
 ## Quick routing

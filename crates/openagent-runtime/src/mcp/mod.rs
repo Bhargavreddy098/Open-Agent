@@ -2,6 +2,7 @@
 
 mod config;
 mod http;
+mod limits;
 mod pool;
 mod probe;
 mod stdio;
@@ -9,6 +10,7 @@ mod stdio;
 #[cfg(test)]
 mod tests;
 
+pub use limits::McpRpcError;
 pub use pool::{McpConnectionPool, call_mcp_tool, shutdown_default_mcp_pool};
 pub use probe::{probe_mcp_server, probe_mcp_server_with_secrets};
 
